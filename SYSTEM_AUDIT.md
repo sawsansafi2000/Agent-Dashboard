@@ -1,6 +1,6 @@
 # System-Audit: Natur Vitale / Agent-Dashboard
 
-**Stand:** 9. November 2026
+**Stand:** 21. November 2026
 
 **Gesamteinschätzung:** Die frühere Schätzung von **77 %** bezeichnet den damaligen begrenzten Portal-/Admin-Umfang, nicht eine neue Abnahme. Für das Portal sind inzwischen regelbasierte Ersatzvorlagen ausgerollt (Abschnitt 11), jedoch noch nicht angemeldet produktiv durchgetestet. Eine isolierte Notfall-Wiederherstellungsübung für das Portal wurde erfolgreich durchgeführt; die vollständige Plattform-Recovery und Offsite-Übertragung sind noch nicht abgenommen.
 
@@ -11,6 +11,13 @@ Das öffentliche Portal enthält E-Mail-Verifizierung, Passwort-Reset/-wechsel, 
 Im Repository liegen außerdem eine separate Agent-Dashboard-App und ein internes React-/Backend-Projekt. Sie sind nicht Bestandteil der produktiven Compose-Runtime. Das Root-Admin-Dashboard wird unter `/agenten-intern/` durch Caddy Basic Auth geschützt; API-Aufrufe nutzen einen separaten, zwischen Proxy und App geteilten Token. Pause-/Fortsetzen-Aktionen werden vor Ausführung und mit ihrem Ergebnis samt Actor dauerhaft protokolliert. Freie Parameter- und Budgetänderungen sind nicht verfügbar und deshalb auch keine Admin-Funktion. Vor einer weiteren Integration sollten eine verbindliche Zielarchitektur und ein klar abgegrenztes Nutzerprodukt festgelegt werden.
 
 **Produkturteil:** Die genannten Funktionen sind lokal durch Tests abgedeckt. Eine isolierte Portal-Wiederherstellung mit einer frischen Produktionssicherung und erfolgreichem Portalstart wurde am 8. November 2026 geprobt; vollständige Plattform-/Offsite-Wiederherstellung, Alarmierungsproben, produktive Zahlungs-/E-Mail-Abnahme und Rechtsprüfung stehen weiterhin aus. Das ist kein Nachweis für 100 % Produktionsreife oder sichere Live-Schaltung. Die Prozentwerte bewerten Funktionsumfang und Betriebsreife, nicht die Anzahl geschriebener Codezeilen.
+
+### Neue Programmierarbeitsbereiche (21. November 2026)
+
+- Der öffentliche Portal-Arbeitsbereich enthält nach Anmeldung einen tenant-isolierten Code-Agenten mit 0-€-Plan. Er verarbeitet begrenzte Erklär-, Review-, Startcode- und Testplan-Aufgaben lokal, speichert sie kontogebunden und erlaubt keine freie Servercode-Ausführung, Shell-Befehle oder Modellaufrufe.
+- Portal und Admin-Dienst setzen zusätzlich zu Caddy appseitige CSP-, Frame-, Berechtigungs- und No-Store-Header sowie Double-Submit-CSRF-Token. Öffentliche Rechtstexte und Supportpfade sind unter `/imprint`, `/privacy`, `/terms` und `/support` erreichbar; fachliche Rechtsabnahme bleibt erforderlich. Portal-Liveness `/live` und Datenbank-/Schema-Readiness `/ready` sind getrennt; das Backup-Healthcheck entschlüsselt und prüft das neueste Backup, sofern der Schlüssel konfiguriert ist.
+- Der interne Bereich `/agenten-intern/admin-dev` besitzt eine zweite, unabhängige Login-Schicht. Nur dort sind Datei-Explorer, Editor, auditiertes Speichern, Datei-/Ordner-Erstellung, Löschung, Projekt-Suche, revisionsgeschützte Konflikterkennung, wiederherstellbaren Änderungsverlauf und persistente Re-Anwendung nach Container-Neustart, freigegebene Build-/Testbefehle und eine Konfigurations-Readiness-Übersicht verfügbar. Schreibzugriff ist standardmäßig über `ADMIN_DEV_WRITE_ENABLED=false` deaktiviert; Secret-, Git-, Datenbank-, `node_modules`- und Buildpfade bleiben gesperrt.
+- Die Software kann weiterhin keine externen Abnahmen ohne Zugangsdaten oder Berechtigung durchführen: reale Zahlungen, Zustellungs- und Social-OAuth-Tests, produktive Restore-/Offsite-Operationen sowie Rechts-, Steuer-, Accessibility- und Usability-Prüfungen bleiben explizite Human-in-the-Loop-Grenzen. Beliebigen Nutzer-Code führt sie absichtlich nicht auf dem Host aus; dafür ist ein separat isolierter Sandbox-Service mit Ressourcengrenzen und Netzwerkfreigabe erforderlich. Debugging, LSP, Git-Branches, Staging-Deployment und MFA sind ebenfalls noch keine behauptete VS-Code-Parität.
 
 ## 1. Prozentualer Fertigstellungsgrad
 
@@ -140,8 +147,8 @@ Die folgende Tabelle ist eine historische qualitative Einschätzung vor Abschalt
 
 ### P5 — Produktionsreife kontinuierlich nachweisen
 
-1. **Teilweise umgesetzt:** GitHub Actions führt `npm ci`, Build/Typecheck, `npm test`, Compose-Konfigurationsprüfung und Docker-Image-Build für Pushes und Pull Requests aus. Ein mobiler Darstellungs-Smoke-Test wurde manuell ausgeführt; dedizierte Cross-Browser-, Security- und Accessibility-Prüfungen fehlen.
-2. **Teilweise umgesetzt:** Isolierte Portal-Wiederherstellung ist in Abschnitt 8 belegt; ein externer GitHub-Actions-Uptime-Check ist als 15-Minuten-Workflow vorbereitet. Er läuft erst nach Aufnahme in den Standardbranch; Benachrichtigungs- und Fehleralarme sowie Queue-, Backup- und Kostenalarme sind noch zu konfigurieren und zu testen. Runbooks für Incident, Datenwiederherstellung und Rollback vervollständigen.
+1. **Umgesetzt:** GitHub Actions führt für Pushes und Pull Requests `npm ci`, Root-Build/Typecheck, die vollständige Testsuite sowie die Compose-Konfigurationsprüfung aus; ein separater Job baut das eigenständige Agenten-Dashboard. Ein mobiler Darstellungs-Smoke-Test wurde manuell ausgeführt; dedizierte Cross-Browser-, Security- und Accessibility-Prüfungen fehlen.
+2. **Teilweise umgesetzt:** Isolierte Portal-Wiederherstellung ist in Abschnitt 8 belegt; der GitHub-Actions-Uptime-Check läuft als 15-Minuten-Workflow und eröffnet beziehungsweise aktualisiert bei einem Ausfall automatisch einen Incident in GitHub Issues. Queue-, Backup- und Kostenalarme sowie vollständige Runbooks für Incident, Datenwiederherstellung und Rollback bleiben zu konfigurieren und zu testen.
 3. Vor breiter Öffnung Last-, Abuse-, Wiederherstellungs- und Datenschutzprüfungen durchführen.
 
 **Abnahme:** Reproduzierbare Releases, überwachte Kernflüsse und regelmäßig geprobte Wiederherstellung; keine Blocker der definierten Produkt-/Sicherheits-Checkliste.

@@ -186,6 +186,39 @@
                     <div class="notice" id="account-notice" role="status" aria-live="polite"></div>
                 </form>
             </section>
+            <section class="card code-agent">
+                <h2>Code-Agent · 0 €</h2>
+                <p id="code-agent-usage">Der lokale Agent analysiert, strukturiert und erstellt sichere Code-Entwürfe ohne Modellkosten.</p>
+                <form id="code-agent-form">
+                    <label for="code-task-title">Aufgabentitel</label>
+                    <input id="code-task-title" minlength="3" maxlength="120" required placeholder="z. B. API-Eingabe validieren">
+                    <label for="code-task-type">Aufgabe</label>
+                    <select id="code-task-type">
+                        <option value="explain">Umsetzung erklären und strukturieren</option>
+                        <option value="review">Sicherheits- und Qualitätsprüfung</option>
+                        <option value="scaffold">Startcode erzeugen</option>
+                        <option value="test-plan">Testplan erzeugen</option>
+                    </select>
+                    <label for="code-task-language">Sprache</label>
+                    <select id="code-task-language">
+                        <option value="typescript">TypeScript</option>
+                        <option value="javascript">JavaScript</option>
+                        <option value="python">Python</option>
+                        <option value="html">HTML</option>
+                        <option value="css">CSS</option>
+                        <option value="sql">SQL</option>
+                        <option value="other">Andere</option>
+                    </select>
+                    <label for="code-task-instructions">Anforderung</label>
+                    <textarea id="code-task-instructions" rows="5" minlength="10" maxlength="2000" required placeholder="Beschreibe Ziel, Eingaben, Ausgaben und Grenzen."></textarea>
+                    <label for="code-task-source">Quellcode (optional, maximal 12.000 Zeichen)</label>
+                    <textarea id="code-task-source" rows="8" maxlength="12000" spellcheck="false" placeholder="Füge eigenen Code zur Prüfung oder Erläuterung ein."></textarea>
+                    <button id="code-agent-submit" type="submit">Kostenlos verarbeiten</button>
+                    <div class="notice" id="code-agent-notice" role="status" aria-live="polite"></div>
+                </form>
+                <div id="code-agent-tasks"></div>
+                <div class="disclaimer">Im 0-€-Modus arbeitet der Agent lokal und regelbasiert. Er führt keinen beliebigen Code, keine Shell-Befehle und keine Änderungen auf Serverdateien aus. Prüfe Ergebnisse vor produktiver Nutzung selbst.</div>
+            </section>
             <section class="card workflows">
                 <h2>Workflow-Vorlagen</h2>
                 <p id="workflow-access">Der Generator wird mit einem Premium-Kauf freigeschaltet.</p>
@@ -204,15 +237,21 @@
             </section>
         </section>
     </main>
+    <footer style="max-width:980px;margin:0 auto;padding:24px 20px;display:flex;flex-wrap:wrap;gap:14px;color:#738178"><a href="/imprint">Impressum</a><a href="/privacy">Datenschutz</a><a href="/terms">Nutzungsbedingungen</a><a href="/support">Support</a></footer>
     <script>
         const $ = (selector) => document.querySelector(selector);
         const nav = $('#nav');
 
         async function api(path, options = {}) {
+            const csrfToken = document.cookie.split('; ').find(value => value.startsWith('nv_portal_csrf='))?.slice(15) || '';
             const response = await fetch(path, {
                 credentials: 'same-origin',
                 ...options,
-                headers: { ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...options.headers }
+                headers: {
+                    ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+                    ...(options.method && !['GET', 'HEAD'].includes(options.method) ? { 'X-CSRF-Token': csrfToken } : {}),
+                    ...options.headers,
+                }
             });
             const data = response.status === 204 ? {} : await response.json().catch(() => ({}));
             if (!response.ok) throw new Error(data.error || `Anfrage fehlgeschlagen (HTTP ${response.status}).`);
@@ -814,6 +853,23 @@
         let cachedIdeas = [];
         let cachedWorkflows = [];
 
+        function renderCodeTask(task) {
+            const date = new Date(task.createdAt).toLocaleString('de-DE');
+            return `<article class="entry code-task" data-code-task-id="${task.id}">
+                <div><h3>${escapeHtml(task.title)}</h3><p>${escapeHtml(task.summary)}</p><small>${escapeHtml(date)} · ${escapeHtml(task.language)} · 0 €</small></div>
+                <pre>${escapeHtml(task.result)}</pre>
+                <button class="secondary" data-delete-code-task="${task.id}" type="button">Löschen</button>
+            </article>`;
+        }
+
+        async function refreshCodeAgent() {
+            const result = await api('/api/code-agent/tasks');
+            $('#code-agent-usage').textContent = `${result.plan === 'premium' ? 'Premium' : 'Kostenlos'} · ${result.monthlyUsed} von ${result.monthlyLimit} Aufgaben im aktuellen Monat · 0 € Systemkosten.`;
+            $('#code-agent-tasks').innerHTML = result.tasks.length
+                ? result.tasks.map(renderCodeTask).join('')
+                : '<p>Noch keine Code-Aufgaben vorhanden.</p>';
+        }
+
         async function renderDashboard() {
             $('#home').hidden = true;
             $('#auth').hidden = true;
@@ -835,6 +891,46 @@
             const workflowResult = await api('/api/workflows');
             cachedWorkflows = workflowResult.workflows;
             $('#workflows-list').innerHTML = workflowResult.workflows.map(renderWorkflow).join('');
+            await refreshCodeAgent();
+            $('#code-agent-form').onsubmit = async event => {
+                event.preventDefault();
+                const button = $('#code-agent-submit');
+                button.disabled = true;
+                $('#code-agent-notice').textContent = 'Code-Agent arbeitet lokal …';
+                try {
+                    await api('/api/code-agent/tasks', {
+                        method: 'POST',
+                        body: JSON.stringify({
+                            title: $('#code-task-title').value,
+                            taskType: $('#code-task-type').value,
+                            language: $('#code-task-language').value,
+                            instructions: $('#code-task-instructions').value,
+                            source: $('#code-task-source').value,
+                        }),
+                    });
+                    $('#code-agent-form').reset();
+                    $('#code-agent-notice').textContent = 'Aufgabe wurde kostenlos verarbeitet.';
+                    $('#code-agent-notice').className = 'notice ok';
+                    await refreshCodeAgent();
+                } catch (error) {
+                    $('#code-agent-notice').textContent = error.message;
+                    $('#code-agent-notice').className = 'notice';
+                } finally {
+                    button.disabled = false;
+                }
+            };
+            $('#code-agent-tasks').onclick = async event => {
+                const button = event.target.closest('[data-delete-code-task]');
+                if (!button) return;
+                button.disabled = true;
+                try {
+                    await api(`/api/code-agent/tasks/${button.dataset.deleteCodeTask}`, { method: 'DELETE' });
+                    await refreshCodeAgent();
+                } catch (error) {
+                    $('#code-agent-notice').textContent = error.message;
+                    button.disabled = false;
+                }
+            };
             $('#ideas').addEventListener('click', event => { void handleEntryAction(event, 'ideas'); });
             $('#ideas').addEventListener('submit', async event => {
                 const actionForm = event.target.closest('form[data-validation-action]');

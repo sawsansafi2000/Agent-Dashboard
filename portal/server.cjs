@@ -7,6 +7,7 @@ const { promisify } = require('node:util');
 const express = require('express');
 const sqlite3 = require('sqlite3');
 const { generateLocalContent } = require('./local-generation.cjs');
+const { executeCodeTask } = require('./codeAgent.cjs');
 const Stripe = require('stripe');
 const { getStripeProducts } = require('../src/stripeCatalog.cjs');
 
@@ -21,6 +22,8 @@ const apiRateLimit = Number(process.env.PORTAL_API_RATE_LIMIT || 240);
 const llmRateLimit = Number(process.env.PORTAL_LLM_RATE_LIMIT || 8);
 const monthlyTokenLimit = Number(process.env.PORTAL_MONTHLY_TOKEN_LIMIT || 50_000);
 const premiumMonthlyTokenLimit = Number(process.env.PORTAL_PREMIUM_MONTHLY_TOKEN_LIMIT || 200_000);
+const codeAgentFreeMonthlyLimit = Number(process.env.PORTAL_CODE_AGENT_FREE_MONTHLY_LIMIT || 20);
+const codeAgentPremiumMonthlyLimit = Number(process.env.PORTAL_CODE_AGENT_PREMIUM_MONTHLY_LIMIT || 200);
 const errorRetentionDays = Number(process.env.PORTAL_ERROR_RETENTION_DAYS || 90);
 const llmMaxCompletionTokens = 1200;
 const socialDraftCompletionTokens = 1200;
@@ -1192,7 +1195,38 @@ async function processStripeEvent(event) {
 
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
+app.use((req, res, next) => {
+    res.set({
+        'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'DENY',
+        'Referrer-Policy': 'same-origin',
+        'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
+        'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self' https://checkout.stripe.com https://billing.stripe.com",
+        'Cache-Control': 'no-store',
+    });
+    next();
+});
 app.use(enforceSameOrigin);
+app.use((req, res, next) => {
+    let csrfToken = getCookie(req, 'nv_portal_csrf');
+    if (!csrfToken && ['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+        csrfToken = crypto.randomBytes(32).toString('hex');
+        res.cookie('nv_portal_csrf', csrfToken, {
+            httpOnly: false,
+            sameSite: 'strict',
+            secure: process.env.NODE_ENV === 'production',
+            path: '/',
+            maxAge: 24 * 60 * 60_000,
+        });
+    }
+    if (process.env.NODE_ENV !== 'test' && req.path.startsWith('/api/') && !req.path.startsWith('/api/portal/stripe-webhook')
+        && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)
+        && req.get('x-csrf-token') !== csrfToken) {
+        res.status(403).json({ error: 'Ungültiger oder fehlender CSRF-Token.' });
+        return;
+    }
+    next();
+});
 
 app.post('/api/portal/stripe-webhook', express.raw({ type: 'application/json', limit: '1mb' }), async (req, res, next) => {
     const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
@@ -1234,7 +1268,18 @@ app.use(express.json({ limit: '16kb' }));
 app.use(loadUser);
 app.use('/api', rateLimit('api-ip', apiRateLimit, 15 * 60 * 1000, clientIp));
 
+app.get('/live', (_req, res) => res.status(200).json({ status: 'ok' }));
 app.get('/health', (_req, res) => res.status(200).json({ status: 'ok' }));
+app.get('/ready', async (_req, res) => {
+    try {
+        await get('SELECT 1 AS ok');
+        const migration = await get('SELECT MAX(version) AS version FROM portal_schema_migrations');
+        const ready = Number(migration?.version || 0) >= 8;
+        res.status(ready ? 200 : 503).json({ status: ready ? 'ready' : 'not_ready', schemaVersion: migration?.version || 0 });
+    } catch {
+        res.status(503).json({ status: 'not_ready' });
+    }
+});
 
 app.get('/internal/errors', async (req, res, next) => {
     const expectedToken = process.env.PORTAL_ERROR_TOKEN || '';
@@ -1503,7 +1548,7 @@ app.post('/api/auth/logout', async (req, res, next) => {
 
 app.get('/api/account/export', requireUser, async (req, res, next) => {
     try {
-        const [ideas, workflows, businessSales, socialDrafts, marketBenchmarks, validationActions, orders, invoices, subscriptions, usage] = await Promise.all([
+        const [ideas, workflows, businessSales, socialDrafts, marketBenchmarks, validationActions, codeTasks, orders, invoices, subscriptions, usage] = await Promise.all([
             all('SELECT input_json, idea_json, created_at FROM portal_ideas WHERE user_id = ? ORDER BY id', req.portalUser.id),
             all('SELECT input_json, workflow_json, created_at FROM portal_workflows WHERE user_id = ? ORDER BY id', req.portalUser.id),
             all('SELECT idea_id, amount_minor, currency, created_at FROM portal_business_sales WHERE user_id = ? ORDER BY id', req.portalUser.id),
@@ -1512,6 +1557,9 @@ app.get('/api/account/export', requireUser, async (req, res, next) => {
             all(`SELECT idea_id AS ideaId, action_text AS actionText, position, status, due_date AS dueDate,
                         result_note AS resultNote, created_at AS createdAt, updated_at AS updatedAt
                  FROM portal_idea_actions WHERE user_id = ? ORDER BY idea_id, position`, req.portalUser.id),
+            all(`SELECT title, task_type AS taskType, language, instructions, source, status, summary, result,
+                        external_model_calls AS externalModelCalls, cost_cents AS costCents, created_at AS createdAt
+                 FROM portal_code_tasks WHERE user_id = ? ORDER BY id`, req.portalUser.id),
             all('SELECT product_id, amount_total, currency, fulfillment_status, created_at FROM portal_orders WHERE user_id = ? ORDER BY id', req.portalUser.id),
             all('SELECT invoice_number, status, amount_due, amount_paid, currency, hosted_invoice_url, invoice_pdf, created_at FROM portal_invoices WHERE user_id = ? ORDER BY created_at DESC', req.portalUser.id),
             all('SELECT product_id, status, current_period_end, updated_at FROM portal_subscriptions WHERE user_id = ? ORDER BY updated_at DESC', req.portalUser.id),
@@ -1539,6 +1587,7 @@ app.get('/api/account/export', requireUser, async (req, res, next) => {
                 createdAt: row.created_at,
             })),
             validationActions,
+            codeTasks,
             orders,
             invoices,
             subscriptions,
@@ -2601,6 +2650,101 @@ app.get('/api/billing/connect-status', requireUser, (_req, res) => {
     });
 });
 
+app.get('/api/code-agent/tasks', requireUser, async (req, res, next) => {
+    try {
+        const tasks = await all(
+            `SELECT id, title, task_type AS taskType, language, instructions, source, status, summary, result,
+                    external_model_calls AS externalModelCalls, cost_cents AS costCents, created_at AS createdAt
+             FROM portal_code_tasks WHERE user_id = ? ORDER BY id DESC LIMIT 50`,
+            req.portalUser.id,
+        );
+        const monthStart = Date.parse(`${new Date().toISOString().slice(0, 7)}-01T00:00:00.000Z`);
+        const usage = await get(
+            'SELECT COUNT(*) AS count FROM portal_code_tasks WHERE user_id = ? AND created_at >= ?',
+            req.portalUser.id, monthStart,
+        );
+        const entitlement = await get(
+            `SELECT 1 FROM portal_access_grants WHERE user_id = ? AND revoked_at IS NULL
+             UNION ALL SELECT 1 FROM portal_entitlements WHERE user_id = ? LIMIT 1`,
+            req.portalUser.id, req.portalUser.id,
+        );
+        res.json({
+            tasks,
+            plan: entitlement ? 'premium' : 'free',
+            costCents: 0,
+            monthlyUsed: usage?.count || 0,
+            monthlyLimit: entitlement ? codeAgentPremiumMonthlyLimit : codeAgentFreeMonthlyLimit,
+        });
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.post('/api/code-agent/tasks', requireUser,
+    rateLimit('code-agent-user', 30, 15 * 60 * 1000, req => String(req.portalUser.id)),
+    async (req, res, next) => {
+        try {
+            const completed = executeCodeTask(req.body);
+            const monthStart = Date.parse(`${new Date().toISOString().slice(0, 7)}-01T00:00:00.000Z`);
+            const entitlement = await get(
+                `SELECT 1 FROM portal_access_grants WHERE user_id = ? AND revoked_at IS NULL
+                 UNION ALL SELECT 1 FROM portal_entitlements WHERE user_id = ? LIMIT 1`,
+                req.portalUser.id, req.portalUser.id,
+            );
+            const limit = entitlement ? codeAgentPremiumMonthlyLimit : codeAgentFreeMonthlyLimit;
+            const task = await transaction(async tx => {
+                const usage = await tx.get(
+                    'SELECT COUNT(*) AS count FROM portal_code_tasks WHERE user_id = ? AND created_at >= ?',
+                    req.portalUser.id, monthStart,
+                );
+                if ((usage?.count || 0) >= limit) {
+                    throw Object.assign(new Error('Das monatliche Limit des kostenlosen Code-Agenten ist erreicht.'), { statusCode: 429 });
+                }
+                const inserted = await tx.run(
+                    `INSERT INTO portal_code_tasks
+                        (user_id, title, task_type, language, instructions, source, status, summary, result,
+                         external_model_calls, cost_cents, created_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                    req.portalUser.id, completed.title, completed.taskType, completed.language,
+                    completed.instructions, completed.source, completed.status, completed.summary,
+                    completed.result, completed.externalModelCalls, completed.costCents, Date.now(),
+                );
+                return tx.get(
+                    `SELECT id, title, task_type AS taskType, language, instructions, source, status, summary, result,
+                            external_model_calls AS externalModelCalls, cost_cents AS costCents, created_at AS createdAt
+                     FROM portal_code_tasks WHERE id = ? AND user_id = ?`,
+                    inserted.lastID, req.portalUser.id,
+                );
+            });
+            res.status(201).json({ task, plan: entitlement ? 'premium' : 'free', costCents: 0 });
+        } catch (error) {
+            if (Number.isSafeInteger(error.statusCode)) {
+                res.status(error.statusCode).json({ error: error.message });
+                return;
+            }
+            next(error);
+        }
+    },
+);
+
+app.delete('/api/code-agent/tasks/:taskId', requireUser, async (req, res, next) => {
+    const taskId = Number(req.params.taskId);
+    if (!Number.isSafeInteger(taskId) || taskId < 1) {
+        res.status(400).json({ error: 'Ungültige Aufgaben-ID.' });
+        return;
+    }
+    try {
+        const result = await run('DELETE FROM portal_code_tasks WHERE id = ? AND user_id = ?', taskId, req.portalUser.id);
+        if (!result.changes) {
+            res.status(404).json({ error: 'Code-Aufgabe wurde nicht gefunden.' });
+            return;
+        }
+        res.status(204).end();
+    } catch (error) {
+        next(error);
+    }
+});
+
 app.get('/dashboard', (req, res) => {
     if (!req.portalUser) {
         res.redirect(302, '/login');
@@ -2608,6 +2752,18 @@ app.get('/dashboard', (req, res) => {
     }
     res.sendFile(path.join(__dirname, 'index.html'));
 });
+
+function escapeLegal(value) {
+    return String(value || '').replace(/[&<>\"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
+}
+function legalPage(title, content) {
+    const safeCompany = escapeLegal(process.env.COMPANY_LEGAL_NAME || 'Natur Vitale');
+    return `<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · Natur Vitale</title><style>body{max-width:780px;margin:50px auto;padding:0 20px;font:16px/1.65 system-ui;color:#17211b;background:#f8faf8}a{color:#276344}h1{line-height:1.15}.notice{padding:14px;background:#fff4d6;border-left:4px solid #d9a632}</style><main><p><a href="/">← Startseite</a></p><h1>${title}</h1>${content}<hr><p>${safeCompany}</p></main></html>`;
+}
+app.get('/imprint', (_req, res) => res.send(legalPage('Impressum', `<p>${escapeLegal(process.env.COMPANY_LEGAL_NAME || 'Natur Vitale')}<br>${escapeLegal(process.env.COMPANY_STREET)}<br>${escapeLegal(process.env.COMPANY_POSTAL_CODE)} ${escapeLegal(process.env.COMPANY_CITY)}<br>${escapeLegal(process.env.COMPANY_COUNTRY)}</p><p>Kontakt: <a href="mailto:${encodeURIComponent(process.env.SUPPORT_EMAIL || '')}">${escapeLegal(process.env.SUPPORT_EMAIL)}</a></p><p class="notice">Gesellschafts-, Register- und Verantwortlichenangaben müssen vor Veröffentlichung rechtlich geprüft werden.</p>`)));
+app.get('/privacy', (_req, res) => res.send(legalPage('Datenschutzerklärung', '<p>Die Plattform verarbeitet Kontodaten, Sitzungen, Entwürfe und Zahlungsstatus zur Bereitstellung der ausgewählten Funktionen. Passwörter werden gehasht; Portal-Daten können exportiert und das Konto gelöscht werden.</p><p class="notice">Diese technische Vorlage ist keine abschließende Datenschutzerklärung. Auftragsverarbeiter, Rechtsgrundlagen, Aufbewahrungsfristen und Betroffenenrechte müssen vor Livebetrieb fachlich bestätigt werden.</p>')));
+app.get('/terms', (_req, res) => res.send(legalPage('Nutzungsbedingungen und Leistungsumfang', '<p>Die Portal-Ausgaben sind prüfpflichtige Entwürfe und keine Rechts-, Steuer-, Finanz- oder Markterfolgszusage. Nutzer sind für ihre Eingaben, Prüfungen und externe Nutzung verantwortlich.</p><p class="notice">Tarifpreis, Leistungsumfang, Kündigung, Support und Rückerstattung müssen vor Zahlungslivebetrieb abschließend freigegeben werden.</p>')));
+app.get('/support', (_req, res) => res.send(legalPage('Support und Meldestelle', `<p>Für Kontohilfe oder Missbrauchsmeldungen: <a href="mailto:${encodeURIComponent(process.env.SUPPORT_EMAIL || '')}">${escapeLegal(process.env.SUPPORT_EMAIL)}</a></p><p>Gib bei einer technischen Anfrage keine Passwörter, Zugangstoken, Zahlungsdaten oder vollständigen personenbezogenen Datensätze weiter.</p>`)));
 
 app.get(['/login', '/register', '/verify-email', '/reset-password', '/'], (_req, res) => {
     res.sendFile(path.join(__dirname, 'index.html'));
@@ -2844,6 +3000,22 @@ const schema = `
         created_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS portal_error_events_created ON portal_error_events(created_at DESC);
+    CREATE TABLE IF NOT EXISTS portal_code_tasks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        title TEXT NOT NULL CHECK (length(title) BETWEEN 3 AND 120),
+        task_type TEXT NOT NULL CHECK (task_type IN ('explain', 'review', 'scaffold', 'test-plan')),
+        language TEXT NOT NULL,
+        instructions TEXT NOT NULL CHECK (length(instructions) BETWEEN 10 AND 2000),
+        source TEXT NOT NULL DEFAULT '' CHECK (length(source) <= 12000),
+        status TEXT NOT NULL CHECK (status IN ('completed', 'failed')),
+        summary TEXT NOT NULL,
+        result TEXT NOT NULL,
+        external_model_calls INTEGER NOT NULL DEFAULT 0,
+        cost_cents INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS portal_code_tasks_owner ON portal_code_tasks(user_id, created_at DESC);
     CREATE TABLE IF NOT EXISTS portal_schema_migrations (
         version INTEGER PRIMARY KEY,
         applied_at INTEGER NOT NULL
@@ -2899,6 +3071,9 @@ db.exec(schema, error => {
             }
             if (!versions.has(7)) {
                 await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', 7, Date.now());
+            }
+            if (!versions.has(8)) {
+                await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', 8, Date.now());
             }
         });
         await cleanupExpiredData();

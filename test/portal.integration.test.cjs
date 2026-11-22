@@ -195,10 +195,16 @@ test('public portal generates local templates and fulfills paid workflow access 
     try {
         await waitForHealth();
         const migration = await getDatabaseRow(databasePath, 'SELECT MAX(version) AS version FROM portal_schema_migrations');
-        assert.equal(migration.version, 7);
+        assert.equal(migration.version, 8);
         const home = await fetch(baseUrl);
         assert.equal(home.status, 200);
         assert.match(await home.text(), /Konto erstellen/);
+        assert.equal(home.headers.get('x-frame-options'), 'DENY');
+        assert.match(home.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+        assert.match(home.headers.get('set-cookie'), /nv_portal_csrf=/);
+        const legal = await fetch(`${baseUrl}/privacy`);
+        assert.equal(legal.status, 200);
+        assert.match(await legal.text(), /Datenschutzerklärung/);
 
         const unauthenticatedIdeas = await fetch(`${baseUrl}/api/ideas`);
         assert.equal(unauthenticatedIdeas.status, 401);
@@ -247,6 +253,28 @@ test('public portal generates local templates and fulfills paid workflow access 
         const unauthenticatedDashboard = await fetch(`${baseUrl}/dashboard`, { redirect: 'manual' });
         assert.equal(unauthenticatedDashboard.status, 302);
         assert.equal(unauthenticatedDashboard.headers.get('location'), '/login');
+
+        const codeTaskResponse = await fetch(`${baseUrl}/api/code-agent/tasks`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({
+                title: 'Eingaben absichern',
+                taskType: 'review',
+                language: 'typescript',
+                instructions: 'Prüfe eine API-Validierung auf Fehlerfälle und Tenant-Isolation.',
+                source: 'export function parse(input: unknown) { return input; }',
+            }),
+        });
+        assert.equal(codeTaskResponse.status, 201);
+        const codeTask = (await codeTaskResponse.json()).task;
+        assert.equal(codeTask.costCents, 0);
+        assert.equal(codeTask.externalModelCalls, 0);
+        assert.match(codeTask.result, /Tenant-Isolation|Eingaben/);
+        const codeTasks = await fetch(`${baseUrl}/api/code-agent/tasks`, { headers: { cookie: firstCookie } });
+        const codeTaskList = await codeTasks.json();
+        assert.equal(codeTaskList.monthlyUsed, 1);
+        assert.equal(codeTaskList.monthlyLimit, 20);
+        assert.equal(codeTaskList.tasks[0].id, codeTask.id);
 
         const ideaResponse = await fetch(`${baseUrl}/api/ideas/generate`, {
             method: 'POST',
@@ -400,6 +428,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(businessExportData.businessSales[0].amount, 79.9);
         assert.equal(businessExportData.validationActions.length, 3);
         assert.equal(businessExportData.validationActions[0].resultNote, 'Drei passende Zielkunden interviewt.');
+        assert.equal(businessExportData.codeTasks[0].title, 'Eingaben absichern');
         const unavailableProduct = await fetch(`${baseUrl}/api/create-checkout-session`, {
             method: 'POST',
             headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
@@ -711,6 +740,12 @@ test('public portal generates local templates and fulfills paid workflow access 
         });
         assert.equal(secondVerification.status, 200);
         const secondCookie = secondVerification.headers.get('set-cookie').split(';', 1)[0];
+        const secondCodeTasks = await fetch(`${baseUrl}/api/code-agent/tasks`, { headers: { cookie: secondCookie } });
+        assert.deepEqual((await secondCodeTasks.json()).tasks, []);
+        const deleteForeignCodeTask = await fetch(`${baseUrl}/api/code-agent/tasks/${codeTask.id}`, {
+            method: 'DELETE', headers: { cookie: secondCookie, origin: baseUrl },
+        });
+        assert.equal(deleteForeignCodeTask.status, 404);
         const crossAccountMarketFetch = await fetch(`${baseUrl}/api/ideas/${generatedIdea.idea.id}/market-benchmarks`, {
             method: 'POST',
             headers: { 'content-type': 'application/json', cookie: secondCookie, origin: baseUrl },

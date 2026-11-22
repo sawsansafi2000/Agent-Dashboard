@@ -107,6 +107,11 @@ DASHBOARD_USERNAME=admin
 DASHBOARD_PASSWORD=<eigenes-langes-passwort>
 CADDY_PASSWORD_HASH=<mit-caddy-hash-password-generiert>
 DASHBOARD_PROXY_TOKEN=<64-hex-zeichen-aus-kryptografischem-zufall>
+ADMIN_DEV_USERNAME=<separater-admin-benutzer>
+ADMIN_DEV_PASSWORD=<separates-langes-passwort>
+ADMIN_DEV_WRITE_ENABLED=false
+PORTAL_CODE_AGENT_FREE_MONTHLY_LIMIT=20
+PORTAL_CODE_AGENT_PREMIUM_MONTHLY_LIMIT=200
 DOMAIN=naturvitale.tech
 PRODUCTION_APP_URL=https://naturvitale.tech
 DASHBOARD_URL=https://naturvitale.tech
@@ -275,7 +280,11 @@ Für neue Volumes setzt die Beispielkonfiguration `AGENT_EXECUTION_MODE=local` u
 docker compose exec app npm run control -- approve-local
 ```
 
-Der Developer-Agent im Root-Dashboard reiht ausschließlich begrenzte lokale `/local`-Aufgaben in die persistente Task-Queue ein. Unterstützt werden `/local status`, `/local draft`, `/local list`, `/local read` und `/local write` (nur neue Dateien unter `data/agent-output/`). Der Endpunkt ist nur bei `AGENT_EXECUTION_MODE=local` verfügbar und wird im modellbasierten Modus mit HTTP 503 abgelehnt, statt Befehle versehentlich als Modellprompt zu verarbeiten. Es gibt keine Codegenerierung, keine Quellcode-Mutationen und keine Shell-, Build-, Test- oder Git-Ausführung über diesen Endpunkt. Ollama wird für den Developer-Agenten nicht benötigt.
+Der Developer-Agent im Root-Dashboard reiht ausschließlich begrenzte lokale `/local`-Aufgaben in die persistente Task-Queue ein. Unterstützt werden `/local status`, `/local draft`, `/local list`, `/local read` und `/local write` (nur neue Dateien unter `data/agent-output/`). Der Endpunkt ist nur bei `AGENT_EXECUTION_MODE=local` verfügbar und wird im modellbasierten Modus mit HTTP 503 abgelehnt, statt Befehle versehentlich als Modellprompt zu verarbeiten. Es gibt keine beliebige Codeausführung, keine Git-Operation und keine freien Shell-Befehle.
+
+Der normale Portal-Code-Agent liegt nach der Kontoanmeldung unter `/dashboard`. Er ist für registrierte Nutzer tenant-isoliert, bietet den kostenlosen Tarif ohne Modellkosten und speichert Aufgaben, Quellcode und Ergebnisse nur beim jeweiligen Konto. Externe Codeausführung und Schreibzugriff auf das Server-Repository sind bewusst ausgeschlossen.
+
+Der Admin-Entwicklungsbereich liegt hinter Caddy unter `/agenten-intern/admin-dev`. Sein geschützter Endpunkt `GET /api/admin-dev/readiness` zeigt ausschließlich Konfigurationsstatus – niemals Secretwerte – und trennt automatisierbare Prüfungen von externen Abnahmen. Der Bereich benötigt zusätzlich `ADMIN_DEV_USERNAME`/`ADMIN_DEV_PASSWORD`. Er bietet Datei-Explorer, projektweite Suche, revisionssicheren Editor, auditiertes Speichern und ausschließlich freigegebene Validierungsbefehle (`build`, `typecheck`, `test`, `dashboard-build`) sowie Datei anlegen, Ordner anlegen, Löschen, Änderungsverlauf, Projekt-Suche und Wiederherstellen. Speichervorgänge verwenden eine SHA-256-Dateirevision und lehnen gleichzeitige Konflikte mit HTTP 409 ab. Gespeicherte Änderungen werden zusätzlich in der persistenten Dashboard-Datenbank protokolliert und nach Container-Neuerstellung erneut auf die Source-Dateien angewendet. `ADMIN_DEV_WRITE_ENABLED=true` darf nur in einer ausdrücklich freigegebenen, geschützten Entwicklungsinstanz gesetzt werden; Produktion bleibt standardmäßig lesend. Secret-, Datenbank-, Git-, `node_modules`-, `dist`- und Build-Artefaktpfade sind gesperrt. Externe Zahlungen, E-Mail-/Social-Provider, Serverzugänge und rechtliche Abnahmen können technisch vorbereitet, aber ohne freigegebene Zugangsdaten oder fachliche Prüfung nicht autonom vollendet werden.
 
 Patent 6 ist in `docs/invention-disclosures/principle-6-transactional-task-replay.md` als interner, nicht eingereichter Entwurf für transaktionale Task-Persistenz und Wiederanlauf dokumentiert. Es beschreibt keine Inferenz- oder Codegenerierungs-Engine. Die Anwendungsgrenzen des lokalen Executors sind keine Betriebssystem-Sandbox.
 

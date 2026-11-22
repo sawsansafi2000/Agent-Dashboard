@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  issues: write
 
 jobs:
   check-portal:
@@ -19,7 +20,7 @@ jobs:
         run: |
           node --input-type=module -e '
             const base = new URL(process.env.PORTAL_URL);
-            for (const path of ["/", "/health"]) {
+            for (const path of ["/", "/live", "/ready"]) {
               const response = await fetch(new URL(path, base), {
                 signal: AbortSignal.timeout(10000),
                 redirect: "error",
@@ -27,12 +28,46 @@ jobs:
               if (!response.ok) {
                 throw new Error(`${path} returned HTTP ${response.status}`);
               }
-              if (path === "/health") {
+              if (path === "/ready" || path === "/live") {
                 const health = await response.json();
-                if (health.status !== "ok") {
+                if (!["ok", "ready"].includes(health.status)) {
                   throw new Error("Portal health response is not healthy");
                 }
               }
               console.log(`OK ${path}: HTTP ${response.status}`);
             }
           '
+      - name: Create or update uptime incident
+        if: failure()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const title = 'Production uptime failure';
+            const { data: issues } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              per_page: 100,
+            });
+            const existing = issues.find(issue => issue.title === title);
+            const body = [
+              `Production uptime check failed at ${new Date().toISOString()}.`,
+              `Workflow: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+              '',
+              'Investigate the public portal, `/health`, app, Caddy, and backup health before closing this incident.',
+            ].join('\n');
+            if (existing) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: existing.number,
+                body,
+              });
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title,
+                body,
+              });
+            }

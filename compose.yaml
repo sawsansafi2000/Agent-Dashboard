@@ -5,6 +5,13 @@ services:
     image: nv-agenten:latest
     restart: unless-stopped
     user: node
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    mem_limit: 512m
+    pids_limit: 200
     entrypoint: ["node"]
     command: ["/app/portal/server.cjs"]
     environment:
@@ -16,12 +23,22 @@ services:
       STRIPE_PRODUCT_CATALOG: ${STRIPE_PRODUCT_CATALOG:-}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://${DOMAIN:-naturvitale.tech}}
       BREVO_API_KEY: ${BREVO_API_KEY:-}
+      BREVO_API_URL: ${BREVO_API_URL:-https://api.brevo.com/v3/smtp/email}
+      EMAIL_FROM: ${EMAIL_FROM:-}
       SENDER_EMAIL: ${SENDER_EMAIL:-}
       SENDER_NAME: ${SENDER_NAME:-NaturVitale}
+      COMPANY_LEGAL_NAME: ${COMPANY_LEGAL_NAME:-NaturVitale}
+      COMPANY_STREET: ${COMPANY_STREET:-}
+      COMPANY_POSTAL_CODE: ${COMPANY_POSTAL_CODE:-}
+      COMPANY_CITY: ${COMPANY_CITY:-}
+      COMPANY_COUNTRY: ${COMPANY_COUNTRY:-Deutschland}
+      SUPPORT_EMAIL: ${SUPPORT_EMAIL:-}
       PORTAL_API_RATE_LIMIT: ${PORTAL_API_RATE_LIMIT:-240}
       PORTAL_LLM_RATE_LIMIT: ${PORTAL_LLM_RATE_LIMIT:-8}
       PORTAL_MONTHLY_TOKEN_LIMIT: ${PORTAL_MONTHLY_TOKEN_LIMIT:-50000}
       PORTAL_PREMIUM_MONTHLY_TOKEN_LIMIT: ${PORTAL_PREMIUM_MONTHLY_TOKEN_LIMIT:-200000}
+      PORTAL_CODE_AGENT_FREE_MONTHLY_LIMIT: ${PORTAL_CODE_AGENT_FREE_MONTHLY_LIMIT:-20}
+      PORTAL_CODE_AGENT_PREMIUM_MONTHLY_LIMIT: ${PORTAL_CODE_AGENT_PREMIUM_MONTHLY_LIMIT:-200}
       PORTAL_ERROR_TOKEN: ${PORTAL_ERROR_TOKEN:-}
       PORTAL_ERROR_RETENTION_DAYS: ${PORTAL_ERROR_RETENTION_DAYS:-90}
       PORTAL_MARKET_DATA_URL: ${PORTAL_MARKET_DATA_URL:-}
@@ -33,7 +50,7 @@ services:
     volumes:
       - portal_data:/app/data
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3200/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3200/ready').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -50,6 +67,13 @@ services:
       portal:
         condition: service_healthy
     user: node
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m
+    mem_limit: 384m
+    pids_limit: 100
     entrypoint: ["node"]
     command: ["/app/scripts/backup-portal.cjs"]
     environment:
@@ -146,6 +170,10 @@ services:
     image: nv-agenten:latest
     restart: unless-stopped
     init: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    pids_limit: 300
     env_file:
       - .env
     environment:

@@ -7,6 +7,17 @@ const sqlite3 = require('sqlite3').verbose();
 const kernel = require('./agent-kernel.cjs');
 const { submitDeveloperTask } = require('./developerAgent.cjs');
 const { getStripeProducts } = require('./stripeCatalog.cjs');
+const {
+    listWorkspace,
+    readWorkspaceFile,
+    readWorkspaceFileBefore,
+    writeWorkspaceFile,
+    deleteWorkspaceFile,
+    createWorkspaceDirectory,
+    searchWorkspace,
+    runValidation,
+} = require('./adminDevWorkspace.cjs');
+const { systemReadiness } = require('./systemReadiness.cjs');
 
 let stripe = null;
 try {
@@ -23,6 +34,9 @@ const APP_BASIC_AUTH = process.env.APP_BASIC_AUTH === 'true';
 const DASHBOARD_USERNAME = process.env.DASHBOARD_USERNAME || '';
 const DASHBOARD_PASSWORD = process.env.DASHBOARD_PASSWORD || '';
 const DASHBOARD_PROXY_TOKEN = process.env.DASHBOARD_PROXY_TOKEN || '';
+const ADMIN_DEV_USERNAME = process.env.ADMIN_DEV_USERNAME || '';
+const ADMIN_DEV_PASSWORD = process.env.ADMIN_DEV_PASSWORD || '';
+const ADMIN_DEV_WRITE_ENABLED = process.env.ADMIN_DEV_WRITE_ENABLED === 'true';
 const DEFAULT_PUBLIC_URL = `http://localhost:${PORT}`;
 const TASK_API_PORT = Number.parseInt(process.env.INTERNAL_AGENT_API_PORT || '3101', 10);
 const TASK_API_URL = `http://127.0.0.1:${TASK_API_PORT}`;
@@ -191,7 +205,77 @@ app.post('/api/stripe-webhook', express.raw({ type: 'application/json', limit: '
     });
 });
 
-app.use(express.json());
+app.use(express.json({ limit: '600kb' }));
+app.use((req, res, next) => {
+    res.set({
+        'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'DENY',
+        'Referrer-Policy': 'same-origin',
+        'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
+        'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+        'Cache-Control': 'no-store',
+    });
+    let csrfToken = cookieValue(req, 'nv_admin_csrf');
+    if (!csrfToken && ['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+        csrfToken = randomUUID().replace(/-/g, '') + randomUUID().replace(/-/g, '');
+        res.cookie('nv_admin_csrf', csrfToken, {
+            httpOnly: false,
+            sameSite: 'strict',
+            secure: process.env.NODE_ENV === 'production',
+            path: '/',
+            maxAge: 24 * 60 * 60_000,
+        });
+    }
+    if (process.env.NODE_ENV !== 'test' && !['GET', 'HEAD', 'OPTIONS'].includes(req.method) && req.path.startsWith('/api/admin-dev/')
+        && req.get('x-csrf-token') !== csrfToken) {
+        res.status(403).json({ success: false, error: 'Ungültiger oder fehlender CSRF-Token.' });
+        return;
+    }
+    next();
+});
+
+const adminDevSessions = new Map();
+const adminDevAttempts = new Map();
+
+function secureEqual(left, right) {
+    const leftBuffer = Buffer.from(String(left));
+    const rightBuffer = Buffer.from(String(right));
+    return leftBuffer.length === rightBuffer.length && timingSafeEqual(leftBuffer, rightBuffer);
+}
+
+function cookieValue(req, name) {
+    const prefix = `${name}=`;
+    const pair = (req.get('cookie') || '').split(';').map(value => value.trim()).find(value => value.startsWith(prefix));
+    return pair ? decodeURIComponent(pair.slice(prefix.length)) : '';
+}
+
+function adminDevAuthenticated(req) {
+    const token = cookieValue(req, 'nv_admin_dev');
+    const session = adminDevSessions.get(token);
+    if (!session || session.expiresAt <= Date.now()) {
+        if (session) adminDevSessions.delete(token);
+        return false;
+    }
+    req.adminDevActor = session.actor;
+    return true;
+}
+
+function requireAdminDev(req, res, next) {
+    if (!ADMIN_DEV_USERNAME || !ADMIN_DEV_PASSWORD) {
+        res.status(503).json({ success: false, error: 'Admin-Entwicklungszugang ist nicht konfiguriert.' });
+        return;
+    }
+    if (!adminDevAuthenticated(req)) {
+        res.status(401).json({ success: false, error: 'Zusätzliche Admin-Anmeldung erforderlich.' });
+        return;
+    }
+    if (req.method !== 'GET' && req.get('sec-fetch-site') === 'cross-site') {
+        res.status(403).json({ success: false, error: 'Cross-Site-Anfragen sind nicht zulässig.' });
+        return;
+    }
+    next();
+}
+
 app.use((req, res, next) => {
     req.dashboardAuthenticated = false;
     if (!APP_BASIC_AUTH || req.path === '/health') return next();
@@ -210,6 +294,9 @@ app.use((req, res, next) => {
     res.set('WWW-Authenticate', 'Basic realm="Agent Dashboard"');
     return res.status(401).json({ success: false, error: 'Authentifizierung erforderlich.' });
 });
+app.get('/admin-dev', (_req, res) => {
+    res.sendFile(path.join(__dirname, '../public/admin-dev.html'));
+});
 app.use(express.static(path.join(__dirname, '../public')));
 
 const db = new sqlite3.Database(process.env.DATABASE_PATH || path.join(__dirname, '../database.sqlite'), (err) => {
@@ -219,6 +306,7 @@ const db = new sqlite3.Database(process.env.DATABASE_PATH || path.join(__dirname
 db.configure('busyTimeout', 10_000);
 
 let databaseReady;
+let adminWorkspaceReconciled = false;
 const missionDispatches = new Map();
 db.serialize(() => {
     db.run('PRAGMA journal_mode = WAL', (error) => {
@@ -232,6 +320,16 @@ db.serialize(() => {
         action TEXT,
         details TEXT,
         timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
+    )`);
+
+    db.run(`CREATE TABLE IF NOT EXISTS admin_dev_changes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        actor TEXT NOT NULL,
+        action TEXT NOT NULL CHECK (action IN ('saved', 'deleted', 'directory')),
+        file_path TEXT NOT NULL,
+        before_content TEXT NOT NULL DEFAULT '',
+        after_content TEXT NOT NULL DEFAULT '',
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
     )`);
 
     db.run(`CREATE TABLE IF NOT EXISTS runner_control_audit (
@@ -302,8 +400,36 @@ db.serialize(() => {
     });
 });
 
+async function reconcileAdminWorkspaceChanges() {
+    if (adminWorkspaceReconciled) return;
+    adminWorkspaceReconciled = true;
+    const changes = await new Promise((resolve, reject) => db.all(
+        `SELECT latest.action, latest.file_path AS path, latest.after_content AS content
+         FROM admin_dev_changes AS latest
+         WHERE latest.id = (
+             SELECT MAX(history.id) FROM admin_dev_changes AS history WHERE history.file_path = latest.file_path
+         )
+         AND latest.action IN ('saved', 'deleted')
+         ORDER BY latest.id`,
+        [], (error, rows) => error ? reject(error) : resolve(rows),
+    ));
+    for (const change of changes) {
+        if (change.action === 'deleted') {
+            await deleteWorkspaceFile(change.path).catch(error => {
+                if (error.statusCode !== 404) throw error;
+            });
+        } else {
+            await writeWorkspaceFile(change.path, change.content);
+        }
+    }
+    if (changes.length) kernel.logAudit('ADMIN_DEV_WORKSPACE_RECONCILED', `${changes.length} persistierte Admin-Änderungen erneut angewendet.`);
+}
+
 app.use((req, res, next) => {
-    databaseReady.then(() => next()).catch((error) => {
+    databaseReady.then(async () => {
+        await reconcileAdminWorkspaceChanges();
+        next();
+    }).catch((error) => {
         console.error('[DB] Datenbankinitialisierung fehlgeschlagen:', error.message);
         res.status(500).json({ success: false, error: 'Datenbankinitialisierung fehlgeschlagen.' });
     });
@@ -835,6 +961,199 @@ app.post('/api/kernel', (req, res) => {
         }
     } catch (error) {
         res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+app.get('/api/admin-dev/readiness', requireAdminDev, (_req, res) => {
+    res.json(systemReadiness(process.env));
+});
+
+app.get('/api/admin-dev/session', (req, res) => {
+    res.json({
+        authenticated: adminDevAuthenticated(req),
+        actor: req.adminDevActor || null,
+        configured: Boolean(ADMIN_DEV_USERNAME && ADMIN_DEV_PASSWORD),
+        writeEnabled: ADMIN_DEV_WRITE_ENABLED,
+    });
+});
+
+app.post('/api/admin-dev/login', async (req, res) => {
+    if (!ADMIN_DEV_USERNAME || !ADMIN_DEV_PASSWORD) {
+        return res.status(503).json({ success: false, error: 'Admin-Entwicklungszugang ist nicht konfiguriert.' });
+    }
+    if (req.get('sec-fetch-site') === 'cross-site') {
+        return res.status(403).json({ success: false, error: 'Cross-Site-Anfragen sind nicht zulässig.' });
+    }
+    const key = `${req.ip}:${String(req.body?.username || '').slice(0, 100)}`;
+    const attempt = adminDevAttempts.get(key);
+    if (attempt && attempt.until > Date.now()) {
+        res.set('Retry-After', String(Math.ceil((attempt.until - Date.now()) / 1000)));
+        return res.status(429).json({ success: false, error: 'Zu viele fehlgeschlagene Anmeldeversuche.' });
+    }
+    const username = typeof req.body?.username === 'string' ? req.body.username : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    if (!secureEqual(username, ADMIN_DEV_USERNAME) || !secureEqual(password, ADMIN_DEV_PASSWORD)) {
+        const count = attempt && Date.now() - attempt.until < 15 * 60_000 ? (attempt.count || 0) + 1 : 1;
+        adminDevAttempts.set(key, { count, until: Date.now() + (count >= 5 ? 15 * 60_000 : 0) });
+        kernel.logAudit('ADMIN_DEV_LOGIN_FAILED', `Fehlgeschlagener Admin-Dev-Login für ${username || 'unbekannt'}; Versuch ${count}.`);
+        return res.status(401).json({ success: false, error: 'Benutzername oder Passwort ist ungültig.' });
+    }
+    adminDevAttempts.delete(key);
+    const token = randomUUID().replace(/-/g, '') + randomUUID().replace(/-/g, '');
+    const now = Date.now();
+    adminDevSessions.set(token, { actor: ADMIN_DEV_USERNAME, createdAt: now, expiresAt: now + 2 * 60 * 60_000 });
+    for (const [knownToken, session] of adminDevSessions) {
+        if (session.expiresAt <= now) adminDevSessions.delete(knownToken);
+    }
+    const active = [...adminDevSessions.entries()].filter(([, session]) => session.actor === ADMIN_DEV_USERNAME)
+        .sort((left, right) => left[1].createdAt - right[1].createdAt);
+    for (const [oldToken] of active.slice(0, Math.max(0, active.length - 5))) adminDevSessions.delete(oldToken);
+    res.cookie('nv_admin_dev', token, {
+        httpOnly: true,
+        sameSite: 'strict',
+        secure: process.env.NODE_ENV === 'production',
+        path: '/',
+        maxAge: 2 * 60 * 60_000,
+    });
+    kernel.logAudit('ADMIN_DEV_LOGIN', `Admin-Entwicklungsbereich von ${ADMIN_DEV_USERNAME} geöffnet.`);
+    res.json({ success: true, authenticated: true, actor: ADMIN_DEV_USERNAME, writeEnabled: ADMIN_DEV_WRITE_ENABLED });
+});
+
+app.post('/api/admin-dev/logout', requireAdminDev, (req, res) => {
+    adminDevSessions.delete(cookieValue(req, 'nv_admin_dev'));
+    res.clearCookie('nv_admin_dev', { httpOnly: true, sameSite: 'strict', secure: process.env.NODE_ENV === 'production', path: '/' });
+    res.status(204).end();
+});
+
+app.get('/api/admin-dev/files', requireAdminDev, async (req, res) => {
+    try {
+        res.json({ entries: await listWorkspace(typeof req.query.path === 'string' ? req.query.path : '') });
+    } catch (error) {
+        res.status(Number.isSafeInteger(error.statusCode) ? error.statusCode : 500).json({ success: false, error: error.message });
+    }
+});
+
+app.get('/api/admin-dev/file', requireAdminDev, async (req, res) => {
+    try {
+        res.json(await readWorkspaceFile(typeof req.query.path === 'string' ? req.query.path : ''));
+    } catch (error) {
+        res.status(Number.isSafeInteger(error.statusCode) ? error.statusCode : 500).json({ success: false, error: error.message });
+    }
+});
+
+app.put('/api/admin-dev/file', requireAdminDev, async (req, res) => {
+    if (!ADMIN_DEV_WRITE_ENABLED) {
+        return res.status(403).json({ success: false, error: 'Schreiben ist deaktiviert. Aktiviere ADMIN_DEV_WRITE_ENABLED nur für eine geschützte Entwicklungsinstanz.' });
+    }
+    try {
+        const beforeContent = await readWorkspaceFileBefore(req.body?.path);
+        const result = await writeWorkspaceFile(req.body?.path, req.body?.content, req.body?.expectedRevision);
+        await new Promise((resolve, reject) => db.run(
+            `INSERT INTO admin_dev_changes(actor, action, file_path, before_content, after_content)
+             VALUES (?, 'saved', ?, ?, ?)`,
+            [req.adminDevActor || ADMIN_DEV_USERNAME, result.path, beforeContent, req.body.content],
+            error => error ? reject(error) : resolve(),
+        ));
+        await new Promise((resolve, reject) => db.run(
+            'INSERT INTO audit_log (action, details) VALUES (?, ?)',
+            ['ADMIN_DEV_FILE_SAVED', `${req.adminDevActor || ADMIN_DEV_USERNAME} schrieb ${result.path} (${result.bytes} Bytes).`],
+            error => error ? reject(error) : resolve(),
+        ));
+        res.json({ success: true, ...result });
+    } catch (error) {
+        const status = Number.isSafeInteger(error.statusCode) ? error.statusCode : 500;
+        res.status(status).json({ success: false, error: error.message });
+    }
+});
+
+app.get('/api/admin-dev/search', requireAdminDev, async (req, res) => {
+    try {
+        res.json(await searchWorkspace(
+            typeof req.query.query === 'string' ? req.query.query : '',
+            typeof req.query.path === 'string' ? req.query.path : '',
+        ));
+    } catch (error) {
+        res.status(Number.isSafeInteger(error.statusCode) ? error.statusCode : 500).json({ success: false, error: error.message });
+    }
+});
+
+app.post('/api/admin-dev/directory', requireAdminDev, async (req, res) => {
+    if (!ADMIN_DEV_WRITE_ENABLED) return res.status(403).json({ success: false, error: 'Schreiben ist deaktiviert.' });
+    try {
+        const result = await createWorkspaceDirectory(req.body?.path);
+        await new Promise((resolve, reject) => db.run(
+            `INSERT INTO admin_dev_changes(actor, action, file_path, before_content, after_content)
+             VALUES (?, 'directory', ?, '', '')`,
+            [req.adminDevActor || ADMIN_DEV_USERNAME, result.path],
+            error => error ? reject(error) : resolve(),
+        ));
+        res.status(201).json({ success: true, ...result });
+    } catch (error) {
+        res.status(Number.isSafeInteger(error.statusCode) ? error.statusCode : 500).json({ success: false, error: error.message });
+    }
+});
+
+app.delete('/api/admin-dev/file', requireAdminDev, async (req, res) => {
+    if (!ADMIN_DEV_WRITE_ENABLED) return res.status(403).json({ success: false, error: 'Schreiben ist deaktiviert.' });
+    try {
+        const beforeContent = await readWorkspaceFile(req.body?.path);
+        const result = await deleteWorkspaceFile(req.body?.path);
+        await new Promise((resolve, reject) => db.run(
+            `INSERT INTO admin_dev_changes(actor, action, file_path, before_content, after_content)
+             VALUES (?, 'deleted', ?, ?, '')`,
+            [req.adminDevActor || ADMIN_DEV_USERNAME, result.path, beforeContent.content],
+            error => error ? reject(error) : resolve(),
+        ));
+        res.status(204).end();
+    } catch (error) {
+        res.status(Number.isSafeInteger(error.statusCode) ? error.statusCode : 500).json({ success: false, error: error.message });
+    }
+});
+
+app.get('/api/admin-dev/history', requireAdminDev, async (req, res) => {
+    const filePath = typeof req.query.path === 'string' ? req.query.path : '';
+    db.all(
+        `SELECT id, actor, action, file_path AS path, length(before_content) AS beforeBytes,
+                length(after_content) AS afterBytes, created_at AS createdAt
+         FROM admin_dev_changes ${filePath ? 'WHERE file_path = ? ' : ''}ORDER BY id DESC LIMIT 50`,
+        filePath ? [filePath] : [],
+        (error, rows) => error
+            ? res.status(500).json({ success: false, error: error.message })
+            : res.json({ changes: rows }),
+    );
+});
+
+app.post('/api/admin-dev/history/:id/restore', requireAdminDev, async (req, res) => {
+    if (!ADMIN_DEV_WRITE_ENABLED) return res.status(403).json({ success: false, error: 'Schreiben ist deaktiviert.' });
+    const changeId = Number(req.params.id);
+    if (!Number.isSafeInteger(changeId) || changeId < 1) return res.status(400).json({ success: false, error: 'Ungültige Änderungs-ID.' });
+    try {
+        const change = await new Promise((resolve, reject) => db.get(
+            'SELECT file_path, before_content, action FROM admin_dev_changes WHERE id = ?', [changeId],
+            (error, row) => error ? reject(error) : resolve(row),
+        ));
+        if (!change || change.action === 'directory') return res.status(404).json({ success: false, error: 'Wiederherstellbare Änderung nicht gefunden.' });
+        const current = await readWorkspaceFileBefore(change.file_path);
+        const result = await writeWorkspaceFile(change.file_path, change.before_content);
+        await new Promise((resolve, reject) => db.run(
+            `INSERT INTO admin_dev_changes(actor, action, file_path, before_content, after_content)
+             VALUES (?, 'saved', ?, ?, ?)`,
+            [req.adminDevActor || ADMIN_DEV_USERNAME, change.file_path, current, change.before_content],
+            error => error ? reject(error) : resolve(),
+        ));
+        res.json({ success: true, ...result });
+    } catch (error) {
+        res.status(Number.isSafeInteger(error.statusCode) ? error.statusCode : 500).json({ success: false, error: error.message });
+    }
+});
+
+app.post('/api/admin-dev/validate/:command', requireAdminDev, async (req, res) => {
+    try {
+        const result = await runValidation(req.params.command);
+        kernel.logAudit('ADMIN_DEV_VALIDATION', `${req.adminDevActor || ADMIN_DEV_USERNAME}: ${req.params.command}, Exit ${result.exitCode}.`);
+        res.status(result.exitCode === 0 ? 200 : 422).json({ success: result.exitCode === 0, ...result });
+    } catch (error) {
+        res.status(Number.isSafeInteger(error.statusCode) ? error.statusCode : 500).json({ success: false, error: error.message });
     }
 });
 
