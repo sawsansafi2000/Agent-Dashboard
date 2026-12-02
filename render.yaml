@@ -1,3 +1,5 @@
+# Legacy deployment manifest: this service starts only the internal root app.
+# Supported production uses compose.yaml + Caddy with separate portal, backup and proxy services.
 services:
   - type: web
     name: nv-agenten

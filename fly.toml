@@ -1,3 +1,4 @@
+# Legacy root-app-only manifest. Use compose.yaml for the supported public portal deployment.
 app = "replace-with-unique-nv-agenten-name"
 primary_region = "fra"
 

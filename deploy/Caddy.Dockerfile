@@ -1,6 +1,8 @@
 FROM caddy:2-builder-alpine AS builder
 
-ENV GOPROXY=https://proxy.golang.org|direct
+ENV GOPROXY=https://proxy.golang.org|direct \
+    GOMAXPROCS=1 \
+    GOFLAGS=-p=1
 
 RUN xcaddy build --with github.com/corazawaf/coraza-caddy/v2
 

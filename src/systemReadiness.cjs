@@ -79,6 +79,7 @@ function systemReadiness(env = process.env) {
                     { key: 'ADMIN_DEV_USERNAME', configured: configured('ADMIN_DEV_USERNAME') },
                     { key: 'ADMIN_DEV_PASSWORD', configured: configured('ADMIN_DEV_PASSWORD', value => Buffer.byteLength(value, 'utf8') >= 12) },
                     { key: 'ALLOW_GIT_PUSH=false', configured: String(process.env.ALLOW_GIT_PUSH || 'false').toLowerCase() === 'false' },
+                    { key: 'INFRASTRUCTURE_READY=true', configured: String(process.env.INFRASTRUCTURE_READY || 'true').toLowerCase() === 'true' },
                 ]),
                 writeEnabled: String(process.env.ADMIN_DEV_WRITE_ENABLED || 'false').toLowerCase() === 'true',
             },

@@ -1,0 +1,33 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const test = require('node:test');
+
+async function read(path) { return fs.readFile(path, 'utf8'); }
+
+test('production Compose and Caddy routes match the documented topology', async () => {
+    const [compose, caddy, dockerfile, example] = await Promise.all([
+        read('compose.yaml'), read('deploy/Caddyfile'), read('Dockerfile'), read('.env.example'),
+    ]);
+    for (const service of ['portal:', 'portal-egress-proxy:', 'portal-backup:', 'portal-offsite-backup:', 'app:', 'caddy:']) {
+        assert.match(compose, new RegExp(`^  ${service.replace(':', '\\:')}`, 'm'));
+    }
+    assert.match(compose, /PORTAL_EGRESS_PROXY_URL: http:\/\/portal-egress-proxy:3128/);
+    assert.match(compose, /RCLONE_CONFIG_HETZNER_ENDPOINT: \$\{PORTAL_OFFSITE_ENDPOINT:-https:\/\/hel1\.your-objectstorage\.com\}/);
+    assert.match(compose, /RCLONE_CONFIG_HETZNER_REGION: \$\{PORTAL_OFFSITE_REGION:-hel1\}/);
+    assert.match(caddy, /handle_path \/agenten-intern\/\*/);
+    assert.match(caddy, /@stripe_webhook path \/api\/stripe-webhook/);
+    assert.match(caddy, /handle \/api\/\*/);
+    assert.match(dockerfile, /\/app\/portal \.\/portal/);
+    for (const variable of ['INFRASTRUCTURE_READY', 'ADMIN_DEV_WRITE_ENABLED', 'PORTAL_OFFSITE_BUCKET', 'PORTAL_OFFSITE_REGION']) {
+        assert.match(example, new RegExp(`^${variable}=`, 'm'));
+    }
+});
+
+test('mutating root APIs have an application CSRF gate', async () => {
+    const server = await read('src/server.cjs');
+    assert.match(server, /req\.path\.startsWith\('\/api\/'\)/);
+    assert.match(server, /req\.path !== '\/api\/stripe-webhook'/);
+    assert.match(server, /x-csrf-token/);
+});

@@ -86,6 +86,21 @@ test('starts a configured local runner without API keys, budget or model calls',
     assert.equal((await control.getRunDecision()).allowed, false);
 });
 
+test('infrastructure guardrail blocks local and model execution', async t => {
+    const { root, control } = await fixture();
+    const previous = process.env.INFRASTRUCTURE_READY;
+    process.env.INFRASTRUCTURE_READY = 'false';
+    t.after(async () => {
+        await rm(root, { recursive: true, force: true });
+        if (previous === undefined) delete process.env.INFRASTRUCTURE_READY;
+        else process.env.INFRASTRUCTURE_READY = previous;
+    });
+    await control.initialize();
+    await control.update({ paused: false, infrastructureReady: true, apiBudgetCents: 500 }, 'test.external-ready');
+    assert.match((await control.getRunDecision()).reason, /per Guardrail/);
+    assert.match((await control.getLocalRunDecision()).reason, /konfiguriert|Guardrail/);
+});
+
 test('requires readiness and budget before execution', async t => {
     const { root, control } = await fixture();
     t.after(() => rm(root, { recursive: true, force: true }));

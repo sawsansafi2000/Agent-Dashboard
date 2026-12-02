@@ -226,7 +226,9 @@ app.use((req, res, next) => {
             maxAge: 24 * 60 * 60_000,
         });
     }
-    if (process.env.NODE_ENV !== 'test' && !['GET', 'HEAD', 'OPTIONS'].includes(req.method) && req.path.startsWith('/api/admin-dev/')
+    const browserRequest = Boolean(req.get('origin') || req.get('sec-fetch-site'));
+    if (process.env.NODE_ENV !== 'test' && browserRequest && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)
+        && req.path.startsWith('/api/') && req.path !== '/api/stripe-webhook'
         && req.get('x-csrf-token') !== csrfToken) {
         res.status(403).json({ success: false, error: 'Ungültiger oder fehlender CSRF-Token.' });
         return;

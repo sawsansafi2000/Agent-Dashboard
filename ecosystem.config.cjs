@@ -1,3 +1,5 @@
+// Legacy PM2 manifest for the separate nested agent-dashboard application.
+// Supported production uses src/server.cjs with compose.yaml and Caddy.
 const path = require('node:path');
 
 module.exports = {

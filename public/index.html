@@ -420,9 +420,14 @@
 
     async function api(path, options = {}) {
         const apiPath = path.startsWith('/api/') ? `/agenten-intern${path}` : path;
+        const csrfToken = document.cookie.split('; ').find(value => value.startsWith('nv_admin_csrf='))?.slice(14) || '';
         const response = await fetch(apiPath, {
             ...options,
-            headers: { ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...options.headers }
+            headers: {
+                ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+                ...(options.method && !['GET', 'HEAD'].includes(options.method) ? { 'X-CSRF-Token': csrfToken } : {}),
+                ...options.headers,
+            }
         });
         const data = await response.json().catch(() => ({}));
         if (!response.ok || data.success === false) {

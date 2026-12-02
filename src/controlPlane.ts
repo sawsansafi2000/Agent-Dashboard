@@ -37,9 +37,10 @@ function initialState(): ControlState {
         throw new Error('AGENT_AUTOSTART erfordert ein positives AGENT_API_BUDGET_CENTS.');
     }
 
+    const infrastructureApproved = process.env.INFRASTRUCTURE_READY !== 'false';
     return {
         version: 1,
-        infrastructureReady: autoStart || localAutoStart,
+        infrastructureReady: infrastructureApproved && (autoStart || localAutoStart),
         paused: !(autoStart || localAutoStart),
         activeProjectId: null,
         apiBudgetCents: autoStart ? configuredBudget : 0,
@@ -92,7 +93,7 @@ export class ControlPlane {
             throw new Error('Der Not-Aus ist aktiv. Der Runner kann nicht fortgesetzt werden.');
         }
         return this.mutate(paused ? 'system.paused' : 'system.resumed', state => {
-            if (!paused && !state.infrastructureReady) {
+            if (!paused && (process.env.INFRASTRUCTURE_READY === 'false' || !state.infrastructureReady)) {
                 throw new Error('Die Infrastruktur ist nicht freigegeben. Der Runner kann nicht fortgesetzt werden.');
             }
             if (!paused && process.env.AGENT_EXECUTION_MODE !== 'local'
@@ -110,6 +111,9 @@ export class ControlPlane {
         }
         const state = await this.initialize();
         if (await this.isKillSwitchActive()) return { allowed: false, reason: 'Not-Aus ist aktiv.' };
+        if (process.env.INFRASTRUCTURE_READY === 'false') {
+            return { allowed: false, reason: 'Infrastruktur ist per Guardrail nicht freigegeben.' };
+        }
         if (state.paused) return { allowed: false, reason: 'System ist pausiert.' };
         if (!state.infrastructureReady) return { allowed: false, reason: 'Infrastruktur ist nicht freigegeben.' };
         if (state.apiStatus === 'blocked') {
@@ -131,6 +135,9 @@ export class ControlPlane {
         }
         const state = await this.initialize();
         if (await this.isKillSwitchActive()) return { allowed: false, reason: 'Not-Aus ist aktiv.' };
+        if (process.env.INFRASTRUCTURE_READY === 'false') {
+            return { allowed: false, reason: 'Infrastruktur ist per Guardrail nicht freigegeben.' };
+        }
         if (state.paused) return { allowed: false, reason: 'Lokaler Runner ist pausiert.' };
         if (!state.infrastructureReady) return { allowed: false, reason: 'Lokale Laufzeit ist nicht freigegeben.' };
         return { allowed: true, reason: 'Lokale, kostenfreie Task-Ausführung ist freigegeben.' };

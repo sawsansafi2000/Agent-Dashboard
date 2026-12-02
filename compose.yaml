@@ -2,6 +2,9 @@ name: nv-agenten
 
 services:
   portal:
+    build:
+      context: .
+      dockerfile: Dockerfile
     image: nv-agenten:latest
     restart: unless-stopped
     user: node
@@ -45,6 +48,16 @@ services:
       PORTAL_MARKET_DATA_TOKEN: ${PORTAL_MARKET_DATA_TOKEN:-}
       PORTAL_TAX_PROFILES_JSON: ${PORTAL_TAX_PROFILES_JSON:-[]}
       PORTAL_STRIPE_CONNECT_ENABLED: ${PORTAL_STRIPE_CONNECT_ENABLED:-false}
+      PORTAL_EGRESS_PROXY_URL: http://portal-egress-proxy:3128
+      HTTPS_PROXY: http://portal-egress-proxy:3128
+      HTTP_PROXY: http://portal-egress-proxy:3128
+      NO_PROXY: 127.0.0.1,localhost
+      NODE_OPTIONS: --use-env-proxy
+    depends_on:
+      portal-egress-proxy:
+        condition: service_healthy
+    networks:
+      - portal-internal
     expose:
       - "3200"
     volumes:
@@ -58,6 +71,31 @@ services:
       driver: json-file
       options:
         max-size: 10m
+        max-file: "3"
+
+  portal-egress-proxy:
+    build:
+      context: .
+      dockerfile: deploy/Portal-Egress.Dockerfile
+    image: nv-agenten-portal-egress:latest
+    restart: unless-stopped
+    init: true
+    user: node
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      EGRESS_PROXY_PORT: "3128"
+      EGRESS_PROXY_ALLOWED_HOSTS: api.stripe.com,api.brevo.com
+    networks:
+      - portal-egress
+      - portal-internal
+    expose:
+      - "3128"
+    logging:
+      driver: json-file
+      options:
+        max-size: 5m
         max-file: "3"
 
   portal-backup:
@@ -233,6 +271,9 @@ services:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
+    networks:
+      - default
+      - portal-internal
     logging:
       driver: json-file
       options:
@@ -247,5 +288,9 @@ volumes:
   caddy_config:
 
 networks:
+  portal-internal:
+    internal: true
+  portal-egress:
+    driver: bridge
   offsite-egress:
     driver: bridge

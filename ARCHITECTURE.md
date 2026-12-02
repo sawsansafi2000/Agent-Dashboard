@@ -26,6 +26,12 @@ Die drei neuen Stufen sind in `src/businessAgents.ts` implementiert und werden f
 
 Der gemeinsame JSON-Speicher `data/ideas.json` enthält die Analyse direkt an jeder Idee. Das Dashboard liest daraus Agentenstatus und Projektportfolio. Jeder Agent und jedes analysierte Projekt besitzt eine eigene Route unter `/dashboard/agents/:id` beziehungsweise `/dashboard/projects/:slug`.
 
+## Produktionsvertrag
+
+Der unterstützte Produktivpfad ist ausschließlich `compose.yaml` mit Caddy. Der öffentliche Portal-Container läuft in einem internen Netzwerk; Stripe- und Brevo-Verkehr passiert den separat gerouteten HTTPS-Egress-Proxy. Der Root-Dienst bleibt hinter `/agenten-intern/`, während `/api/*` zum Portal gehört. `render.yaml`, `fly.toml` und `ecosystem.config.cjs` sind als Alt-/Legacy-Pfade markiert und bilden diese Topologie nicht ab.
+
+Der aktive Guardrail `INFRASTRUCTURE_READY` sperrt Runner-Ausführung zentral, solange er nicht `true` ist. `ALLOW_GIT_PUSH` bleibt `false`; Admin-Dev kann Dateien im geschützten Workspace ändern, führt aber weder Git-Push noch freie Shellbefehle aus.
+
 ## Realistische Betriebsgrenzen
 
 - Umsatz und Bestellungen bleiben bei `0` und Quelle `not-connected`, bis ein reales Shop-, Payment- oder CRM-System angebunden ist.

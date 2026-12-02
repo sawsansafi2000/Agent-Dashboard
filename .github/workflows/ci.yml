@@ -23,10 +23,9 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: npm audit --omit=dev --audit-level=high
       - run: npm run build
       - run: npm test
-      - name: Audit production dependencies
-        run: npm audit --omit=dev --audit-level=critical
       - name: Validate production compose configuration
         env:
           DASHBOARD_PROXY_TOKEN: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
@@ -46,6 +45,8 @@ jobs:
           cache-dependency-path: agent-dashboard/package-lock.json
           cache: npm
       - run: npm ci
+        working-directory: agent-dashboard
+      - run: npm audit --omit=dev --audit-level=high
         working-directory: agent-dashboard
       - run: npm run build
         working-directory: agent-dashboard
