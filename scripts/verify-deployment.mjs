@@ -12,10 +12,14 @@ if (!/^https?:\/\//.test(baseUrl)) {
 
 const checks = [
     { path: '/', kind: 'page' },
-    { path: '/health', kind: 'health' },
-    { path: '/api/products', kind: 'api' },
-    { path: '/api/dashboard-stats', kind: 'api' },
-    { path: '/api/missions', kind: 'missions' },
+    { path: '/live', kind: 'liveness' },
+    { path: '/ready', kind: 'readiness' },
+    { path: '/agenten-intern/', kind: 'page' },
+    { path: '/agenten-intern/admin-dev', kind: 'page' },
+    { path: '/agenten-intern/health', kind: 'health' },
+    { path: '/agenten-intern/api/products', kind: 'api' },
+    { path: '/agenten-intern/api/dashboard-stats', kind: 'api' },
+    { path: '/agenten-intern/api/missions', kind: 'missions' },
 ];
 
 if (!dashboardUsername || !dashboardPassword) {
@@ -37,7 +41,11 @@ for (const check of checks) {
         if (passed && check.kind === 'page') passed = contentType.includes('text/html');
         if (passed && check.kind !== 'page') {
             const body = await response.json();
-            if (check.kind === 'health') {
+            if (check.kind === 'liveness') {
+                passed = body.status === 'ok';
+            } else if (check.kind === 'readiness') {
+                passed = body.status === 'ready';
+            } else if (check.kind === 'health') {
                 passed = body.status === 'ok' && body.runnerAvailable === true;
             } else if (check.kind === 'api') {
                 passed = body.success === true;
