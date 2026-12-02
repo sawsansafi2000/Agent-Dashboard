@@ -26,7 +26,7 @@ async function copyFallback(repository, worktree, parent) {
     const githubRepository = process.env.GITHUB_REPOSITORY;
     if (token && githubRepository) {
         const askpass = path.join(parent, 'git-askpass.sh');
-        await fs.writeFile(askpass, '#!/bin/sh\nprintf "%s" "$GITHUB_AUTOMATION_TOKEN"\n', { mode: 0o700 });
+        await fs.writeFile(askpass, '#!/bin/sh\ncase "$1" in *Username*) printf "%s" x-access-token;; *) printf "%s" "$GITHUB_AUTOMATION_TOKEN";; esac\n', { mode: 0o700 });
         await run('git', ['clone', '--depth', '1', `https://github.com/${githubRepository}.git`, worktree], {
             cwd: parent,
             env: { ...process.env, GIT_ASKPASS: askpass, GIT_TERMINAL_PROMPT: '0' },
@@ -87,7 +87,7 @@ async function promoteToGitHub(workspace, run, title) {
         return { enabled: false, reason: 'GitHub-Promotion ist nicht konfiguriert.' };
     }
     const askpass = path.join(workspace.parent, 'git-askpass.sh');
-    await fs.writeFile(askpass, '#!/bin/sh\nprintf "%s" "$GITHUB_AUTOMATION_TOKEN"\n', { mode: 0o700 });
+    await fs.writeFile(askpass, '#!/bin/sh\ncase "$1" in *Username*) printf "%s" x-access-token;; *) printf "%s" "$GITHUB_AUTOMATION_TOKEN";; esac\n', { mode: 0o700 });
     const remote = `https://github.com/${repository}.git`;
     await run('git', ['push', '--set-upstream', remote, `${workspace.branch}:${workspace.branch}`], {
         cwd: workspace.worktree,

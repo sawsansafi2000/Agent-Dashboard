@@ -1194,7 +1194,7 @@ app.post('/api/admin-dev/coding-task', requireAdminDev, async (req, res) => {
 
 app.get('/api/admin-dev/coding-task', requireAdminDev, (_req, res) => {
     db.all(
-        'SELECT id, actor, title, mode, model, cost_cents AS costCents, status, created_at AS createdAt, updated_at AS updatedAt FROM admin_coding_runs ORDER BY created_at DESC LIMIT 50',
+        'SELECT id, actor, title, mode, model, cost_cents AS costCents, status, json_extract(payload_json, "$.promotion.url") AS promotionUrl, created_at AS createdAt, updated_at AS updatedAt FROM admin_coding_runs ORDER BY created_at DESC LIMIT 50',
         [],
         (error, runs) => error ? res.status(500).json({ success: false, error: error.message }) : res.json({ runs }),
     );
