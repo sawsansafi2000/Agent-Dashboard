@@ -12,6 +12,8 @@ COPY public ./public
 COPY scripts ./scripts
 COPY portal ./portal
 COPY test ./test
+COPY compose.yaml .env.example ./
+COPY deploy ./deploy
 RUN npm run build
 RUN npm test
 
