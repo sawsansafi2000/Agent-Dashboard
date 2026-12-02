@@ -1176,6 +1176,16 @@ app.post('/api/admin-dev/coding-task', requireAdminDev, async (req, res) => {
             error => error ? reject(error) : resolve(),
         ));
         kernel.logAudit('ADMIN_CODING_TASK_CREATED', `${req.adminDevActor || ADMIN_DEV_USERNAME} erstellte Lauf ${run.id} (${run.mode}/${run.model}).`);
+        if (req.body?.autonomous === true) {
+            const completed = await executeAutonomously(workspaceRoot, run);
+            await new Promise((resolve, reject) => db.run(
+                'UPDATE admin_coding_runs SET status = ?, payload_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+                [completed.status, JSON.stringify(completed), completed.id],
+                error => error ? reject(error) : resolve(),
+            ));
+            res.status(200).json({ success: completed.status === 'ready_for_review', run: completed });
+            return;
+        }
         res.status(201).json({ success: true, run });
     } catch (error) {
         res.status(Number.isSafeInteger(error.statusCode) ? error.statusCode : 500).json({ success: false, error: error.message });

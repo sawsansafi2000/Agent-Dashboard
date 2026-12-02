@@ -21,7 +21,18 @@ function safeBranch(runId) {
     return `agent/${runId.replace(/[^a-f0-9-]/gi, '').slice(0, 32)}`;
 }
 
-async function copyFallback(repository, worktree) {
+async function copyFallback(repository, worktree, parent) {
+    const token = process.env.GITHUB_AUTOMATION_TOKEN;
+    const githubRepository = process.env.GITHUB_REPOSITORY;
+    if (token && githubRepository) {
+        const askpass = path.join(parent, 'git-askpass.sh');
+        await fs.writeFile(askpass, '#!/bin/sh\nprintf "%s" "$GITHUB_AUTOMATION_TOKEN"\n', { mode: 0o700 });
+        await run('git', ['clone', '--depth', '1', `https://github.com/${githubRepository}.git`, worktree], {
+            cwd: parent,
+            env: { ...process.env, GIT_ASKPASS: askpass, GIT_TERMINAL_PROMPT: '0' },
+        });
+        return;
+    }
     await fs.cp(repository, worktree, {
         recursive: true,
         filter: source => !/(^|\/)(?:\.git|node_modules|dist|data|backups|\.env(?:\.|$)|guardrails\.env)(?:\/|$)/.test(source.replaceAll('\\', '/')),
@@ -47,7 +58,7 @@ async function createWorktree(root, runId = randomUUID()) {
         await run('git', ['switch', '-c', branch], { cwd: worktree });
     } else {
         isolatedFallback = true;
-        await copyFallback(repository, worktree);
+        await copyFallback(repository, worktree, parent);
         baseCommit = (await run('git', ['rev-parse', 'HEAD'], { cwd: worktree })).stdout.trim();
         await run('git', ['switch', '-c', branch], { cwd: worktree });
     }
