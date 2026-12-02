@@ -228,6 +228,9 @@ services:
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       OLLAMA_CODER_MODEL: ${OLLAMA_CODER_MODEL:-qwen2.5-coder:7b}
       ADMIN_CODING_MODEL_MODE: ${ADMIN_CODING_MODEL_MODE:-deterministic}
+      GITHUB_REPOSITORY: ${GITHUB_REPOSITORY:-sawsansafi2000/Agent-Dashboard}
+      GITHUB_BASE_BRANCH: ${GITHUB_BASE_BRANCH:-main}
+      GITHUB_AUTOMATION_TOKEN: ${GITHUB_AUTOMATION_TOKEN:-}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://${DOMAIN:-naturvitale.tech}}
       DASHBOARD_PROXY_TOKEN: ${DASHBOARD_PROXY_TOKEN:?DASHBOARD_PROXY_TOKEN must be set}
     extra_hosts:

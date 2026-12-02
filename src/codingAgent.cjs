@@ -111,9 +111,11 @@ async function executeAutonomously(root, run, maxRepairs = 1) {
         validations.push(tests);
         if (tests.exitCode !== 0) return { ...run, files, worktreeBranch: workspace.branch, status: 'failed', validations };
         const diff = await gitWorkspace.status(workspace);
-        const commitId = await gitWorkspace.commit(workspace, `agent: ${run.title}`);
-        return { ...run, files, worktreeBranch: workspace.branch, baseCommit: workspace.baseCommit, commitId,
+        const committed = { ...run, files, worktreeBranch: workspace.branch, baseCommit: workspace.baseCommit,
             isolatedFallback: workspace.isolatedFallback, status: 'ready_for_review', diff: diff.diff, validations };
+        committed.commitId = await gitWorkspace.commit(workspace, `agent: ${run.title}`);
+        committed.promotion = await gitWorkspace.promoteToGitHub(workspace, committed, run.title);
+        return committed;
     } finally {
         await gitWorkspace.remove(workspace);
     }

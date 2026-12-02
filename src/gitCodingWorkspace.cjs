@@ -68,6 +68,48 @@ async function commit(workspace, title) {
     return (await run('git', ['rev-parse', 'HEAD'], { cwd: workspace.worktree })).stdout.trim();
 }
 
+async function promoteToGitHub(workspace, run, title) {
+    const token = process.env.GITHUB_AUTOMATION_TOKEN;
+    const repository = process.env.GITHUB_REPOSITORY;
+    const base = process.env.GITHUB_BASE_BRANCH || 'main';
+    if (!token || !repository || !repository.includes('/')) {
+        return { enabled: false, reason: 'GitHub-Promotion ist nicht konfiguriert.' };
+    }
+    const askpass = path.join(workspace.parent, 'git-askpass.sh');
+    await fs.writeFile(askpass, '#!/bin/sh\nprintf "%s" "$GITHUB_AUTOMATION_TOKEN"\n', { mode: 0o700 });
+    const remote = `https://github.com/${repository}.git`;
+    await run('git', ['push', '--set-upstream', remote, `${workspace.branch}:${workspace.branch}`], {
+        cwd: workspace.worktree,
+        env: { ...process.env, GIT_ASKPASS: askpass, GIT_TERMINAL_PROMPT: '0', GIT_USERNAME: 'x-access-token' },
+    });
+    const response = await fetch(`https://api.github.com/repos/${repository}/pulls`, {
+        method: 'POST',
+        headers: {
+            authorization: `Bearer ${token}`,
+            accept: 'application/vnd.github+json',
+            'user-agent': 'naturvitale-agent-dashboard',
+            'x-github-api-version': '2022-11-28',
+            'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+            title: `Agent: ${title}`,
+            head: workspace.branch,
+            base,
+            body: `Automatisch isoliert erstellt durch Admin Dev.\n\nRun: ${run.id}\nCommit: ${run.commitId || ''}\nKosten: ${run.costCents || 0} Cent\n\nBitte Diff und Checks vor dem Merge prüfen.`,
+        }),
+        signal: AbortSignal.timeout(30_000),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+        const message = body.message || `GitHub PR failed with ${response.status}`;
+        if (response.status !== 422 || !String(message).toLowerCase().includes('already exists')) {
+            throw new Error(message);
+        }
+        return { enabled: true, branch: workspace.branch, prCreated: false, message };
+    }
+    return { enabled: true, branch: workspace.branch, prCreated: true, number: body.number, url: body.html_url };
+}
+
 async function remove(workspace) {
     if (!workspace.isolatedFallback) {
         await run('git', ['worktree', 'remove', '--force', workspace.worktree], { cwd: workspace.repository }).catch(() => {});
@@ -75,4 +117,4 @@ async function remove(workspace) {
     await fs.rm(workspace.parent, { recursive: true, force: true });
 }
 
-module.exports = { createWorktree, status, commit, remove, run };
+module.exports = { createWorktree, status, commit, promoteToGitHub, remove, run };
