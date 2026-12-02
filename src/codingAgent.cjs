@@ -26,7 +26,7 @@ function inferFiles(prompt) {
 
 async function runLocalModel(prompt) {
     const baseUrl = (process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434').replace(/\/$/, '');
-    const model = process.env.OLLAMA_CODER_MODEL || 'qwen2.5-coder:7b';
+    const model = process.env.OLLAMA_CODER_MODEL || 'qwen2.5-coder:0.5b';
     const response = await fetch(`${baseUrl}/api/generate`, {
         method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ model, prompt, stream: false, options: { temperature: 0 } }),
