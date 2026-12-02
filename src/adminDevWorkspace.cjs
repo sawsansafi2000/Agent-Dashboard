@@ -183,6 +183,7 @@ async function runValidation(key) {
 }
 
 module.exports = {
+    workspaceRoot,
     listWorkspace,
     readWorkspaceFile,
     readWorkspaceFileBefore,
