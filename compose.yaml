@@ -207,6 +207,7 @@ services:
       dockerfile: Dockerfile
     image: nv-agenten:latest
     restart: unless-stopped
+    user: node
     init: true
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
