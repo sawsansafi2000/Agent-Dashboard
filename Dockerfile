@@ -27,7 +27,7 @@ ENV NODE_ENV=production \
     AGENT_LOCAL_AUTOSTART=true \
     AGENT_AUTOSTART=false \
     AGENT_API_BUDGET_CENTS=0
-RUN apk add --no-cache dumb-init su-exec libstdc++
+RUN apk add --no-cache dumb-init su-exec libstdc++ git
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/package.json ./package.json
 COPY --from=build --chown=node:node /app/src ./src
