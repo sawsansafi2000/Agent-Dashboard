@@ -7,7 +7,10 @@ export function createStripeWebhookHandler(
     store: OrderStore,
     sendConfirmation: (input: OrderConfirmationInput) => Promise<void> = sendOrderConfirmation,
 ): RequestHandler {
-    const stripe = new Stripe(process.env.STRIPE_SECRET_KEY || 'sk_test_webhook_validation', { apiVersion: '2022-11-15' });
+    const stripe = new Stripe(
+        process.env.STRIPE_SECRET_KEY || 'sk_test_webhook_validation',
+        { apiVersion: '2022-11-15' } as unknown as Stripe.StripeConfig,
+    );
     return async (req, res) => {
         const secret = process.env.STRIPE_WEBHOOK_SECRET;
         const signature = req.get('stripe-signature');

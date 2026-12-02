@@ -8,7 +8,7 @@ function getStripeClient(): Stripe {
     if (!secretKey) {
         throw new Error('STRIPE_SECRET_KEY ist nicht konfiguriert.');
     }
-    return new Stripe(secretKey, { apiVersion: '2022-11-15' });
+    return new Stripe(secretKey, { apiVersion: '2022-11-15' } as unknown as Stripe.StripeConfig);
 }
 
 export function isStripeConfigured(): boolean {
