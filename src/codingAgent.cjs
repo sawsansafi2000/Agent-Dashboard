@@ -1,7 +1,10 @@
 'use strict';
 
 const crypto = require('node:crypto');
-const { runValidation, readWorkspaceFile, writeWorkspaceFile } = require('./adminDevWorkspace.cjs');
+const { readWorkspaceFile } = require('./adminDevWorkspace.cjs');
+const { runSandboxed } = require('./codingSandbox.cjs');
+const gitWorkspace = require('./gitCodingWorkspace.cjs');
+const { applyPatch, validateUnifiedDiff } = require('./patchEngine.cjs');
 
 function requestError(statusCode, message) {
     const error = new Error(message); error.statusCode = statusCode; return error;
@@ -85,10 +88,39 @@ async function executeCodingTask(input) {
     };
 }
 
-async function applyApprovedPatchPlaceholder(run) {
+async function executeAutonomously(root, run, maxRepairs = 1) {
     if (!run || run.status !== 'awaiting_approval') throw requestError(409, 'Lauf ist nicht freigabebereit.');
-    if (run.mode === 'deterministic') return { ...run, status: 'ready_for_review', validation: null };
-    throw requestError(503, 'Automatische Patch-Anwendung ist erst nach Diff-Parser-Validierung und isoliertem Worktree verfügbar.');
+    const workspace = await createRunWorkspace(root, run.id);
+    const validations = [];
+    try {
+        validateUnifiedDiff(run.proposedPatch);
+        const files = await applyPatch(workspace.worktree, run.proposedPatch);
+        let validation = await runSandboxed(workspace.worktree, 'npm', ['run', 'build'], 240_000);
+        validations.push(validation);
+        if (validation.exitCode !== 0 && maxRepairs > 0 && run.mode === 'local') {
+            const repairPrompt = `Vorheriger Patch:\n${run.proposedPatch}\n\nBuildfehler:\n${validation.output.slice(-12_000)}\n\nLiefere nur den korrigierten vollständigen unified diff.`;
+            const repair = await runLocalModel(repairPrompt);
+            run.proposedPatch = repair.response;
+            await gitWorkspace.run('git', ['reset', '--hard', workspace.baseCommit], { cwd: workspace.worktree });
+            await applyPatch(workspace.worktree, run.proposedPatch);
+            validation = await runSandboxed(workspace.worktree, 'npm', ['run', 'build'], 240_000);
+            validations.push(validation);
+        }
+        if (validation.exitCode !== 0) return { ...run, files, worktreeBranch: workspace.branch, status: 'failed', validations };
+        const tests = await runSandboxed(workspace.worktree, 'npm', ['test'], 300_000);
+        validations.push(tests);
+        if (tests.exitCode !== 0) return { ...run, files, worktreeBranch: workspace.branch, status: 'failed', validations };
+        const diff = await gitWorkspace.status(workspace);
+        const commitId = await gitWorkspace.commit(workspace, `agent: ${run.title}`);
+        return { ...run, files, worktreeBranch: workspace.branch, baseCommit: workspace.baseCommit, commitId,
+            isolatedFallback: workspace.isolatedFallback, status: 'ready_for_review', diff: diff.diff, validations };
+    } finally {
+        await gitWorkspace.remove(workspace);
+    }
 }
 
-module.exports = { executeCodingTask, applyApprovedPatchPlaceholder, normalizeTask, runLocalModel };
+async function createRunWorkspace(root, runId) {
+    return gitWorkspace.createWorktree(root, runId);
+}
+
+module.exports = { executeCodingTask, executeAutonomously, normalizeTask, runLocalModel, createRunWorkspace };

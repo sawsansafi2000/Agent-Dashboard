@@ -8,6 +8,7 @@ const kernel = require('./agent-kernel.cjs');
 const { submitDeveloperTask } = require('./developerAgent.cjs');
 const { getStripeProducts } = require('./stripeCatalog.cjs');
 const {
+    workspaceRoot,
     listWorkspace,
     readWorkspaceFile,
     readWorkspaceFileBefore,
@@ -17,7 +18,7 @@ const {
     searchWorkspace,
     runValidation,
 } = require('./adminDevWorkspace.cjs');
-const { executeCodingTask, applyApprovedPatchPlaceholder } = require('./codingAgent.cjs');
+const { executeCodingTask, executeAutonomously } = require('./codingAgent.cjs');
 const { systemReadiness } = require('./systemReadiness.cjs');
 
 let stripe = null;
@@ -1204,7 +1205,7 @@ app.post('/api/admin-dev/coding-task/:id/approve', requireAdminDev, async (req, 
             (error, item) => error ? reject(error) : resolve(item),
         ));
         if (!row) return res.status(404).json({ success: false, error: 'Coding-Lauf wurde nicht gefunden.' });
-        const run = await applyApprovedPatchPlaceholder(JSON.parse(row.payload_json));
+        const run = await executeAutonomously(workspaceRoot, JSON.parse(row.payload_json));
         await new Promise((resolve, reject) => db.run(
             'UPDATE admin_coding_runs SET status = ?, payload_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
             [run.status, JSON.stringify(run), run.id], error => error ? reject(error) : resolve(),

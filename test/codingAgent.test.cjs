@@ -3,6 +3,8 @@ const assert=require('node:assert/strict');
 const test=require('node:test');
 const {normalizeTask}=require('../src/codingAgent.cjs');
 const {runSandboxed}=require('../src/codingSandbox.cjs');
+const {createWorktree,remove}=require('../src/gitCodingWorkspace.cjs');
+const {validateUnifiedDiff}=require('../src/patchEngine.cjs');
 const fs=require('node:fs/promises');
 const os=require('node:os');
 const path=require('node:path');
@@ -11,6 +13,16 @@ test('coding task is bounded and explicitly reports mode',()=>{
  const task=normalizeTask({title:'Patch prüfen',prompt:'Bitte aktualisiere src/example.ts kontrolliert.',mode:'deterministic'});
  assert.equal(task.mode,'deterministic');
  assert.throws(()=>normalizeTask({title:'x',prompt:'kurz'}),/Titel/);
+});
+
+test('isolated worktree fallback can operate without a Git metadata directory',async()=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'nv-worktree-fallback-'));
+ try {await fs.writeFile(path.join(root,'example.txt'),'baseline\n'); const workspace=await createWorktree(root);assert.equal(workspace.isolatedFallback,true);await remove(workspace);} finally {await fs.rm(root,{recursive:true,force:true});}
+});
+
+test('patch validation blocks denied paths and malformed input',()=>{
+ assert.throws(()=>validateUnifiedDiff('hello'),/keine Dateidiffs/);
+ assert.throws(()=>validateUnifiedDiff('diff --git a/.env b/.env\n'),/nicht zulässig/);
 });
 
 test('sandbox excludes secrets from copied workspace and inherited environment',async()=>{
