@@ -17,6 +17,7 @@ const {
     searchWorkspace,
     runValidation,
 } = require('./adminDevWorkspace.cjs');
+const { executeCodingTask, applyApprovedPatchPlaceholder } = require('./codingAgent.cjs');
 const { systemReadiness } = require('./systemReadiness.cjs');
 
 let stripe = null;
@@ -332,6 +333,20 @@ db.serialize(() => {
         before_content TEXT NOT NULL DEFAULT '',
         after_content TEXT NOT NULL DEFAULT '',
         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )`);
+
+    db.run(`CREATE TABLE IF NOT EXISTS admin_coding_runs (
+        id TEXT PRIMARY KEY,
+        actor TEXT NOT NULL,
+        title TEXT NOT NULL,
+        prompt TEXT NOT NULL,
+        mode TEXT NOT NULL CHECK (mode IN ('deterministic', 'local')),
+        model TEXT NOT NULL,
+        cost_cents INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
     )`);
 
     db.run(`CREATE TABLE IF NOT EXISTS runner_control_audit (
@@ -1144,6 +1159,58 @@ app.post('/api/admin-dev/history/:id/restore', requireAdminDev, async (req, res)
             error => error ? reject(error) : resolve(),
         ));
         res.json({ success: true, ...result });
+    } catch (error) {
+        res.status(Number.isSafeInteger(error.statusCode) ? error.statusCode : 500).json({ success: false, error: error.message });
+    }
+});
+
+app.post('/api/admin-dev/coding-task', requireAdminDev, async (req, res) => {
+    try {
+        const run = await executeCodingTask(req.body);
+        await new Promise((resolve, reject) => db.run(
+            `INSERT INTO admin_coding_runs(id, actor, title, prompt, mode, model, cost_cents, status, payload_json)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [run.id, req.adminDevActor || ADMIN_DEV_USERNAME, run.title, run.prompt, run.mode,
+                run.model, run.costCents, run.status, JSON.stringify(run)],
+            error => error ? reject(error) : resolve(),
+        ));
+        kernel.logAudit('ADMIN_CODING_TASK_CREATED', `${req.adminDevActor || ADMIN_DEV_USERNAME} erstellte Lauf ${run.id} (${run.mode}/${run.model}).`);
+        res.status(201).json({ success: true, run });
+    } catch (error) {
+        res.status(Number.isSafeInteger(error.statusCode) ? error.statusCode : 500).json({ success: false, error: error.message });
+    }
+});
+
+app.get('/api/admin-dev/coding-task', requireAdminDev, (_req, res) => {
+    db.all(
+        'SELECT id, actor, title, mode, model, cost_cents AS costCents, status, created_at AS createdAt, updated_at AS updatedAt FROM admin_coding_runs ORDER BY created_at DESC LIMIT 50',
+        [],
+        (error, runs) => error ? res.status(500).json({ success: false, error: error.message }) : res.json({ runs }),
+    );
+});
+
+app.get('/api/admin-dev/coding-task/:id', requireAdminDev, (req, res) => {
+    db.get('SELECT payload_json FROM admin_coding_runs WHERE id = ?', [req.params.id], (error, row) => {
+        if (error) return res.status(500).json({ success: false, error: error.message });
+        if (!row) return res.status(404).json({ success: false, error: 'Coding-Lauf wurde nicht gefunden.' });
+        res.json({ run: JSON.parse(row.payload_json) });
+    });
+});
+
+app.post('/api/admin-dev/coding-task/:id/approve', requireAdminDev, async (req, res) => {
+    try {
+        const row = await new Promise((resolve, reject) => db.get(
+            'SELECT payload_json FROM admin_coding_runs WHERE id = ?', [req.params.id],
+            (error, item) => error ? reject(error) : resolve(item),
+        ));
+        if (!row) return res.status(404).json({ success: false, error: 'Coding-Lauf wurde nicht gefunden.' });
+        const run = await applyApprovedPatchPlaceholder(JSON.parse(row.payload_json));
+        await new Promise((resolve, reject) => db.run(
+            'UPDATE admin_coding_runs SET status = ?, payload_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+            [run.status, JSON.stringify(run), run.id], error => error ? reject(error) : resolve(),
+        ));
+        kernel.logAudit('ADMIN_CODING_TASK_APPROVED', `${req.adminDevActor || ADMIN_DEV_USERNAME} prüfte Lauf ${run.id}.`);
+        res.json({ success: true, run });
     } catch (error) {
         res.status(Number.isSafeInteger(error.statusCode) ? error.statusCode : 500).json({ success: false, error: error.message });
     }

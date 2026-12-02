@@ -2,8 +2,8 @@
 
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
+const { runSandboxed } = require('./codingSandbox.cjs');
 
 const deniedSegments = new Set(['.git', 'node_modules', 'dist', 'data', 'backups']);
 const deniedNames = new Set(['.env', '.env.local', '.env.production', 'guardrails.env']);
@@ -175,41 +175,11 @@ async function createWorkspaceDirectory(relativePath) {
     return { path: relative, type: 'directory' };
 }
 
-function runValidation(key) {
+async function runValidation(key) {
     const spec = validationCommands[key];
     if (!spec) throw requestError(400, 'Unbekannte Validierung.');
-    return new Promise((resolve, reject) => {
-        const child = spawn(spec.command, spec.args, {
-            cwd: workspaceRoot(),
-            env: { ...process.env, CI: 'true', npm_config_update_notifier: 'false' },
-            stdio: ['ignore', 'pipe', 'pipe'],
-            detached: false,
-        });
-        let output = '';
-        let settled = false;
-        const append = chunk => {
-            if (output.length < 1_000_000) output += chunk.toString().slice(0, 1_000_000 - output.length);
-        };
-        child.stdout.on('data', append);
-        child.stderr.on('data', append);
-        const timer = setTimeout(() => {
-            child.kill('SIGTERM');
-            if (!settled) {
-                settled = true;
-                reject(Object.assign(new Error('Validierung wurde nach Ablauf des Zeitlimits beendet.'), { statusCode: 504 }));
-            }
-        }, spec.timeoutMs);
-        child.once('error', error => {
-            clearTimeout(timer);
-            if (!settled) { settled = true; reject(error); }
-        });
-        child.once('close', (code, signal) => {
-            clearTimeout(timer);
-            if (settled) return;
-            settled = true;
-            resolve({ command: key, exitCode: code, signal, output });
-        });
-    });
+    const result = await runSandboxed(workspaceRoot(), spec.command, spec.args, spec.timeoutMs);
+    return { ...result, command: key };
 }
 
 module.exports = {

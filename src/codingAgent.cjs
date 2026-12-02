@@ -1,0 +1,94 @@
+'use strict';
+
+const crypto = require('node:crypto');
+const { runValidation, readWorkspaceFile, writeWorkspaceFile } = require('./adminDevWorkspace.cjs');
+
+function requestError(statusCode, message) {
+    const error = new Error(message); error.statusCode = statusCode; return error;
+}
+
+function normalizeTask(input) {
+    const title = typeof input?.title === 'string' ? input.title.trim() : '';
+    const prompt = typeof input?.prompt === 'string' ? input.prompt.trim() : '';
+    const mode = input?.mode === 'local' ? 'local' : 'deterministic';
+    if (title.length < 3 || title.length > 160) throw requestError(400, 'Titel muss 3 bis 160 Zeichen lang sein.');
+    if (prompt.length < 10 || prompt.length > 12_000) throw requestError(400, 'Aufgabe muss 10 bis 12000 Zeichen lang sein.');
+    return { title, prompt, mode };
+}
+
+function inferFiles(prompt) {
+    const matches = [...prompt.matchAll(/(?:^|\s)([A-Za-z0-9_.\-/]+\.(?:ts|tsx|js|cjs|mjs|html|css|ejs|json|md|yaml|yml))/g)].map(item => item[1]);
+    return [...new Set(matches)].slice(0, 20);
+}
+
+async function runLocalModel(prompt) {
+    const baseUrl = (process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434').replace(/\/$/, '');
+    const model = process.env.OLLAMA_CODER_MODEL || 'qwen2.5-coder:7b';
+    const response = await fetch(`${baseUrl}/api/generate`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model, prompt, stream: false, options: { temperature: 0 } }),
+        signal: AbortSignal.timeout(120_000),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw requestError(503, body.error || `Lokales Modell nicht verfügbar (HTTP ${response.status}).`);
+    return { response: typeof body.response === 'string' ? body.response : '', model, costCents: 0 };
+}
+
+async function executeCodingTask(input) {
+    const task = normalizeTask(input);
+    const files = inferFiles(task.prompt);
+    const contexts = [];
+    for (const file of files) {
+        const read = await readWorkspaceFile(file).catch(() => null);
+        if (read) contexts.push({ path: read.path, content: read.content.slice(0, 20_000), revision: read.revision });
+    }
+    const contextText = contexts.map(item => `FILE ${item.path}\n${item.content}`).join('\n\n');
+    const plan = [
+        `Kontext für ${task.title} erfassen.`,
+        'Änderung ausschließlich als prüfbaren Patch formulieren.',
+        'Änderungsset in isolierter Sandbox prüfen.',
+        'Diff und Validierung vor Freigabe anzeigen.',
+    ];
+    let proposedPatch = '';
+    let model = 'deterministic';
+    let costCents = 0;
+    if (task.mode === 'local') {
+        const result = await runLocalModel([
+            'Du bist ein vorsichtiger Coding-Agent. Antworte ausschließlich mit einem unified diff oder mit NO_CHANGES.',
+            `Aufgabe: ${task.prompt}`,
+            `Aktueller Kontext:\n${contextText || '(keine expliziten Dateien)'}`,
+        ].join('\n\n'));
+        proposedPatch = result.response;
+        model = result.model;
+        costCents = result.costCents;
+    } else {
+        proposedPatch = [
+            '# Deterministischer Plan',
+            `# Titel: ${task.title}`,
+            `# Dateien: ${contexts.map(item => item.path).join(', ') || 'keine expliziten Dateipfade'}`,
+            '',
+            task.prompt,
+        ].join('\n');
+    }
+    return {
+        id: crypto.randomUUID(),
+        title: task.title,
+        prompt: task.prompt,
+        mode: task.mode,
+        model,
+        costCents,
+        externalModelCalls: task.mode === 'local' ? 1 : 0,
+        plan,
+        proposedPatch,
+        sourceRevisions: contexts.map(item => ({ path: item.path, revision: item.revision })),
+        status: 'awaiting_approval',
+    };
+}
+
+async function applyApprovedPatchPlaceholder(run) {
+    if (!run || run.status !== 'awaiting_approval') throw requestError(409, 'Lauf ist nicht freigabebereit.');
+    if (run.mode === 'deterministic') return { ...run, status: 'ready_for_review', validation: null };
+    throw requestError(503, 'Automatische Patch-Anwendung ist erst nach Diff-Parser-Validierung und isoliertem Worktree verfügbar.');
+}
+
+module.exports = { executeCodingTask, applyApprovedPatchPlaceholder, normalizeTask, runLocalModel };
