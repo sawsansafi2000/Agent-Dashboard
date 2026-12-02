@@ -1,5 +1,8 @@
 {
     order coraza_waf first
+    servers {
+        protocols h1 h2
+    }
 }
 
 {$DOMAIN:naturvitale.tech}, www.{$DOMAIN:naturvitale.tech} {
