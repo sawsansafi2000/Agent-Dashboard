@@ -86,6 +86,9 @@ async function promoteToGitHub(workspace, run, title) {
     if (process.env.GITHUB_PROMOTION_ENABLED !== 'true') {
         return { enabled: false, reason: 'GitHub-Promotion ist nicht explizit freigegeben.' };
     }
+    if (process.env.GITHUB_BRANCH_PROTECTION_VERIFIED !== 'true') {
+        return { enabled: false, reason: 'Branch Protection wurde nicht als aktiv verifiziert.' };
+    }
     if (!token || !repository || !repository.includes('/')) {
         return { enabled: false, reason: 'GitHub-Promotion ist nicht konfiguriert.' };
     }

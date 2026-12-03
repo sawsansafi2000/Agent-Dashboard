@@ -18,6 +18,7 @@ test('system readiness reports configuration without exposing secret values', ()
         ADMIN_DEV_WRITE_ENABLED: 'false',
         GITHUB_PROMOTION_ENABLED: 'true',
         GITHUB_AUTOMATION_TOKEN: 'test-token',
+        GITHUB_BRANCH_PROTECTION_VERIFIED: 'true',
     });
     const stripe = report.checks.find(check => check.id === 'stripe');
     const email = report.checks.find(check => check.id === 'email');

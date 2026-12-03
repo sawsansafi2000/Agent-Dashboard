@@ -81,6 +81,7 @@ function systemReadiness(env = process.env) {
                     { key: 'ALLOW_GIT_PUSH=false', configured: String(process.env.ALLOW_GIT_PUSH || 'false').toLowerCase() === 'false' },
                     { key: 'INFRASTRUCTURE_READY=true', configured: String(process.env.INFRASTRUCTURE_READY || 'true').toLowerCase() === 'true' },
                     { key: 'GITHUB_PROMOTION_ENABLED', configured: String(process.env.GITHUB_PROMOTION_ENABLED || 'false').toLowerCase() === 'true' && Boolean(process.env.GITHUB_AUTOMATION_TOKEN) },
+                    { key: 'GITHUB_BRANCH_PROTECTION_VERIFIED', configured: String(process.env.GITHUB_BRANCH_PROTECTION_VERIFIED || 'false').toLowerCase() === 'true' },
                 ]),
                 writeEnabled: String(process.env.ADMIN_DEV_WRITE_ENABLED || 'false').toLowerCase() === 'true',
             },
