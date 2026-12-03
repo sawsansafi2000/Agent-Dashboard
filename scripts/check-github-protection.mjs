@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 
 function gh(args) {
-  return JSON.parse(execFileSync('gh', ['api', ...args], { encoding: 'utf8' }));
+  const ghPath = process.env.GH_PATH || join(homedir(), '.local', 'bin', 'gh');
+  return JSON.parse(execFileSync(ghPath, ['api', ...args], { encoding: 'utf8' }));
 }
 
 const repo = process.env.GITHUB_REPOSITORY || 'sawsansafi2000/Agent-Dashboard';
