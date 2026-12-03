@@ -1237,6 +1237,7 @@ app.post('/api/admin-dev/coding-task/:id/rollback', requireAdminDev, async (req,
         if (!row) return res.status(404).json({ success: false, error: 'Coding-Lauf wurde nicht gefunden.' });
         const run = JSON.parse(row.payload_json);
         const rollback = await rollbackPromotion(run);
+        if (!rollback.enabled) return res.status(409).json({ success: false, error: rollback.reason || 'Kein Rollback möglich.', run });
         run.status = 'rolled_back';
         run.rollback = rollback;
         await new Promise((resolve, reject) => db.run(

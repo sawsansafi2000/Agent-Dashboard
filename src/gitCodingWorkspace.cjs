@@ -137,19 +137,27 @@ async function remove(workspace) {
 async function rollbackPromotion(run) {
     const token = process.env.GITHUB_AUTOMATION_TOKEN;
     const repository = process.env.GITHUB_REPOSITORY;
-    if (!token || !repository || !run?.promotion) return { enabled: false };
+    if (!token || !repository || !run?.promotion?.enabled) return { enabled: false, reason: 'Keine aktive Promotion vorhanden.' };
+    const headers = { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'content-type': 'application/json', 'user-agent': 'naturvitale-agent-dashboard' };
+    const failures = [];
+    let closed = false;
+    let branchDeleted = false;
     if (run.promotion.number) {
-        await fetch(`https://api.github.com/repos/${repository}/pulls/${run.promotion.number}`, {
-            method: 'PATCH', headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'content-type': 'application/json', 'user-agent': 'naturvitale-agent-dashboard' },
-            body: JSON.stringify({ state: 'closed' }), signal: AbortSignal.timeout(30_000),
+        const response = await fetch(`https://api.github.com/repos/${repository}/pulls/${run.promotion.number}`, {
+            method: 'PATCH', headers, body: JSON.stringify({ state: 'closed' }), signal: AbortSignal.timeout(30_000),
         });
+        if (response.ok) closed = true;
+        else failures.push(`PR close HTTP ${response.status}`);
     }
     if (run.worktreeBranch) {
-        await fetch(`https://api.github.com/repos/${repository}/git/refs/heads/${encodeURIComponent(run.worktreeBranch)}`, {
-            method: 'DELETE', headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'user-agent': 'naturvitale-agent-dashboard' }, signal: AbortSignal.timeout(30_000),
+        const response = await fetch(`https://api.github.com/repos/${repository}/git/refs/heads/${encodeURIComponent(run.worktreeBranch)}`, {
+            method: 'DELETE', headers, signal: AbortSignal.timeout(30_000),
         });
+        if (response.ok || response.status === 422 || response.status === 404) branchDeleted = true;
+        else failures.push(`Branch delete HTTP ${response.status}`);
     }
-    return { enabled: true, closed: Boolean(run.promotion.number), branchDeleted: Boolean(run.worktreeBranch) };
+    if (failures.length) throw new Error(`Rollback unvollständig: ${failures.join('; ')}`);
+    return { enabled: true, closed, branchDeleted };
 }
 
 module.exports = { createWorktree, status, commit, promoteToGitHub, rollbackPromotion, remove, run };

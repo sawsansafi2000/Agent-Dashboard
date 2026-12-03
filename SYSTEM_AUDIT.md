@@ -160,7 +160,7 @@ Die folgende Tabelle ist eine historische qualitative Einschätzung vor Abschalt
 Bei der Aktualisierung wurden lokal erfolgreich ausgeführt:
 
 - `npm run build` — **TypeScript-Check und Agent-Bundle erfolgreich**
-- `npm test` — **58 Tests erfolgreich** (46 TypeScript-/Subsystemtests sowie 12 Portal-, Backup-, Runner- und Deployment-Integrationstests)
+- `npm test` — **72 Tests erfolgreich** im aktuellen Stand (48 TypeScript-/Subsystemtests, 22 Portal-, Backup-, Runner-, Sandbox- und Deployment-Integrationstests sowie 2 Lasttests). Historische 58-Test-Ausführungen weiter unten beziehen sich auf frühere Releases.
 - `npm run test:portal` — **Portal-Integration einschließlich Validierungsplan (Erstellung, Status/Termin/Ergebnis, ungültige Eingaben, Export, Tenant-Isolation und Löschkaskade), Marktanbieter-Einwilligung/-Validierung, Steuerreferenz, deaktiviertem Connect sowie Social-Freigabe/Terminierung erfolgreich**
 - `node --test test/serverMissions.integration.test.cjs` — **Proxy-Authentifizierung sowie persistente erfolgreiche/fehlgeschlagene Runner-Audit-Einträge erfolgreich**
 - JavaScript-Syntaxprüfung der Inline-Skripte in `portal/index.html` und `public/index.html` — **erfolgreich**

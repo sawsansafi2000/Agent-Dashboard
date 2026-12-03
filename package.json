@@ -14,6 +14,7 @@
     "test:portal": "node --test test/portal.integration.test.cjs && node --test test/portal-local-load.integration.test.cjs",
     "test:mission-bridge": "node --test test/serverMissions.integration.test.cjs && node --test test/serverRunner.integration.test.cjs && node --test test/serverLocalRunner.integration.test.cjs && node --test test/verifyDeployment.test.cjs",
     "verify:deployment": "node scripts/verify-deployment.mjs",
+    "verify:github-protection": "node scripts/check-github-protection.mjs",
     "test:local-agent": "tsx --test test/taskQueue.test.ts test/agentWorker.test.ts test/controlPlane.test.ts test/localTaskExecutor.test.ts && node --test test/developerAgent.test.cjs"
   },
   "dependencies": {
