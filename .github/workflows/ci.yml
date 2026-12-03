@@ -24,6 +24,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: npm ci --prefix agent-dashboard
       - run: npm audit --omit=dev --audit-level=high
       - run: npm run build
       - name: Verify GitHub branch protection marker
