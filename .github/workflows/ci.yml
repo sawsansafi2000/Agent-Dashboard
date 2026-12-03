@@ -37,7 +37,9 @@ jobs:
           CADDY_PASSWORD_HASH: $2y$05$validation.placeholder.hash
           DASHBOARD_USERNAME: validation
           PORTAL_BACKUP_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-        run: docker compose config --quiet
+        run: |
+          touch .env
+          docker compose config --quiet
 
   nested-dashboard:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
