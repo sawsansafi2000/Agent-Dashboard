@@ -37,6 +37,15 @@ async function runLocalModel(prompt) {
     return { response: typeof body.response === 'string' ? body.response : '', model, costCents: 0 };
 }
 
+async function verifySourceRevisions(contexts) {
+    for (const item of contexts) {
+        const current = await readWorkspaceFile(item.path).catch(() => null);
+        if (!current || current.revision !== item.revision) {
+            throw requestError(409, `Datei ${item.path} wurde seit der Planung geändert; Lauf muss neu geplant werden.`);
+        }
+    }
+}
+
 async function executeCodingTask(input) {
     const task = normalizeTask(input);
     const files = inferFiles(task.prompt);
@@ -90,6 +99,15 @@ async function executeCodingTask(input) {
 
 async function executeAutonomously(root, run, maxRepairs = 1) {
     if (!run || run.status !== 'awaiting_approval') throw requestError(409, 'Lauf ist nicht freigabebereit.');
+    const plannedContexts = [];
+    for (const item of run.sourceRevisions || []) {
+        const current = await readWorkspaceFile(item.path).catch(() => null);
+        if (current) plannedContexts.push({ path: item.path, revision: current.revision });
+    }
+    for (const item of run.sourceRevisions || []) {
+        const current = plannedContexts.find(candidate => candidate.path === item.path);
+        if (!current || current.revision !== item.revision) throw requestError(409, `Datei ${item.path} ist seit der Planung veraltet.`);
+    }
     const workspace = await createRunWorkspace(root, run.id);
     const validations = [];
     try {
@@ -107,14 +125,25 @@ async function executeAutonomously(root, run, maxRepairs = 1) {
             validations.push(validation);
         }
         if (validation.exitCode !== 0) return { ...run, files, worktreeBranch: workspace.branch, status: 'failed', validations };
-        const tests = await runSandboxed(workspace.worktree, 'npm', ['test'], 300_000);
-        validations.push(tests);
-        if (tests.exitCode !== 0) return { ...run, files, worktreeBranch: workspace.branch, status: 'failed', validations };
+        const checks = [
+            ['tests', 'npm', ['test'], 300_000],
+            ['nested-build', 'npm', ['--prefix', 'agent-dashboard', 'run', 'build'], 240_000],
+        ];
+        for (const [, command, args, timeout] of checks) {
+            const result = await runSandboxed(workspace.worktree, command, args, timeout);
+            validations.push(result);
+            if (result.exitCode !== 0) return { ...run, files, worktreeBranch: workspace.branch, status: 'failed', validations };
+        }
+        await gitWorkspace.run('git', ['add', '-A'], { cwd: workspace.worktree });
         const diff = await gitWorkspace.status(workspace);
-        const committed = { ...run, files, worktreeBranch: workspace.branch, baseCommit: workspace.baseCommit,
+        const changedTests = files.filter(file => /(^|\/)test(s)?\//.test(file) || /\.test\.[^.]+$/.test(file));
+        const committed = { ...run, files, changedTests, requiresManualReview: changedTests.length > 0,
+            worktreeBranch: workspace.branch, baseCommit: workspace.baseCommit,
             isolatedFallback: workspace.isolatedFallback, status: 'ready_for_review', diff: diff.diff, validations };
         committed.commitId = await gitWorkspace.commit(workspace, `agent: ${run.title}`);
-        committed.promotion = await gitWorkspace.promoteToGitHub(workspace, committed, run.title);
+        committed.promotion = committed.requiresManualReview
+            ? { enabled: false, reason: 'Änderungen an Tests erfordern vor Promotion eine manuelle Review.' }
+            : await gitWorkspace.promoteToGitHub(workspace, committed, run.title);
         return committed;
     } finally {
         await gitWorkspace.remove(workspace);

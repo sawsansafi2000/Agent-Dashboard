@@ -98,6 +98,15 @@ services:
         max-size: 5m
         max-file: "3"
 
+  coding-sandbox-image:
+    profiles: ["coding"]
+    build:
+      context: .
+      dockerfile: deploy/Coding-Sandbox.Dockerfile
+    image: nv-coding-sandbox:latest
+    command: ["true"]
+    restart: "no"
+
   portal-backup:
     image: nv-agenten:latest
     restart: unless-stopped
@@ -208,6 +217,8 @@ services:
     image: nv-agenten:latest
     restart: unless-stopped
     user: node
+    group_add:
+      - "983"
     init: true
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
@@ -227,10 +238,12 @@ services:
       AGENT_LOCAL_AUTOSTART: ${AGENT_LOCAL_AUTOSTART:-true}
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://172.17.0.1:11434}
       OLLAMA_CODER_MODEL: ${OLLAMA_CODER_MODEL:-qwen2.5-coder:0.5b}
-      ADMIN_CODING_MODEL_MODE: ${ADMIN_CODING_MODEL_MODE:-deterministic}
+      ADMIN_CODING_MODEL_MODE: ${ADMIN_CODING_MODEL_MODE:-local}
+      CODING_SANDBOX_ENGINE: ${CODING_SANDBOX_ENGINE:-docker}
       GITHUB_REPOSITORY: ${GITHUB_REPOSITORY:-sawsansafi2000/Agent-Dashboard}
       GITHUB_BASE_BRANCH: ${GITHUB_BASE_BRANCH:-main}
       GITHUB_AUTOMATION_TOKEN: ${GITHUB_AUTOMATION_TOKEN:-}
+      GITHUB_PROMOTION_ENABLED: ${GITHUB_PROMOTION_ENABLED:-false}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://${DOMAIN:-naturvitale.tech}}
       DASHBOARD_PROXY_TOKEN: ${DASHBOARD_PROXY_TOKEN:?DASHBOARD_PROXY_TOKEN must be set}
     extra_hosts:
@@ -239,6 +252,7 @@ services:
       - "3000"
     volumes:
       - agent_data:/app/data
+      - /var/run/docker.sock:/var/run/docker.sock
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
       interval: 30s

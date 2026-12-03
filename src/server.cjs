@@ -19,6 +19,7 @@ const {
     runValidation,
 } = require('./adminDevWorkspace.cjs');
 const { executeCodingTask, executeAutonomously } = require('./codingAgent.cjs');
+const { rollbackPromotion } = require('./gitCodingWorkspace.cjs');
 const { systemReadiness } = require('./systemReadiness.cjs');
 
 let stripe = null;
@@ -1224,6 +1225,27 @@ app.post('/api/admin-dev/coding-task/:id/approve', requireAdminDev, async (req, 
         res.json({ success: true, run });
     } catch (error) {
         res.status(Number.isSafeInteger(error.statusCode) ? error.statusCode : 500).json({ success: false, error: error.message });
+    }
+});
+
+app.post('/api/admin-dev/coding-task/:id/rollback', requireAdminDev, async (req, res) => {
+    try {
+        const row = await new Promise((resolve, reject) => db.get(
+            'SELECT payload_json FROM admin_coding_runs WHERE id = ?', [req.params.id],
+            (error, item) => error ? reject(error) : resolve(item),
+        ));
+        if (!row) return res.status(404).json({ success: false, error: 'Coding-Lauf wurde nicht gefunden.' });
+        const run = JSON.parse(row.payload_json);
+        const rollback = await rollbackPromotion(run);
+        run.status = 'rolled_back';
+        run.rollback = rollback;
+        await new Promise((resolve, reject) => db.run(
+            'UPDATE admin_coding_runs SET status = ?, payload_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+            ['rolled_back', JSON.stringify(run), run.id], error => error ? reject(error) : resolve(),
+        ));
+        res.json({ success: true, run });
+    } catch (error) {
+        res.status(500).json({ success: false, error: error.message });
     }
 });
 

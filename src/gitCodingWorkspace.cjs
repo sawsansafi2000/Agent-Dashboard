@@ -29,7 +29,7 @@ async function copyFallback(repository, worktree, parent) {
         await fs.writeFile(askpass, '#!/bin/sh\ncase "$1" in *Username*) printf "%s" x-access-token;; *) printf "%s" "$GITHUB_AUTOMATION_TOKEN";; esac\n', { mode: 0o700 });
         await run('git', ['clone', '--depth', '1', `https://github.com/${githubRepository}.git`, worktree], {
             cwd: parent,
-            env: { ...process.env, GIT_ASKPASS: askpass, GIT_TERMINAL_PROMPT: '0' },
+            env: { PATH: process.env.PATH || '/usr/bin:/bin', HOME: '/tmp', GITHUB_AUTOMATION_TOKEN: token, GIT_ASKPASS: askpass, GIT_TERMINAL_PROMPT: '0' },
         });
         return;
     }
@@ -67,7 +67,7 @@ async function createWorktree(root, runId = randomUUID()) {
 
 async function status(workspace) {
     const [diff, nameStatus] = await Promise.all([
-        run('git', ['diff', '--binary'], { cwd: workspace.worktree }),
+        run('git', ['diff', '--cached', '--binary'], { cwd: workspace.worktree }),
         run('git', ['status', '--short'], { cwd: workspace.worktree }),
     ]);
     return { diff: diff.stdout, status: nameStatus.stdout, changedFiles: nameStatus.stdout.split(/\r?\n/).filter(Boolean).map(line => line.slice(3)) };
@@ -83,6 +83,9 @@ async function promoteToGitHub(workspace, run, title) {
     const token = process.env.GITHUB_AUTOMATION_TOKEN;
     const repository = process.env.GITHUB_REPOSITORY;
     const base = process.env.GITHUB_BASE_BRANCH || 'main';
+    if (process.env.GITHUB_PROMOTION_ENABLED !== 'true') {
+        return { enabled: false, reason: 'GitHub-Promotion ist nicht explizit freigegeben.' };
+    }
     if (!token || !repository || !repository.includes('/')) {
         return { enabled: false, reason: 'GitHub-Promotion ist nicht konfiguriert.' };
     }
@@ -91,7 +94,7 @@ async function promoteToGitHub(workspace, run, title) {
     const remote = `https://github.com/${repository}.git`;
     await run('git', ['push', '--set-upstream', remote, `${workspace.branch}:${workspace.branch}`], {
         cwd: workspace.worktree,
-        env: { ...process.env, GIT_ASKPASS: askpass, GIT_TERMINAL_PROMPT: '0', GIT_USERNAME: 'x-access-token' },
+        env: { PATH: process.env.PATH || '/usr/bin:/bin', HOME: '/tmp', GITHUB_AUTOMATION_TOKEN: token, GIT_ASKPASS: askpass, GIT_TERMINAL_PROMPT: '0' },
     });
     const response = await fetch(`https://api.github.com/repos/${repository}/pulls`, {
         method: 'POST',
@@ -128,4 +131,22 @@ async function remove(workspace) {
     await fs.rm(workspace.parent, { recursive: true, force: true });
 }
 
-module.exports = { createWorktree, status, commit, promoteToGitHub, remove, run };
+async function rollbackPromotion(run) {
+    const token = process.env.GITHUB_AUTOMATION_TOKEN;
+    const repository = process.env.GITHUB_REPOSITORY;
+    if (!token || !repository || !run?.promotion) return { enabled: false };
+    if (run.promotion.number) {
+        await fetch(`https://api.github.com/repos/${repository}/pulls/${run.promotion.number}`, {
+            method: 'PATCH', headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'content-type': 'application/json', 'user-agent': 'naturvitale-agent-dashboard' },
+            body: JSON.stringify({ state: 'closed' }), signal: AbortSignal.timeout(30_000),
+        });
+    }
+    if (run.worktreeBranch) {
+        await fetch(`https://api.github.com/repos/${repository}/git/refs/heads/${encodeURIComponent(run.worktreeBranch)}`, {
+            method: 'DELETE', headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'user-agent': 'naturvitale-agent-dashboard' }, signal: AbortSignal.timeout(30_000),
+        });
+    }
+    return { enabled: true, closed: Boolean(run.promotion.number), branchDeleted: Boolean(run.worktreeBranch) };
+}
+
+module.exports = { createWorktree, status, commit, promoteToGitHub, rollbackPromotion, remove, run };

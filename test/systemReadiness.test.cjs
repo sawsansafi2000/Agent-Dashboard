@@ -16,6 +16,8 @@ test('system readiness reports configuration without exposing secret values', ()
         ADMIN_DEV_PASSWORD: 'long separate password',
         ALLOW_GIT_PUSH: 'false',
         ADMIN_DEV_WRITE_ENABLED: 'false',
+        GITHUB_PROMOTION_ENABLED: 'true',
+        GITHUB_AUTOMATION_TOKEN: 'test-token',
     });
     const stripe = report.checks.find(check => check.id === 'stripe');
     const email = report.checks.find(check => check.id === 'email');

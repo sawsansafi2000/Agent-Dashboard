@@ -13,6 +13,8 @@ test('production Compose and Caddy routes match the documented topology', async 
     for (const service of ['portal:', 'portal-egress-proxy:', 'portal-backup:', 'portal-offsite-backup:', 'app:', 'caddy:']) {
         assert.match(compose, new RegExp(`^  ${service.replace(':', '\\:')}`, 'm'));
     }
+    assert.match(compose, /CODING_SANDBOX_ENGINE: \$\{CODING_SANDBOX_ENGINE:-docker\}/);
+    assert.match(compose, /docker.sock:\/var\/run\/docker.sock/);
     assert.match(compose, /PORTAL_EGRESS_PROXY_URL: http:\/\/portal-egress-proxy:3128/);
     assert.match(compose, /RCLONE_CONFIG_HETZNER_ENDPOINT: \$\{PORTAL_OFFSITE_ENDPOINT:-https:\/\/hel1\.your-objectstorage\.com\}/);
     assert.match(compose, /RCLONE_CONFIG_HETZNER_REGION: \$\{PORTAL_OFFSITE_REGION:-hel1\}/);
