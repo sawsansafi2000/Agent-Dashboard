@@ -261,6 +261,8 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.match(dashboardHtml, /Video lokal rendern · 0 Credits/);
         assert.match(dashboardHtml, /MediaRecorder/);
         assert.match(dashboardHtml, /NV-Phoneme-Viseme-1/);
+        assert.match(dashboardHtml, /drawLocalLipSync/);
+        assert.match(dashboardHtml, /guide-lip-canvas/);
         assert.match(dashboardHtml, /data-renderer="3d"/);
         assert.match(dashboardHtml, /Menschenvideo starten/);
         assert.match(dashboardHtml, /videos\.pexels\.com\/video-files\/7643607/);
