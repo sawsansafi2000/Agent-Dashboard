@@ -249,7 +249,11 @@ test('public portal generates local templates and fulfills paid workflow access 
 
         const dashboard = await fetch(`${baseUrl}/dashboard`, { headers: { cookie: firstCookie } });
         assert.equal(dashboard.status, 200);
-        assert.match(await dashboard.text(), /Workflow-Vorlagen/);
+        const dashboardHtml = await dashboard.text();
+        assert.match(dashboardHtml, /Workflow-Vorlagen/);
+        assert.match(dashboardHtml, /Unified Agent Dashboard/);
+        assert.match(dashboardHtml, /data-studio-module="ventures"/);
+        assert.match(dashboardHtml, /data-studio-module="code"/);
         const unauthenticatedDashboard = await fetch(`${baseUrl}/dashboard`, { redirect: 'manual' });
         assert.equal(unauthenticatedDashboard.status, 302);
         assert.equal(unauthenticatedDashboard.headers.get('location'), '/login');
