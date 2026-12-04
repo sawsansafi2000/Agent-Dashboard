@@ -2,6 +2,102 @@ name: CI
 
 on:
   push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, linux, x64, nv-agenten]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm ci --prefix agent-dashboard
+      - run: npm audit --omit=dev --audit-level=high
+      - run: npm run build
+      - name: Verify GitHub branch protection marker
+        if: ${{ github.ref == 'refs/heads/main' }}
+        run: test -f .github/rulesets.json
+      - run: npm test
+      - name: Validate production compose configuration
+        env:
+          DASHBOARD_PROXY_TOKEN: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          CADDY_PASSWORD_HASH: $2y$05$validation.placeholder.hash
+          DASHBOARD_USERNAME: validation
+          PORTAL_BACKUP_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+        run: |
+          touch .env
+          docker compose config --quiet
+
+  deploy-production:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [test, nested-dashboard]
+    runs-on: [self-hosted, linux, x64, nv-agenten]
+    timeout-minutes: 15
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy trusted main revision
+        run: |
+          set -euo pipefail
+          test -f /opt/agent-dashboard/.env
+          test -f /opt/agent-dashboard/compose.yaml
+          git archive HEAD | docker run --rm -i --user 0 \
+            --mount type=bind,src=/opt/agent-dashboard,dst=/deploy \
+            --entrypoint tar nv-agenten:latest \
+            --no-same-owner --no-same-permissions -x -C /deploy
+          env_file=$(mktemp)
+          trap 'rm -f "$env_file"' EXIT
+          docker run --rm --user 0 \
+            --mount type=bind,src=/opt/agent-dashboard/.env,dst=/host.env,readonly \
+            --entrypoint cat nv-agenten:latest /host.env > "$env_file"
+          chmod 600 "$env_file"
+          docker compose --project-directory /opt/agent-dashboard --env-file "$env_file" \
+            -f /opt/agent-dashboard/compose.yaml build app portal caddy
+          docker compose --project-directory /opt/agent-dashboard --env-file "$env_file" \
+            -f /opt/agent-dashboard/compose.yaml up -d --remove-orphans
+          for attempt in $(seq 1 12); do
+            if curl --fail --silent https://naturvitale.tech/live >/dev/null \
+              && curl --fail --silent https://naturvitale.tech/ready >/dev/null; then
+              exit 0
+            fi
+            sleep 5
+          done
+          exit 1
+
+  nested-dashboard:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, linux, x64, nv-agenten]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache-dependency-path: agent-dashboard/package-lock.json
+          cache: npm
+      - run: npm ci
+        working-directory: agent-dashboard
+      - run: npm audit --omit=dev --audit-level=high
+        working-directory: agent-dashboard
+      - run: npm run build
+        working-directory: agent-dashboard
+name: CI
+
+on:
+  push:
       branches: [main]
         pull_request:
         
