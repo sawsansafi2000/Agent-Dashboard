@@ -127,6 +127,24 @@
         .guide-controls { display:flex;gap:8px;flex-wrap:wrap;margin-top:14px; }
         .guide-chapters { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin-top:16px; }
         .guide-chapters button { justify-content:flex-start;text-align:left; }
+        .guide-call-grid { display:grid;grid-template-columns:minmax(230px,.72fr) minmax(0,1.28fr);gap:14px;margin-top:16px; }
+        .call-person { min-height:360px;padding:16px;border:1px solid #284335;border-radius:14px;background:radial-gradient(circle at 50% 22%,#1d3b2a,#0b1510 65%);position:relative;overflow:hidden; }
+        .call-person .avatar-visual { width:190px;margin:25px auto 12px; }
+        .call-person.speaking .avatar-visual { animation:talk 1.1s ease-in-out infinite; }
+        .self-video { width:100%;max-height:120px;object-fit:cover;border-radius:9px;background:#07100b;display:none; }
+        .presentation { min-height:360px;padding:24px;border:1px solid #304a3a;border-radius:14px;background:linear-gradient(145deg,#12241b,#09110f); }
+        .presentation h3 { margin:8px 0 16px;font-size:28px;letter-spacing:-.03em; }
+        .presentation ul { display:grid;gap:10px;padding-left:20px;color:#c7d6cb;line-height:1.6; }
+        .presentation-progress { height:4px;margin-top:18px;border-radius:4px;background:#23362b;overflow:hidden; }
+        .presentation-progress span { display:block;height:100%;background:#72d9a1;transition:width .3s; }
+        .guide-transcript { max-height:190px;overflow:auto;margin-top:12px;padding:12px;border:1px solid #24352c;border-radius:9px;background:#09110f; }
+        .guide-message { margin:7px 0;padding:9px 11px;border-radius:9px;background:#132119;font-size:12px;line-height:1.55; }
+        .guide-message.user { margin-left:35px;background:#1b2a48; }
+        .guide-question { display:grid;grid-template-columns:1fr auto;gap:8px;margin-top:10px; }
+        .guide-question input { margin:0; }
+        .call-meta { display:flex;justify-content:space-between;gap:10px;color:#91a399;font-size:10px; }
+        @keyframes talk { 50%{transform:scale(1.035);filter:drop-shadow(0 0 18px #72d9a166)} }
+        @media(max-width:850px){.guide-call-grid{grid-template-columns:1fr}.call-person{min-height:270px}.call-person .avatar-visual{width:145px;margin:8px auto}}
         @keyframes pulse { 50%{transform:scale(1.06);opacity:.45} }
         @media(max-width:700px){.guide-avatar{grid-template-columns:1fr}.avatar-visual{width:150px;margin:auto}.guide-chapters{grid-template-columns:1fr}}
         .policy-item { padding:12px;border:1px solid #24352c;border-radius:9px;background:#0d1712; }
@@ -248,7 +266,14 @@
                 <article class="card"><h2>Integrationen und externe Fähigkeiten</h2><p>Der Status unterscheidet vorhandene Funktionen von Anschlusspunkten, die technische Identifikation, Vertrag, API oder Anbieter benötigen.</p><div id="integration-list" class="integration-list"></div></article>
             </section>
             <section class="studio-module" data-module="guide" hidden>
-                <article class="card"><div class="studio-toolbar"><div><div class="eyebrow">Interaktiver AI-Navigator</div><h2>Produkt-Tour mit KI-Guide</h2><p>Ein moderner, barrierearmer Erklärmodus führt durch alle Funktionen. Sprache wird nur nach Klick im Browser vorgelesen.</p></div><span class="studio-status">Onboarding & Hilfe</span></div><div class="guide-avatar"><div class="avatar-visual" aria-label="Digitaler KI-Navigator"><span>◈</span></div><div><h3 id="guide-title">Willkommen im Agent Command Center</h3><div class="guide-captions" id="guide-captions">Starte die Tour oder wähle unten ein Kapitel. Der Guide erklärt Aufbau, Grenzen, Freigaben und den empfohlenen Einsatz.</div><div class="guide-controls"><button id="guide-play" type="button">Erklärung starten</button><button class="secondary" id="guide-pause" type="button">Pause</button><button class="secondary" id="guide-next" type="button">Nächstes Kapitel</button></div></div></div><div id="guide-chapters" class="guide-chapters"></div><div class="disclaimer">Die gezeigte Figur ist ein transparenter, synthetischer Navigator. Für fotorealistische Avatare, Videos und Live-Anrufe ist weiterhin ein ausdrücklich verbundener Avatar-/WebRTC-Anbieter erforderlich.</div></article>
+                <article class="card"><div class="studio-toolbar"><div><div class="eyebrow">Interaktiver KI-Videoassistent</div><h2>NV Guide · Gespräch, Präsentation und Begleitung</h2><p>Sprich oder schreibe mit dem Guide. Er erklärt das System in natürlicher Sprache, wechselt gleichzeitig die Präsentationsfolie und merkt sich den Verlauf.</p></div><span class="studio-status">KI-Offenlegung aktiv</span></div>
+                <div class="guide-call-grid">
+                    <section class="call-person" id="guide-person"><div class="call-meta"><span>● NV Guide · KI-Assistent</span><span id="guide-call-state">Bereit</span></div><div class="avatar-visual" aria-label="Synthetischer KI-Navigator"><span>◈</span></div><h3 style="text-align:center">Dein persönlicher System-Guide</h3><p style="text-align:center;font-size:11px">Schulung, Umsetzungstipps, Fragen und langfristige Begleitung.</p><video class="self-video" id="guide-self-video" autoplay muted playsinline></video></section>
+                    <section class="presentation" aria-live="polite"><div class="eyebrow" id="guide-slide-label">01 / 06</div><h3 id="guide-title">Willkommen im Agent Command Center</h3><div id="guide-captions" class="guide-captions"></div><div class="presentation-progress"><span id="guide-progress" style="width:16.6%"></span></div><div class="guide-controls"><button id="guide-play" type="button">Präsentation starten</button><button class="secondary" id="guide-pause" type="button">Pause</button><button class="secondary" id="guide-next" type="button">Nächste Folie</button><button class="secondary" id="guide-camera" type="button">Meine Kamera einschalten</button></div></section>
+                </div>
+                <form class="guide-question" id="guide-question-form"><input id="guide-question" minlength="3" maxlength="2000" required placeholder="Frage mich etwas zum System oder zu deinem nächsten Schritt"><button type="submit">Senden</button><button class="secondary" id="guide-mic" type="button">Mikrofon</button></form><div class="notice" id="guide-notice"></div>
+                <div id="guide-transcript" class="guide-transcript" aria-live="polite"></div><div id="guide-chapters" class="guide-chapters"></div>
+                <div class="disclaimer">Du sprichst mit einem synthetischen KI-Assistenten, nicht mit einem echten Menschen. Er nutzt die Systemdaten und gespeicherten Gesprächsverlauf. Kamera und Mikrofon werden nur nach deinem Klick angefragt. Fotorealistische Avatare und Live-WebRTC würden einen zusätzlich angebundenen Provider benötigen.</div></article>
             </section>
             <section class="studio-module" data-module="security" hidden>
                 <article class="card"><h2>Verbindliche Betriebsregeln</h2><p>Diese Regeln gelten systemweit und werden in der aktuellen Stufe serverseitig vorgegeben.</p><div id="policy-grid" class="policy-grid"></div></article>
@@ -1037,18 +1062,28 @@
             ['Sicherheit und Betrieb', 'Externe Kontakte benötigen Einwilligung. Geld, Veröffentlichung, sensible Daten und risikoreiche Aktionen bleiben freigabepflichtig. Stop, Audit, Backups und Zustandswiederherstellung haben Vorrang vor Autonomie.'],
         ];
         let guideIndex = 0;
+        let guideCameraStream = null;
         function renderGuide(index, speak = false) {
             guideIndex = (index + guideChapters.length) % guideChapters.length;
             const [title, text] = guideChapters[guideIndex];
             $('#guide-title').textContent = title;
             $('#guide-captions').textContent = text;
+            $('#guide-slide-label').textContent = `${String(guideIndex + 1).padStart(2, '0')} / ${String(guideChapters.length).padStart(2, '0')}`;
+            $('#guide-progress').style.width = `${((guideIndex + 1) / guideChapters.length) * 100}%`;
             document.querySelectorAll('[data-guide-chapter]').forEach(button => button.classList.toggle('active', Number(button.dataset.guideChapter) === guideIndex));
             if (speak && 'speechSynthesis' in window) {
                 speechSynthesis.cancel();
                 const utterance = new SpeechSynthesisUtterance(`${title}. ${text}`);
                 utterance.lang = 'de-DE'; utterance.rate = 0.96;
+                $('#guide-person').classList.add('speaking');
+                $('#guide-call-state').textContent = 'Erklärt …';
+                utterance.onend = () => { $('#guide-person').classList.remove('speaking'); $('#guide-call-state').textContent = 'Bereit'; };
                 speechSynthesis.speak(utterance);
             }
+        }
+        function renderGuideTranscript(history) {
+            $('#guide-transcript').innerHTML = history.map(item => `<div class="guide-message ${item.role === 'user' ? 'user' : ''}"><strong>${item.role === 'user' ? 'Du' : 'NV Guide'}</strong><br>${escapeHtml(item.message)}</div>`).join('') || '<p>Noch kein Gespräch. Starte mit einer Frage.</p>';
+            $('#guide-transcript').scrollTop = $('#guide-transcript').scrollHeight;
         }
         function setupGuide() {
             $('#guide-chapters').innerHTML = guideChapters.map(([title], index) => `<button class="secondary ${index === 0 ? 'active' : ''}" type="button" data-guide-chapter="${index}">${index + 1}. ${escapeHtml(title)}</button>`).join('');
@@ -1056,6 +1091,38 @@
             $('#guide-play').onclick = () => renderGuide(guideIndex, true);
             $('#guide-pause').onclick = () => 'speechSynthesis' in window && speechSynthesis.cancel();
             $('#guide-next').onclick = () => renderGuide(guideIndex + 1, true);
+            $('#guide-camera').onclick = async () => {
+                try {
+                    if (guideCameraStream) { guideCameraStream.getTracks().forEach(track => track.stop()); guideCameraStream = null; $('#guide-self-video').style.display = 'none'; $('#guide-camera').textContent = 'Meine Kamera einschalten'; return; }
+                    guideCameraStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+                    $('#guide-self-video').srcObject = guideCameraStream; $('#guide-self-video').style.display = 'block'; $('#guide-camera').textContent = 'Kamera ausschalten';
+                } catch (error) { $('#guide-notice').textContent = 'Kamera konnte nicht aktiviert werden. Prüfe die Browserberechtigung.'; }
+            };
+            $('#guide-question-form').onsubmit = async event => {
+                event.preventDefault();
+                const question = $('#guide-question').value.trim();
+                if (!question) return;
+                const button = event.currentTarget.querySelector('button[type="submit"]'); button.disabled = true;
+                try {
+                    const result = await api('/api/studio/guide', { method: 'POST', body: JSON.stringify({ question }) });
+                    renderGuide(Number(result.chapter || guideIndex), true);
+                    $('#guide-captions').textContent = result.answer;
+                    const utterance = new SpeechSynthesisUtterance(result.answer); utterance.lang = 'de-DE'; utterance.rate = 0.97;
+                    if ('speechSynthesis' in window) { speechSynthesis.cancel(); speechSynthesis.speak(utterance); }
+                    $('#guide-question').value = ''; renderGuideTranscript(result.history || []);
+                } catch (error) { $('#guide-notice').textContent = error.message; }
+                finally { button.disabled = false; }
+            };
+            const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+            $('#guide-mic').hidden = !Recognition;
+            $('#guide-mic').onclick = () => {
+                if (!Recognition) return;
+                const recognition = new Recognition(); recognition.lang = 'de-DE'; recognition.interimResults = false;
+                recognition.onresult = event => { $('#guide-question').value = event.results[0][0].transcript; $('#guide-question-form').requestSubmit(); };
+                recognition.onerror = () => { $('#guide-notice').textContent = 'Spracherkennung nicht verfügbar oder Berechtigung abgelehnt.'; };
+                $('#guide-call-state').textContent = 'Ich höre zu …'; recognition.start();
+            };
+            api('/api/studio/guide').then(data => renderGuideTranscript(data.history || [])).catch(() => {});
             renderGuide(0);
         }
         function providerLabel(value) { return ({ live: 'Aktiv', approval: 'Freigabe erforderlich', provider: 'Provider anschließen' })[value] || value; }

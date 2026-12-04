@@ -2855,6 +2855,53 @@ app.get('/api/studio', requireUser, async (req, res, next) => {
     } catch (error) { next(error); }
 });
 
+function guideChapterFor(question) {
+    const text = question.toLowerCase();
+    if (/agent|mitarbeiter|orchestrat/.test(text)) return 1;
+    if (/code|app|programm|bauen|deploy/.test(text)) return 2;
+    if (/geld|umsatz|venture|zahl|verkauf/.test(text)) return 3;
+    if (/video|avatar|social|kurs|inhalt/.test(text)) return 4;
+    if (/sicher|freigab|datenschutz|risiko/.test(text)) return 5;
+    return 0;
+}
+
+function guideAnswerFor(question) {
+    const chapter = guideChapterFor(question);
+    const chapters = [
+        'Lass uns am sichersten Punkt beginnen: Formuliere ein konkretes Ziel, definiere Erfolg und Abbruchkriterien. In der Übersicht siehst du danach Ideen, aktive Agenten, Projekte und verifizierte Umsätze auf einer Fläche.',
+        'Sehr gern. Unter KI-Mitarbeiter findest du 60 Rollen. Du kannst einzelne Rollen instanziieren oder die vollständige Belegschaft anlegen. Gib anschließend jedem Agenten einen konkreten Auftrag; seine Schritte und Ergebnisse erscheinen in der Aktivität.',
+        'Für ein eigenes System wechselst du in Apps und Systeme bauen. Beschreibe Eingaben, Ausgabe, Grenzen und Tests. Danach kann der Code-Agent einen Entwurf erzeugen. Änderungen werden erst nach Prüfungen und Freigabe produktiv.',
+        'Im Venture-Bereich zählen nur externe Nachweise. Zuerst definierst du Zielkunde, Angebot und Pilot. Dann folgt Einwilligung, Verkauf, Zahlung, Leistung und erst anschließend die 30-70-Abrechnung. Ich werde nie selbstgemeldete Zahlen als garantiert darstellen.',
+        'Für Video, Social Media und Kurse erstelle ich zunächst Briefing, Skript, Kapitel und Freigabeschritte. Echte Renderings, Avatare oder Veröffentlichungen benötigen den verbundenen Anbieter und eine menschliche Freigabe.',
+        'Die Sicherheitsregel bleibt einfach: lokal planen und prüfen, extern nur mit dokumentierter Einwilligung und Freigabe. Geld, personenbezogene Daten, Veröffentlichungen und risikoreiche Änderungen bleiben sichtbar und rückverfolgbar.',
+    ];
+    return { chapter, answer: chapters[chapter] };
+}
+
+app.get('/api/studio/guide', requireUser, async (req, res, next) => {
+    try {
+        const history = await all(`SELECT role, message, created_at AS createdAt FROM portal_studio_guide_messages
+            WHERE user_id=? ORDER BY id DESC LIMIT 80`, req.portalUser.id);
+        res.json({ history: history.reverse(), disclosure: 'synthetic_ai_guide' });
+    } catch (error) { next(error); }
+});
+
+app.post('/api/studio/guide', requireUser, async (req, res, next) => {
+    try {
+        const question = typeof req.body?.question === 'string' ? req.body.question.trim() : '';
+        if (question.length < 3 || question.length > 2000) return res.status(400).json({ error: 'Frage muss zwischen 3 und 2000 Zeichen lang sein.' });
+        const response = guideAnswerFor(question);
+        const now = Date.now();
+        await transaction(async tx => {
+            await tx.run('INSERT INTO portal_studio_guide_messages(user_id,role,message,created_at) VALUES(?,?,?,?)', req.portalUser.id, 'user', question, now);
+            await tx.run('INSERT INTO portal_studio_guide_messages(user_id,role,message,created_at) VALUES(?,?,?,?)', req.portalUser.id, 'guide', response.answer, now + 1);
+        });
+        const history = await all(`SELECT role, message, created_at AS createdAt FROM portal_studio_guide_messages
+            WHERE user_id=? ORDER BY id DESC LIMIT 80`, req.portalUser.id);
+        res.status(201).json({ ...response, history: history.reverse(), disclosure: 'synthetic_ai_guide' });
+    } catch (error) { next(error); }
+});
+
 app.post('/api/studio/agents/bootstrap', requireUser, async (req, res, next) => {
     try {
         const existing = new Set((await all('SELECT name FROM portal_studio_agents WHERE user_id = ?', req.portalUser.id)).map(row => row.name));
@@ -3333,6 +3380,14 @@ const schema = `
         updated_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS portal_studio_productions_owner ON portal_studio_productions(user_id, updated_at DESC);
+    CREATE TABLE IF NOT EXISTS portal_studio_guide_messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        role TEXT NOT NULL CHECK(role IN ('user','guide')),
+        message TEXT NOT NULL CHECK(length(message) BETWEEN 1 AND 4000),
+        created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS portal_studio_guide_messages_owner ON portal_studio_guide_messages(user_id, created_at DESC);
     CREATE TABLE IF NOT EXISTS portal_schema_migrations (
         version INTEGER PRIMARY KEY,
         applied_at INTEGER NOT NULL
@@ -3407,6 +3462,9 @@ db.exec(schema, error => {
             }
             if (!versions.has(11)) {
                 await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', 11, Date.now());
+            }
+            if (!versions.has(12)) {
+                await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', 12, Date.now());
             }
         });
         await cleanupExpiredData();

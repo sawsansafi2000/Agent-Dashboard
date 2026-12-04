@@ -195,7 +195,7 @@ test('public portal generates local templates and fulfills paid workflow access 
     try {
         await waitForHealth();
         const migration = await getDatabaseRow(databasePath, 'SELECT MAX(version) AS version FROM portal_schema_migrations');
-        assert.equal(migration.version, 11);
+        assert.equal(migration.version, 12);
         const home = await fetch(baseUrl);
         assert.equal(home.status, 200);
         assert.match(await home.text(), /Konto erstellen/);
@@ -265,6 +265,15 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.match(loginHtml, /\$\('#password-label'\)\.hidden = isVerify/);
         assert.match(loginHtml, /\$\('#password'\)\.required = !isVerify/);
 
+        const guideQuestion = await fetch(`${baseUrl}/api/studio/guide`, {
+            method: 'POST', headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({ question: 'Wie starte ich sicher mit meinem ersten Agenten-Team?' }),
+        });
+        assert.equal(guideQuestion.status, 201);
+        const guideData = await guideQuestion.json();
+        assert.equal(guideData.disclosure, 'synthetic_ai_guide');
+        assert.equal(guideData.chapter, 1);
+        assert.equal(guideData.history.length, 2);
         const studioAgentCreate = await fetch(`${baseUrl}/api/studio/agents`, {
             method: 'POST', headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
             body: JSON.stringify({ name: 'Mara Sales', role: 'Qualifizierte Vertriebsanfragen', autonomyLevel: 'approved', objective: 'Qualifizierte Anfragen strukturieren und an den Nutzer zur Freigabe übergeben.' }),
