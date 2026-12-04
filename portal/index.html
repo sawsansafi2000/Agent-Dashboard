@@ -148,7 +148,8 @@
         .guide-call-grid { display:grid;grid-template-columns:minmax(230px,.72fr) minmax(0,1.28fr);gap:14px;margin-top:16px; }
         .call-person { min-height:360px;padding:16px;border:1px solid #284335;border-radius:14px;background:#0b1510;position:relative;overflow:hidden; }
         .guide-stock-video { position:absolute;inset:0;width:100%;height:100%;object-fit:cover;filter:saturate(.88) contrast(1.02) brightness(.78); }
-        .guide-stock-shade { position:absolute;inset:0;background:linear-gradient(180deg,#07100b33 0%,#07100b00 52%,#07100bea 100%); }
+        .guide-stock-shade { position:absolute;inset:0;background:linear-gradient(180deg,#07100b33 0%,#07100b00 52%,#07100bea 100%);pointer-events:none; }
+        .guide-lip-canvas { position:absolute;inset:0;width:100%;height:100%;z-index:1;pointer-events:none; }
         .guide-call-persona { position:relative;z-index:2; }
         .call-person .call-meta, .call-person h3, .call-person p, .call-person .guide-emotions { position:relative;z-index:2; }
         .call-person .avatar-visual { width:190px;margin:25px auto 12px; }
@@ -293,7 +294,7 @@
             <section class="studio-module" data-module="guide" hidden>
                 <article class="card"><div class="studio-toolbar"><div><div class="eyebrow">Interaktiver KI-Videoassistent</div><h2>NV Guide · Gespräch, Präsentation und Begleitung</h2><p>Sprich oder schreibe mit dem Guide. Er erklärt das System in natürlicher Sprache, wechselt gleichzeitig die Präsentationsfolie und merkt sich den Verlauf.</p></div><span class="studio-status">KI-Offenlegung aktiv</span></div>
                 <div class="guide-call-grid">
-                    <section class="call-person" id="guide-person"><video class="guide-stock-video" id="guide-stock-video" src="https://videos.pexels.com/video-files/7643607/7643607-uhd_1440_2732_25fps.mp4" muted loop playsinline preload="metadata" aria-label="Lizenzierter menschlicher Präsentationsavatar"></video><div class="guide-stock-shade"></div><div class="call-meta"><span>● NV Guide · KI-Assistent</span><span id="guide-call-state">Bereit</span></div><h3 style="text-align:center;margin-top:220px">Dein persönlicher System-Guide</h3><p style="text-align:center;font-size:11px">Menschliche Videofigur, KI-Antworten, synchronisierte Präsentation.</p><div class="guide-emotions guide-call-persona"><button class="secondary" type="button" data-guide-emotion="neutral">Neutral</button><button class="secondary" type="button" data-guide-emotion="warm">Warm</button><button class="secondary" type="button" data-guide-emotion="focused">Fokussiert</button><button class="secondary" type="button" data-guide-emotion="celebrate">Erfolg</button></div><video class="self-video" id="guide-self-video" autoplay muted playsinline></video></section>
+                    <section class="call-person" id="guide-person"><video class="guide-stock-video" id="guide-stock-video" src="https://videos.pexels.com/video-files/7643607/7643607-uhd_1440_2732_25fps.mp4" muted loop playsinline preload="metadata" aria-label="Lizenzierter menschlicher Präsentationsavatar"></video><canvas id="guide-lip-canvas" class="guide-lip-canvas"></canvas><div class="guide-stock-shade"></div><div class="call-meta"><span>● NV Guide · KI-Assistent</span><span id="guide-call-state">Bereit</span></div><h3 style="text-align:center;margin-top:220px">Dein persönlicher System-Guide</h3><p style="text-align:center;font-size:11px">Menschliche Videofigur, KI-Antworten, synchronisierte Präsentation.</p><div class="guide-emotions guide-call-persona"><button class="secondary" type="button" data-guide-emotion="neutral">Neutral</button><button class="secondary" type="button" data-guide-emotion="warm">Warm</button><button class="secondary" type="button" data-guide-emotion="focused">Fokussiert</button><button class="secondary" type="button" data-guide-emotion="celebrate">Erfolg</button></div><video class="self-video" id="guide-self-video" autoplay muted playsinline></video></section>
                     <section class="presentation" aria-live="polite"><div class="eyebrow" id="guide-slide-label">01 / 06</div><h3 id="guide-title">Willkommen im Agent Command Center</h3><div id="guide-captions" class="guide-captions"></div><div class="presentation-progress"><span id="guide-progress" style="width:16.6%"></span></div><div class="guide-controls"><button id="guide-play" type="button">Präsentation starten</button><button class="secondary" id="guide-pause" type="button">Pause</button><button class="secondary" id="guide-next" type="button">Nächste Folie</button><button class="secondary" id="guide-camera" type="button">Meine Kamera einschalten</button><button class="secondary" id="guide-3d" type="button">Menschenvideo starten</button></div></section>
                 </div>
                 <form class="guide-question" id="guide-question-form"><select id="guide-language" aria-label="Guide-Sprache"><option value="de">Deutsch</option><option value="en">English</option></select><input id="guide-question" minlength="3" maxlength="2000" required placeholder="Frage mich etwas zum System oder zu deinem nächsten Schritt"><button type="submit">Senden</button><button class="secondary" id="guide-mic" type="button">Mikrofon</button></form><div class="notice" id="guide-notice"></div>
@@ -302,7 +303,7 @@
             </section>
             <section class="studio-module" data-module="security" hidden>
                 <article class="card"><h2>Verbindliche Betriebsregeln</h2><p>Diese Regeln gelten systemweit und werden in der aktuellen Stufe serverseitig vorgegeben.</p><div id="policy-grid" class="policy-grid"></div></article>
-                <article class="card"><h2>Sicherheit, Freigaben und Grenzen</h2><div class="security-grid"><article class="card"><h3>Eigenes lokales Avatar-Modell</h3><p><strong>NV-Phoneme-Viseme-1 v1.0.0</strong> mit lokalem 3D-Tiefenrenderer: prozedurale deutsche Phonem-/Visem-Steuerung, perspektivisches Gesichtsmodell, Maus-/Touch-Tracking und browserseitige Ausführung. Null Modell-, Credit- oder Providerkosten. Es ist bewusst kein trainiertes Diffusionsmodell.</p></article><article class="card"><h3>Standardmäßig aktiv</h3><p>Tenant-Isolation, CSRF, sichere Sitzungen, Passworthashing, externe Umsatzprüfung, keine beliebige Shell-Ausführung im Nutzer-Portal.</p></article><article class="card"><h3>Menschliche Freigabe</h3><p>Neue externe Kontakte, Veröffentlichungen, Telefonie, Geldbewegungen, Produktion mit personenbezogenen Daten und risikoreiche Aktionen.</p></article><article class="card"><h3>Nicht vorgetäuscht</h3><p>Keine erfundene Aktivität, kein garantiertes Einkommen, keine täuschenden echten Avatare, keine automatische Einwilligung und keine ungenehmigten Käufe.</p></article><article class="card"><h3>Erforderlich vor Betrieb</h3><p>Rechtsprüfung, Anbieter-DPA/AGB, KYC, Steuer-/Rechnungslogik, Refunds, Einwilligungen, Auszahlungen und Monitoring.</p></article></div></article>
+                <article class="card"><h2>Sicherheit, Freigaben und Grenzen</h2><div class="security-grid"><article class="card"><h3>Eigenes lokales Avatar-Modell</h3><p><strong>NV-Phoneme-Viseme-1 v1.1.0</strong> mit kostenlosem lokalem Lippen-Overlay: prozedurale deutsche Phonem-/Visem-Steuerung, perspektivisches Gesichtsmodell, Maus-/Touch-Tracking und browserseitige Ausführung. Null Modell-, Credit- oder Providerkosten. Es ist bewusst kein trainiertes Diffusionsmodell.</p></article><article class="card"><h3>Standardmäßig aktiv</h3><p>Tenant-Isolation, CSRF, sichere Sitzungen, Passworthashing, externe Umsatzprüfung, keine beliebige Shell-Ausführung im Nutzer-Portal.</p></article><article class="card"><h3>Menschliche Freigabe</h3><p>Neue externe Kontakte, Veröffentlichungen, Telefonie, Geldbewegungen, Produktion mit personenbezogenen Daten und risikoreiche Aktionen.</p></article><article class="card"><h3>Nicht vorgetäuscht</h3><p>Keine erfundene Aktivität, kein garantiertes Einkommen, keine täuschenden echten Avatare, keine automatische Einwilligung und keine ungenehmigten Käufe.</p></article><article class="card"><h3>Erforderlich vor Betrieb</h3><p>Rechtsprüfung, Anbieter-DPA/AGB, KYC, Steuer-/Rechnungslogik, Refunds, Einwilligungen, Auszahlungen und Monitoring.</p></article></div></article>
             </section>
             <div class="studio-module" data-module="ideas" hidden>
             <form id="idea-form" class="card">
@@ -1088,7 +1089,26 @@
         ];
         let guideIndex = 0;
         let guideCameraStream = null;
-        const NV_LOCAL_AVATAR_MODEL = Object.freeze({ name: 'NV-Phoneme-Viseme-1', version: '1.0.0', mode: 'procedural-on-device', credits: 0 });
+        const NV_LOCAL_AVATAR_MODEL = Object.freeze({ name: 'NV-Phoneme-Viseme-1', version: '1.1.0', mode: 'procedural-lip-overlay', credits: 0 });
+        let nvMouthViseme = 'rest';
+        let nvLipAnimation = null;
+        function drawLocalLipSync() {
+            const canvas = $('#guide-lip-canvas'); const host = $('#guide-person');
+            if (!canvas || !host) return;
+            const ratio = window.devicePixelRatio || 1; const rect = host.getBoundingClientRect();
+            const width = Math.max(1, Math.round(rect.width)); const height = Math.max(1, Math.round(rect.height));
+            if (canvas.width !== width * ratio || canvas.height !== height * ratio) { canvas.width = width * ratio; canvas.height = height * ratio; }
+            const ctx = canvas.getContext('2d'); ctx.setTransform(ratio, 0, 0, ratio, 0, 0); ctx.clearRect(0, 0, width, height);
+            if ($('#guide-person').classList.contains('speaking')) {
+                const x = width * .5; const y = height * .455;
+                const shapes = { rest:[15,3], wide:[25,7], round:[12,14], smile:[24,8], bite:[18,4], open:[18,17] };
+                const [mw,mh] = shapes[nvMouthViseme] || shapes.rest;
+                ctx.save(); ctx.translate(x,y); ctx.fillStyle='rgba(95,35,42,.82)'; ctx.strokeStyle='rgba(43,18,24,.8)'; ctx.lineWidth=2;
+                ctx.beginPath(); ctx.ellipse(0,0,mw,mh,0,0,Math.PI*2); ctx.fill(); ctx.stroke();
+                ctx.globalAlpha=.7; ctx.fillStyle='#f2d7d8'; ctx.fillRect(-mw*.55,-mh*.45,mw*1.1,Math.max(1,mh*.13)); ctx.restore();
+            }
+            nvLipAnimation = requestAnimationFrame(drawLocalLipSync);
+        }
         function nvVisemeAt(text, index) {
             const fragment = text.slice(Math.max(0, index), Math.max(index + 2, 0)).toLowerCase();
             if (/a|ä/.test(fragment)) return 'wide';
@@ -1104,10 +1124,11 @@
             const utterance = new SpeechSynthesisUtterance(text); utterance.lang = $('#guide-language').value === 'en' ? 'en-US' : 'de-DE'; utterance.rate = 0.97;
             const stockVideo = $('#guide-stock-video');
             const finish = () => { stockVideo?.pause(); $('#guide-person').classList.remove('speaking'); $('#guide-call-state').textContent = 'Bereit'; };
-            utterance.onboundary = event => { if (stockVideo && event.charIndex % 2 === 0 && stockVideo.paused) stockVideo.play().catch(() => {}); };
-            utterance.onend = finish; utterance.onerror = finish;
+            utterance.onboundary = event => { nvMouthViseme = nvVisemeAt(text, event.charIndex || 0); if (stockVideo && stockVideo.paused) stockVideo.play().catch(() => {}); };
+            utterance.onend = () => { nvMouthViseme = 'rest'; finish(); }; utterance.onerror = () => { nvMouthViseme = 'rest'; finish(); };
             stockVideo?.play().catch(() => {});
             stockVideo.playbackRate = 0.92;
+            if (!nvLipAnimation) nvLipAnimation = requestAnimationFrame(drawLocalLipSync);
             $('#guide-person').classList.add('speaking'); $('#guide-call-state').textContent = 'Erklärt …';
             speechSynthesis.speak(utterance);
         }
