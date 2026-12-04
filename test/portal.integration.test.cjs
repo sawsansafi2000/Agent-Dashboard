@@ -195,7 +195,7 @@ test('public portal generates local templates and fulfills paid workflow access 
     try {
         await waitForHealth();
         const migration = await getDatabaseRow(databasePath, 'SELECT MAX(version) AS version FROM portal_schema_migrations');
-        assert.equal(migration.version, 9);
+        assert.equal(migration.version, 10);
         const home = await fetch(baseUrl);
         assert.equal(home.status, 200);
         assert.match(await home.text(), /Konto erstellen/);
@@ -258,6 +258,19 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(unauthenticatedDashboard.status, 302);
         assert.equal(unauthenticatedDashboard.headers.get('location'), '/login');
 
+        const studioAgentCreate = await fetch(`${baseUrl}/api/studio/agents`, {
+            method: 'POST', headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({ name: 'Mara Sales', role: 'Qualifizierte Vertriebsanfragen', autonomyLevel: 'approved', objective: 'Qualifizierte Anfragen strukturieren und an den Nutzer zur Freigabe übergeben.' }),
+        });
+        assert.equal(studioAgentCreate.status, 201);
+        const studioProductionCreate = await fetch(`${baseUrl}/api/studio/productions`, {
+            method: 'POST', headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({ kind: 'custom_app', title: 'Kundenportal', brief: 'Ein sicheres Kundenportal mit Anmeldung, Projekten und Freigaben erstellen.' }),
+        });
+        assert.equal(studioProductionCreate.status, 201);
+        const studioOverview = await (await fetch(`${baseUrl}/api/studio`, { headers: { cookie: firstCookie } })).json();
+        assert.equal(studioOverview.agents[0].name, 'Mara Sales');
+        assert.equal(studioOverview.productions[0].status, 'briefed');
         const ventureCreate = await fetch(`${baseUrl}/api/ventures`, {
             method: 'POST', headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
             body: JSON.stringify({ name: 'Local Growth Pilot', niche: 'Dienstleistungsakquise', targetMarket: 'Deutschland', offer: 'Qualifizierte Termin- und Angebotsautomatisierung', monthlyGoalCents: 100000 }),
@@ -452,6 +465,8 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(businessExportData.codeTasks[0].title, 'Eingaben absichern');
         assert.equal(businessExportData.ventures[0].name, 'Local Growth Pilot');
         assert.equal(businessExportData.ventureRevenue[0].status, 'pending');
+        assert.equal(businessExportData.studioAgents[0].name, 'Mara Sales');
+        assert.equal(businessExportData.studioProductions[0].kind, 'custom_app');
         const unavailableProduct = await fetch(`${baseUrl}/api/create-checkout-session`, {
             method: 'POST',
             headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
@@ -770,6 +785,9 @@ test('public portal generates local templates and fulfills paid workflow access 
         });
         assert.equal(secondVerification.status, 200);
         const secondCookie = secondVerification.headers.get('set-cookie').split(';', 1)[0];
+        const secondStudio = await (await fetch(`${baseUrl}/api/studio`, { headers: { cookie: secondCookie } })).json();
+        assert.equal(secondStudio.agents.length, 0);
+        assert.equal(secondStudio.productions.length, 0);
         const secondVentures = await (await fetch(`${baseUrl}/api/ventures`, { headers: { cookie: secondCookie } })).json();
         assert.equal(secondVentures.ventures.length, 0);
         const secondCodeTasks = await fetch(`${baseUrl}/api/code-agent/tasks`, { headers: { cookie: secondCookie } });
