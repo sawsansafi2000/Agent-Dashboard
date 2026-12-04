@@ -71,8 +71,41 @@
         .entry-actions { display: flex; gap: 8px; margin-top: 12px; }
         .entry-actions button { min-height: 34px; }
         .editor { margin-top: 12px; }
+        .studio-layout { width: 100%; }
+        body.studio-mode main { width: min(100% - 28px, 1460px); padding: 28px 0 70px; }
+        body.studio-mode header { position: sticky; top: 0; z-index: 8; padding-inline: max(22px, calc((100% - 1460px) / 2)); background: #09110ff2; backdrop-filter: blur(16px); }
+        body.studio-mode footer { max-width: 1460px !important; }
+        #studio-shell { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 22px; align-items: start; }
+        .studio-sidebar { position: sticky; top: 96px; padding: 14px; border: 1px solid #24352c; border-radius: 14px; background: #0c1512; }
+        .studio-sidebar .eyebrow { padding: 7px 10px 10px; }
+        .studio-nav { display: grid; gap: 5px; }
+        .studio-nav button { justify-content: flex-start; min-height: 42px; border-color: transparent; background: transparent; color: #b0beb4; }
+        .studio-nav button:hover, .studio-nav button.active { border-color: #284335; background: #14251b; color: #a7efbd; }
+        .studio-admin { display: block; margin-top: 15px; padding-top: 14px; border-top: 1px solid #24352c; color: #84978a; font-size: 11px; }
+        .studio-content { min-width: 0; }
+        #dashboard { width: 100%; margin: 0; padding: 0; border: 0; background: transparent; }
+        .studio-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; margin-bottom: 22px; }
+        .studio-heading h2 { font-size: clamp(25px, 3vw, 38px); letter-spacing: -.045em; }
+        .studio-heading p { margin: 6px 0 0; }
+        .studio-security { padding: 10px 12px; border: 1px solid #284335; border-radius: 9px; background: #102018; color: #c6d9cc; font-size: 10px; white-space: nowrap; }
+        .studio-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 18px; }
+        .studio-metric { min-height: 112px; padding: 17px; border: 1px solid #24352c; border-radius: 13px; background: #111c18; }
+        .studio-metric span { color: #91a399; font-size: 10px; }
+        .studio-metric strong { display: block; margin-top: 15px; font-size: 22px; letter-spacing: -.035em; }
+        .studio-metric small { display: block; margin-top: 5px; color: #73847a; font-size: 10px; }
+        .studio-module[hidden] { display: none !important; }
+        .studio-module { display: grid; gap: 14px; }
+        .studio-module > .card, .studio-module > .idea { margin: 0; }
+        .studio-module .card { background: #111c18; }
+        .studio-two-column { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .studio-overview-grid { display: grid; grid-template-columns: 1.15fr .85fr; gap: 14px; }
+        .studio-overview-grid .card { margin: 0; }
+        .studio-step-list { display: grid; gap: 10px; margin: 16px 0 0; padding: 0; list-style: none; }
+        .studio-step-list li { display: grid; grid-template-columns: 26px 1fr; gap: 10px; padding: 12px; border: 1px solid #24352c; border-radius: 9px; background: #0d1712; color: #c4d2c8; font-size: 12px; line-height: 1.5; }
+        .studio-step-list b { display: grid; width: 24px; height: 24px; place-items: center; border-radius: 7px; background: #173020; color: #a7efbd; }
         [hidden] { display: none !important; }
-        @media (max-width: 560px) { header { padding: 13px 16px; } main { width: min(100% - 28px, 980px); padding-top: 25px; } .panel { padding: 20px; } }
+        @media (max-width: 900px) { #studio-shell { grid-template-columns: 1fr; } .studio-sidebar { position: static; } .studio-nav { grid-template-columns: repeat(3, 1fr); } .studio-nav button { justify-content: center; } .studio-metrics { grid-template-columns: repeat(2, 1fr); } .studio-two-column, .studio-overview-grid { grid-template-columns: 1fr; } }
+        @media (max-width: 560px) { header { padding: 13px 16px; } main { width: min(100% - 28px, 980px); padding-top: 25px; } .panel { padding: 20px; } .studio-heading { align-items: flex-start; flex-direction: column; } .studio-security { white-space: normal; } .studio-nav { grid-template-columns: repeat(2, 1fr); } .studio-metrics { grid-template-columns: 1fr; } }
     </style>
 </head>
 <body>
@@ -83,16 +116,23 @@
     <main>
         <section id="home">
             <div class="hero">
-                <div class="eyebrow">Ideen pruefen. Schritt fuer Schritt starten.</div>
-                <h1>Von deiner Staerke zum ersten Geschaefts-Experiment.</h1>
-                <p>Erstelle strukturierte Geschaeftsideen und plane einen kleinen, manuellen Pilot. Du behaeltst die Kontrolle ueber jede externe Aktion.</p>
+                <div class="eyebrow">Das wiederhergestellte Unified Agent Dashboard</div>
+                <h1>Idee, Software, Venture und Umsatz in einem sicheren Studio.</h1>
+                <p>Ein persönlicher Arbeitsbereich verbindet Validierung, Workflows, lokalen 0-€-Code-Agenten und verifizierte Venture-Umsätze. Keine mehrfachen Dashboards, keine versteckten Modellkosten.</p>
+                <div style="display:flex;justify-content:center;gap:10px;margin-top:22px;flex-wrap:wrap"><a class="button" href="/register">Kostenloses Studio eröffnen</a><a class="button secondary" href="/login">Zum Dashboard</a></div>
+            </div>
+            <div class="studio-metrics">
+                <article class="studio-metric"><span>Start</span><strong>0 €</strong><small>lokale Templates und Code-Agent</small></article>
+                <article class="studio-metric"><span>Module</span><strong>6</strong><small>Übersicht, Ventures, Ideen, Workflows, Code, Konto</small></article>
+                <article class="studio-metric"><span>Abrechnung</span><strong>30 / 70</strong><small>nur auf extern verifizierten Umsatz</small></article>
+                <article class="studio-metric"><span>Kontrolle</span><strong>100 %</strong><small>Freigaben bleiben beim Nutzer</small></article>
             </div>
             <div class="grid">
-                <article class="card"><h2>Ideen entwickeln</h2><p>Erhalte branchenspezifische Geschaeftsideen, Validierungsschritte und private Social-Entwürfe.</p></article>
-                <article class="card"><h2>Nachfrage pruefen</h2><p>Plane Gespraeche und einen begrenzten Pilot, bevor du investierst oder skalierst.</p></article>
-                <article class="card"><h2>Dein Arbeitsbereich</h2><p>Registriere dich, um Ideen privat zu speichern und jederzeit weiterzuentwickeln.</p></article>
+                <article class="card"><h2>Ideen und Nachfrage</h2><p>Geschäftsideen, Annahmen, Validierung, Social-Entwürfe und Verkaufstests in einem Portfolio.</p></article>
+                <article class="card"><h2>Software ohne Vorabkosten</h2><p>Lokale Code-Aufgaben erklären, prüfen, strukturieren und mit sicheren Testplänen ausarbeiten.</p></article>
+                <article class="card"><h2>Venture und Umsatz</h2><p>Mehrere Ventures verwalten; Einnahmen zählen erst nach externer Stripe-Referenz oder Belegstatus.</p></article>
             </div>
-            <div class="disclaimer">Neue Entwürfe sind lokale Vorlagen, keine Finanz- oder Rechtsberatung. Einnahmen sind nicht garantiert. Generierte Abläufe werden nicht automatisch ausgeführt.</div>
+            <div class="disclaimer">Die Plattform automatisiert Softwarearbeit, nicht reale Kaufentscheidungen. Einnahmen, Partnerfreigaben, Erfüllung, Steuern und Auszahlungen setzen externe Verträge und Nachweise voraus. Es gibt keine Umsatzgarantie.</div>
         </section>
         <section class="panel" id="auth" hidden>
             <h2 id="auth-title">Anmelden</h2>
@@ -113,9 +153,38 @@
             <div class="notice" id="auth-extra-notice" role="status" aria-live="polite"></div>
         </section>
         <section class="panel" id="dashboard" hidden>
-            <h2>Dein Ideen-Arbeitsbereich</h2>
-            <p id="welcome"></p>
-            <form id="idea-form">
+            <div id="studio-shell">
+                <aside class="studio-sidebar">
+                    <p class="eyebrow">Natur Vitale Studio</p>
+                    <nav class="studio-nav" aria-label="Studio-Bereiche">
+                        <button class="active" data-studio-module="overview" type="button">Übersicht</button>
+                        <button data-studio-module="ventures" type="button">Ventures & Umsatz</button>
+                        <button data-studio-module="ideas" type="button">Ideen & Validierung</button>
+                        <button data-studio-module="workflows" type="button">Workflows</button>
+                        <button data-studio-module="code" type="button">Code-Agent · 0 €</button>
+                        <button data-studio-module="account" type="button">Konto & Abo</button>
+                    </nav>
+                    <a class="studio-admin" href="/agenten-intern/">Admin-Kontrollzentrum öffnen</a>
+                </aside>
+                <div class="studio-content">
+            <div class="studio-heading">
+                <div><div class="eyebrow">Unified Agent Dashboard</div><h2>Ein Arbeitsbereich für Idee, Code, Venture und Umsatz.</h2><p id="welcome"></p></div>
+                <div class="studio-security"><span class="dot"></span> Lokal, tenant-isoliert, extern verifiziert</div>
+            </div>
+            <section class="studio-module" data-module="overview">
+                <div class="studio-metrics">
+                    <article class="studio-metric"><span>Ideen</span><strong id="studio-idea-count">0</strong><small>gespeicherte Experimente</small></article>
+                    <article class="studio-metric"><span>Ventures</span><strong id="studio-venture-count">0</strong><small>aktive Geschäftsmodelle</small></article>
+                    <article class="studio-metric"><span>Verifizierter Umsatz</span><strong id="studio-revenue">0 €</strong><small>nur extern belegte Einnahmen</small></article>
+                    <article class="studio-metric"><span>Code-Aufgaben</span><strong id="studio-code-count">0</strong><small>lokal und ohne Modellkosten</small></article>
+                </div>
+                <div class="studio-overview-grid">
+                    <article class="card"><h3>Vom Auftrag zum messbaren Pilot</h3><p>Alle bisher getrennten Dashboards sind hier zu einem Ablauf verbunden.</p><ol class="studio-step-list"><li><b>1</b><span>Bedarf und Zielgruppe mit einer Idee definieren.</span></li><li><b>2</b><span>Code, Workflow oder Venture aus demselben Arbeitsbereich starten.</span></li><li><b>3</b><span>Externe Zahlungsbelege prüfen und nur verifizierte Erlöse ausweisen.</span></li><li><b>4</b><span>Portfolio, Freigaben, Export und Konto zentral verwalten.</span></li></ol></article>
+                    <article class="card"><h3>Systemstatus</h3><p id="studio-readiness">Kernsystem erreichbar. Externe Quellen und Erfüllung werden statusabhängig freigeschaltet.</p><div class="disclaimer">100 % automatisierbare Softwarefunktionen können umgesetzt werden. Kundenentscheidungen, externe Plattformfreigaben, Zahlungsverifikation, Rechts- und Steuererfüllung bleiben externe Abhängigkeiten.</div></article>
+                </div>
+            </section>
+            <div class="studio-module" data-module="ideas" hidden>
+            <form id="idea-form" class="card">
                 <label for="topic">Thema oder Problem</label>
                 <input id="topic" name="topic" minlength="3" maxlength="120" placeholder="z. B. gesunde Mahlzeiten im Schichtdienst" required>
                 <label for="audience">Wunsch-Zielgruppe (optional)</label>
@@ -151,7 +220,8 @@
             <div class="disclaimer">Neue Entwürfe sind regelbasierte lokale Vorlagen, keine KI-Analyse oder Marktprognose. Sie werden privat in deinem Konto gespeichert und müssen geprüft und ergänzt werden. Umsätze werden manuell erfasst; Steuern werden nicht berechnet.</div>
             <div class="disclaimer">Datenschutz: Dein Konto bietet einen Datenexport und eine Kontolöschung. Vor der Löschung aktiver Abonnements wird deren Kündigung angestoßen; gesetzliche Aufbewahrungspflichten und Daten bei externen Dienstleistern können abweichende Fristen haben. Sieh dir die jeweils gültigen Datenschutzinformationen an.</div>
             <div id="ideas"></div>
-            <section class="card billing">
+            </div>
+            <section class="card billing studio-module" data-module="account" hidden>
                 <h2>Premium-Funktionen</h2>
                 <p id="billing-status">Freischaltungen und Angebote werden geladen.</p>
                 <div id="entitlements"></div>
@@ -164,7 +234,7 @@
                 <div id="invoices"></div>
                 <div class="notice" id="billing-notice" role="status" aria-live="polite"></div>
             </section>
-            <section class="card billing">
+            <section class="card billing studio-module" data-module="account" hidden>
                 <h2>Deine Daten und dein Konto</h2>
                 <p>Du kannst deine gespeicherten Portal-Daten exportieren oder dein Konto einschließlich zugehöriger Portal-Daten löschen.</p>
                 <div class="account-actions">
@@ -186,7 +256,7 @@
                     <div class="notice" id="account-notice" role="status" aria-live="polite"></div>
                 </form>
             </section>
-            <section class="card venture-operator">
+            <section class="card venture-operator studio-module" data-module="ventures" hidden>
                 <h2>Autonomes Venture-Netzwerk</h2>
                 <p>Erstelle ein umsatzorientiertes Venture. Verifizierter Umsatz wird nach 30 % Plattformanteil und 70 % Eigentümeranteil ausgewiesen.</p>
                 <form id="venture-form">
@@ -200,7 +270,7 @@
                 <div id="venture-totals"></div><div id="venture-list"></div>
                 <div class="disclaimer">Umsatzdaten müssen extern belegt werden. Das System weist Einnahmen aus, garantiert aber keine Umsätze.</div>
             </section>
-            <section class="card code-agent">
+            <section class="card code-agent studio-module" data-module="code" hidden>
                 <h2>Code-Agent · 0 €</h2>
                 <p id="code-agent-usage">Der lokale Agent analysiert, strukturiert und erstellt sichere Code-Entwürfe ohne Modellkosten.</p>
                 <form id="code-agent-form">
@@ -233,7 +303,7 @@
                 <div id="code-agent-tasks"></div>
                 <div class="disclaimer">Im 0-€-Modus arbeitet der Agent lokal und regelbasiert. Er führt keinen beliebigen Code, keine Shell-Befehle und keine Änderungen auf Serverdateien aus. Prüfe Ergebnisse vor produktiver Nutzung selbst.</div>
             </section>
-            <section class="card workflows">
+            <section class="card workflows studio-module" data-module="workflows" hidden>
                 <h2>Workflow-Vorlagen</h2>
                 <p id="workflow-access">Der Generator wird mit einem Premium-Kauf freigeschaltet.</p>
                 <form id="workflow-form" hidden>
@@ -249,6 +319,8 @@
                 <div id="workflows-list"></div>
                 <div class="disclaimer">Workflows sind Entwürfe. Du prüfst jeden Schritt selbst; das Portal führt keine Aktionen aus.</div>
             </section>
+                </div>
+            </div>
         </section>
     </main>
     <footer style="max-width:980px;margin:0 auto;padding:24px 20px;display:flex;flex-wrap:wrap;gap:14px;color:#738178"><a href="/imprint">Impressum</a><a href="/privacy">Datenschutz</a><a href="/terms">Nutzungsbedingungen</a><a href="/support">Support</a></footer>
@@ -876,17 +948,27 @@
             </article>`;
         }
 
+        function showStudioModule(name) {
+            document.querySelectorAll('[data-module]').forEach(module => { module.hidden = module.dataset.module !== name; });
+            document.querySelectorAll('[data-studio-module]').forEach(button => { button.classList.toggle('active', button.dataset.studioModule === name); });
+            if (name !== 'overview') document.querySelector(`[data-module="${name}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+        document.querySelectorAll('[data-studio-module]').forEach(button => button.addEventListener('click', () => showStudioModule(button.dataset.studioModule)));
+
         function renderVenture(venture, revenues) {
             const ventureRevenues=revenues.filter(revenue=>revenue.ventureId===venture.id).map(revenue=>`${escapeHtml(revenue.status)}: ${formatMoney(revenue.amountCents/100,'EUR')} (${escapeHtml(revenue.externalReference)})`).join('<br>');
             return `<article class="entry"><h3>${escapeHtml(venture.name)}</h3><p>${escapeHtml(venture.niche)} · ${escapeHtml(venture.stage)}</p><p>${escapeHtml(venture.offer)}</p><p>Ziel: ${formatMoney(venture.monthlyGoalCents/100,'EUR')} · Verifiziert: ${formatMoney(venture.verifiedRevenueCents/100,'EUR')} · Plattform 30 %: ${formatMoney(venture.platformShareCents/100,'EUR')}</p>${ventureRevenues?`<p>${ventureRevenues}</p>`:''}<form data-venture-revenue="${venture.id}"><input name="amount" type="number" min="0.01" step="0.01" required placeholder="Umsatz in EUR"><select name="source"><option value="stripe">Stripe</option><option value="invoice">Rechnung</option><option value="bank_import">Bankimport</option></select><input name="reference" maxlength="200" required placeholder="Externe Referenz"><button type="submit">Umsatz zur externen Prüfung einreichen</button></form></article>`;
         }
         async function refreshVentures() {
             const data=await api('/api/ventures');
+            $('#studio-venture-count').textContent = data.totals.ventures;
+            $('#studio-revenue').textContent = formatMoney(data.totals.revenueCents/100,'EUR');
             $('#venture-totals').textContent=`${data.totals.ventures} Ventures · ${formatMoney(data.totals.revenueCents/100,'EUR')} Umsatz · ${formatMoney(data.totals.platformShareCents/100,'EUR')} Plattformanteil · ${formatMoney(data.totals.ownerShareCents/100,'EUR')} Eigentümeranteil`;
             $('#venture-list').innerHTML=data.ventures.length?data.ventures.map(venture=>renderVenture(venture,data.revenues||[])).join(''):'<p>Noch kein Venture gestartet.</p>';
         }
         async function refreshCodeAgent() {
             const result = await api('/api/code-agent/tasks');
+            $('#studio-code-count').textContent = result.tasks.length;
             $('#code-agent-usage').textContent = `${result.plan === 'premium' ? 'Premium' : 'Kostenlos'} · ${result.monthlyUsed} von ${result.monthlyLimit} Aufgaben im aktuellen Monat · 0 € Systemkosten.`;
             $('#code-agent-tasks').innerHTML = result.tasks.length
                 ? result.tasks.map(renderCodeTask).join('')
@@ -897,6 +979,8 @@
             $('#home').hidden = true;
             $('#auth').hidden = true;
             $('#dashboard').hidden = false;
+            document.body.classList.add('studio-mode');
+            showStudioModule('overview');
             const user = await api('/api/auth/me');
             $('#welcome').textContent = `Angemeldet als ${user.user.email}`;
             nav.replaceChildren();
@@ -910,6 +994,7 @@
             nav.append(logout);
             const result = await api('/api/ideas');
             cachedIdeas = result.ideas;
+            $('#studio-idea-count').textContent = result.ideas.length;
             $('#ideas').innerHTML = result.ideas.map(renderIdea).join('');
             const workflowResult = await api('/api/workflows');
             cachedWorkflows = workflowResult.workflows;
@@ -1174,6 +1259,7 @@
             } else if (page === '/reset-password') {
                 renderAuth('reset');
             } else {
+                document.body.classList.remove('studio-mode');
                 $('#auth').hidden = true;
                 $('#dashboard').hidden = true;
                 $('#home').hidden = false;
