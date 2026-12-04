@@ -119,6 +119,16 @@
         .integration-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px; border: 1px solid #24352c; border-radius: 9px; background: #0d1712; }
         .security-grid { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px; }
         .policy-grid { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:12px; }
+        .guide-avatar { display:grid;grid-template-columns:180px minmax(0,1fr);gap:20px;align-items:center;min-height:260px; }
+        .avatar-visual { position:relative;display:grid;place-items:center;aspect-ratio:1;border:1px solid #385443;border-radius:50%;background:radial-gradient(circle at 50% 32%,#284d37 0 10%,#16271d 11% 38%,#0a120e 39%);box-shadow:0 0 60px #72d9a122; }
+        .avatar-visual:after { content:'';position:absolute;inset:14%;border:1px solid #72d9a155;border-radius:50%;animation:pulse 2.8s ease-in-out infinite; }
+        .avatar-visual span { z-index:1;color:#dfffe8;font-size:58px; }
+        .guide-captions { min-height:110px;padding:16px;border:1px solid #284335;border-radius:11px;background:#0d1712;color:#dce8df;font-size:13px;line-height:1.7; }
+        .guide-controls { display:flex;gap:8px;flex-wrap:wrap;margin-top:14px; }
+        .guide-chapters { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin-top:16px; }
+        .guide-chapters button { justify-content:flex-start;text-align:left; }
+        @keyframes pulse { 50%{transform:scale(1.06);opacity:.45} }
+        @media(max-width:700px){.guide-avatar{grid-template-columns:1fr}.avatar-visual{width:150px;margin:auto}.guide-chapters{grid-template-columns:1fr}}
         .policy-item { padding:12px;border:1px solid #24352c;border-radius:9px;background:#0d1712; }
         .policy-item strong { display:block;margin-top:5px;color:#a7efbd;font-size:12px; }
         @media(max-width:800px){.policy-grid{grid-template-columns:1fr}}
@@ -189,6 +199,7 @@
                         <button data-studio-module="academy" type="button">Kurse & Schulungen</button>
                         <button data-studio-module="code" type="button">Code-Agent · 0 €</button>
                         <button data-studio-module="integrations" type="button">Integrationen</button>
+                        <button data-studio-module="guide" type="button">KI-Navigator & Erklärvideo</button>
                         <button data-studio-module="security" type="button">Sicherheit & Kontrolle</button>
                         <button data-studio-module="account" type="button">Konto & Abo</button>
                     </nav>
@@ -216,7 +227,7 @@
             </section>
             <section class="studio-module" data-module="team" hidden>
                 <article class="card"><h2>Digitale KI-Mitarbeiter</h2><p>Rollen mit klarer Aufgabe und Autonomiestufe erstellen. Die Belegschaft skaliert dynamisch nach bestätigter Rolle, Budget, Queue und Infrastrukturkapazität; externe Kontakte und Veröffentlichungen bleiben freigabepflichtig.</p><form id="agent-form" class="studio-form-grid"><label>Name<input name="name" minlength="2" maxlength="80" required placeholder="z. B. Laura Sales"></label><label>Rolle<input name="role" minlength="3" maxlength="120" required placeholder="z. B. Vertriebsqualifizierung"></label><label>Autonomie<select name="autonomyLevel"><option value="suggest">Nur Vorschläge</option><option value="approved">Nur genehmigte Aktionen</option><option value="supervised">Beaufsichtigte Ausführung</option></select></label><label>Langfristiges Ziel<input name="objective" minlength="10" maxlength="1000" required placeholder="Welche messbare Aufgabe soll der Mitarbeiter übernehmen?"></label><button type="submit">Digitalen Mitarbeiter erstellen</button></form><div id="agent-notice" class="notice"></div></article>
-                <article class="card"><div class="studio-toolbar"><div><h3>Verfügbare Kernrollen</h3><p>Die ursprüngliche, dokumentierte Vierer-Pipeline plus wiederhergestellte operative Spezialrollen. Rollen können in der aktuellen Infrastruktur mehrfach instanziiert werden.</p></div></div><div id="role-catalog" class="agent-grid"></div></article>
+                <article class="card"><div class="studio-toolbar"><div><h3>Vollständiger Lean-Agenten-Katalog</h3><p>Orchestrierung, Gedächtnis, Ressourcen, Git, Business und 24/7-Betrieb. Instanziiere einzelne Rollen oder baue die vollständige bestätigte Belegschaft.</p></div><button id="bootstrap-workforce" type="button">Komplette Belegschaft anlegen</button></div><div id="workforce-notice" class="notice"></div><div id="role-catalog" class="agent-grid"></div></article>
                 <div id="agent-grid" class="agent-grid"></div>
             </section>
             <section class="studio-module" data-module="builder" hidden>
@@ -235,6 +246,9 @@
             </section>
             <section class="studio-module" data-module="integrations" hidden>
                 <article class="card"><h2>Integrationen und externe Fähigkeiten</h2><p>Der Status unterscheidet vorhandene Funktionen von Anschlusspunkten, die technische Identifikation, Vertrag, API oder Anbieter benötigen.</p><div id="integration-list" class="integration-list"></div></article>
+            </section>
+            <section class="studio-module" data-module="guide" hidden>
+                <article class="card"><div class="studio-toolbar"><div><div class="eyebrow">Interaktiver AI-Navigator</div><h2>Produkt-Tour mit KI-Guide</h2><p>Ein moderner, barrierearmer Erklärmodus führt durch alle Funktionen. Sprache wird nur nach Klick im Browser vorgelesen.</p></div><span class="studio-status">Onboarding & Hilfe</span></div><div class="guide-avatar"><div class="avatar-visual" aria-label="Digitaler KI-Navigator"><span>◈</span></div><div><h3 id="guide-title">Willkommen im Agent Command Center</h3><div class="guide-captions" id="guide-captions">Starte die Tour oder wähle unten ein Kapitel. Der Guide erklärt Aufbau, Grenzen, Freigaben und den empfohlenen Einsatz.</div><div class="guide-controls"><button id="guide-play" type="button">Erklärung starten</button><button class="secondary" id="guide-pause" type="button">Pause</button><button class="secondary" id="guide-next" type="button">Nächstes Kapitel</button></div></div></div><div id="guide-chapters" class="guide-chapters"></div><div class="disclaimer">Die gezeigte Figur ist ein transparenter, synthetischer Navigator. Für fotorealistische Avatare, Videos und Live-Anrufe ist weiterhin ein ausdrücklich verbundener Avatar-/WebRTC-Anbieter erforderlich.</div></article>
             </section>
             <section class="studio-module" data-module="security" hidden>
                 <article class="card"><h2>Verbindliche Betriebsregeln</h2><p>Diese Regeln gelten systemweit und werden in der aktuellen Stufe serverseitig vorgegeben.</p><div id="policy-grid" class="policy-grid"></div></article>
@@ -1014,12 +1028,42 @@
         document.querySelectorAll('[data-open-module]').forEach(button => button.addEventListener('click', () => showStudioModule(button.dataset.openModule)));
 
         let studioData = { agents: [], productions: [], activity: [], providers: {} };
+        const guideChapters = [
+            ['Start & Übersicht', 'Du siehst in der Übersicht Ideen, Ventures, verifizierte Umsätze und Code-Aufgaben. Beginne immer mit einem klaren Ziel und prüfe rechts den Systemstatus.'],
+            ['Agenten & Aktivität', 'Der Katalog enthält Orchestrierung, Gedächtnis, Technik, Git, Vertrieb und 24-7-Betrieb. Du kannst einzelne Rollen oder die gesamte Belegschaft kontrolliert anlegen.'],
+            ['Apps programmieren', 'Beschreibe im Builder dein System, nutze anschließend den Code-Agenten, prüfe Änderungen und gib nur getestete Pull Requests frei.'],
+            ['Geschäft und Umsatz', 'Ideen werden über Machbarkeit, Verkauf und Delivery geprüft. Umsätze zählen erst nach externem Nachweis; die 30-70-Aufteilung wird nicht aus selbstgemeldeten Zahlen ausgezahlt.'],
+            ['Inhalte und Medien', 'Skripte, Serien und Kurse werden als Produktionen vorbereitet. Externe Avatar-, Render- oder Veröffentlichungsanbieter benötigen Anschluss und Freigabe.'],
+            ['Sicherheit und Betrieb', 'Externe Kontakte benötigen Einwilligung. Geld, Veröffentlichung, sensible Daten und risikoreiche Aktionen bleiben freigabepflichtig. Stop, Audit, Backups und Zustandswiederherstellung haben Vorrang vor Autonomie.'],
+        ];
+        let guideIndex = 0;
+        function renderGuide(index, speak = false) {
+            guideIndex = (index + guideChapters.length) % guideChapters.length;
+            const [title, text] = guideChapters[guideIndex];
+            $('#guide-title').textContent = title;
+            $('#guide-captions').textContent = text;
+            document.querySelectorAll('[data-guide-chapter]').forEach(button => button.classList.toggle('active', Number(button.dataset.guideChapter) === guideIndex));
+            if (speak && 'speechSynthesis' in window) {
+                speechSynthesis.cancel();
+                const utterance = new SpeechSynthesisUtterance(`${title}. ${text}`);
+                utterance.lang = 'de-DE'; utterance.rate = 0.96;
+                speechSynthesis.speak(utterance);
+            }
+        }
+        function setupGuide() {
+            $('#guide-chapters').innerHTML = guideChapters.map(([title], index) => `<button class="secondary ${index === 0 ? 'active' : ''}" type="button" data-guide-chapter="${index}">${index + 1}. ${escapeHtml(title)}</button>`).join('');
+            document.querySelectorAll('[data-guide-chapter]').forEach(button => button.onclick = () => renderGuide(Number(button.dataset.guideChapter), true));
+            $('#guide-play').onclick = () => renderGuide(guideIndex, true);
+            $('#guide-pause').onclick = () => 'speechSynthesis' in window && speechSynthesis.cancel();
+            $('#guide-next').onclick = () => renderGuide(guideIndex + 1, true);
+            renderGuide(0);
+        }
         function providerLabel(value) { return ({ live: 'Aktiv', approval: 'Freigabe erforderlich', provider: 'Provider anschließen' })[value] || value; }
         function renderActivity(items) {
             $('#activity-list').innerHTML = items.length ? items.map(item => `<article class="activity-item"><span class="activity-dot"></span><div><strong>${escapeHtml(item.agent)} · ${escapeHtml(item.title)}</strong><p>${escapeHtml(item.summary || '')}</p>${item.output ? `<details><summary>Lösung / Ergebnis</summary><pre>${escapeHtml(typeof item.output === 'string' ? item.output : JSON.stringify(item.output, null, 2))}</pre></details>` : ''}</div><span class="studio-status">${escapeHtml(item.status)}</span></article>`).join('') : '<p>Noch keine Agentenaktivität vorhanden. Starte eine Code-Aufgabe, Idee, Social-Entwurf oder ein Venture.</p>';
         }
         function renderRoleCatalog(items) {
-            $('#role-catalog').innerHTML = items.map(role => `<article class="agent-card"><h3>${escapeHtml(role.name)}</h3><p>${escapeHtml(role.objective)}</p><button class="secondary" type="button" data-add-role="${escapeHtml(role.name)}" data-role-objective="${escapeHtml(role.objective)}" data-role-title="${escapeHtml(role.role)}">Rolle instanziieren</button></article>`).join('');
+            $('#role-catalog').innerHTML = items.map(role => `<article class="agent-card"><span class="eyebrow">${escapeHtml(role.category)}</span><h3>${escapeHtml(role.name)}</h3><p>${escapeHtml(role.objective)}</p><button class="secondary" type="button" data-add-role="${escapeHtml(role.name)}" data-role-objective="${escapeHtml(role.objective)}" data-role-title="${escapeHtml(role.role)}">Rolle instanziieren</button></article>`).join('');
             document.querySelectorAll('[data-add-role]').forEach(button => button.addEventListener('click', async () => {
                 $('#agent-form').elements.name.value = button.dataset.addRole;
                 $('#agent-form').elements.role.value = button.dataset.roleTitle;
@@ -1104,6 +1148,13 @@
             cachedWorkflows = workflowResult.workflows;
             $('#workflows-list').innerHTML = workflowResult.workflows.map(renderWorkflow).join('');
             await refreshStudio();
+            setupGuide();
+            $('#bootstrap-workforce').onclick = async () => {
+                const button = $('#bootstrap-workforce'); button.disabled = true;
+                try { const result = await api('/api/studio/agents/bootstrap', { method: 'POST' }); $('#workforce-notice').textContent = `${result.created} neue Rollen angelegt; ${result.total} geprüfte Kernrollen verfügbar.`; $('#workforce-notice').className = 'notice ok'; await refreshStudio(); }
+                catch (error) { $('#workforce-notice').textContent = error.message; $('#workforce-notice').className = 'notice'; }
+                finally { button.disabled = false; }
+            };
             $('#activity-refresh').onclick = refreshStudio;
             $('#agent-form').onsubmit = async event => {
                 event.preventDefault();

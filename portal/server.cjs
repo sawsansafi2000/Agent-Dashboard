@@ -9,6 +9,7 @@ const sqlite3 = require('sqlite3');
 const { generateLocalContent } = require('./local-generation.cjs');
 const { executeCodeTask } = require('./codeAgent.cjs');
 const { normalizeVenture, normalizeRevenue, calculateShare, nextStage } = require('./ventureOperator.cjs');
+const { agentCatalog, agentGroups } = require('./agentCatalog.cjs');
 const Stripe = require('stripe');
 const { getStripeProducts } = require('../src/stripeCatalog.cjs');
 
@@ -2825,22 +2826,7 @@ app.get('/api/studio', requireUser, async (req, res, next) => {
             payments: { status: 'live', label: 'Stripe-Prüfung und Umsatznachweise' },
             autonomousWorkforce: { status: 'approval', label: 'Digitale Rollen werden lokal erstellt, externe Aktionen bleiben freigabepflichtig' },
         };
-        const roleCatalog = [
-            ['Innovation Agent', 'Geschäftsideen und neue Chancen identifizieren.'],
-            ['Feasibility Agent', 'Machbarkeit, Risiken und fehlende Voraussetzungen bewerten.'],
-            ['Sales Agent', 'Zielkunden, Kanäle, Angebot, Preislogik und Validierungs-KPIs ausarbeiten.'],
-            ['Project Delivery Agent', 'Discovery, Pilot, Erfüllung und Meilensteine steuern.'],
-            ['Developer Agent', 'Spezifikationen, Code, Tests, Builds und sichere Änderungen umsetzen.'],
-            ['QA Agent', 'Funktionale, Sicherheits-, Barrierefreiheits- und Regressionstests prüfen.'],
-            ['Research Agent', 'Markt, Wettbewerb, Quellen und Nachweise sammeln.'],
-            ['Content Agent', 'Texte, Skripte, Kampagnen und Social-Entwürfe produzieren.'],
-            ['Media Agent', 'Storyboard, Renderbriefings und Medienfreigaben koordinieren.'],
-            ['Avatar Agent', 'KI-transparente Beratungs- und Verkaufssitzungen vorbereiten.'],
-            ['CRM Agent', 'Leads, Kontakte, Termine und Follow-ups verwalten.'],
-            ['Revenue Agent', 'Umsatzbelege, Marge, Auszahlungen und 30/70-Abrechnung prüfen.'],
-            ['Compliance Agent', 'Einwilligungen, Datenschutz, Rechts- und Steuergrenzen überwachen.'],
-            ['Operations Agent', 'Systemzustand, Queues, Infrastruktur und Eskalationen koordinieren.'],
-        ].map(([name, objective]) => ({ name, role: name.replace(' Agent', ''), objective }));
+        const roleCatalog = agentCatalog;
         const policy = {
             region: process.env.PORTAL_ALLOWED_REGION || 'EU',
             language: process.env.PORTAL_PRIMARY_LANGUAGE || 'de',
@@ -2853,7 +2839,25 @@ app.get('/api/studio', requireUser, async (req, res, next) => {
             autonomousMultiplication: 'adaptive_workforce',
             workforcePolicy: 'Agenten werden aus bestätigten Rollen, Budgets und Infrastrukturkapazität erzeugt; keine feste Obergrenze von 3 parallelen Agenten.',
         };
-        res.json({ agents, roleCatalog, productions: productions.map(item => ({ ...item, output: item.outputJson ? JSON.parse(item.outputJson) : null })), activity: activity.slice(0, 100), providers, policy });
+        res.json({ agents, roleCatalog, roleGroups: agentGroups, productions: productions.map(item => ({ ...item, output: item.outputJson ? JSON.parse(item.outputJson) : null })), activity: activity.slice(0, 100), providers, policy });
+    } catch (error) { next(error); }
+});
+
+app.post('/api/studio/agents/bootstrap', requireUser, async (req, res, next) => {
+    try {
+        const existing = new Set((await all('SELECT name FROM portal_studio_agents WHERE user_id = ?', req.portalUser.id)).map(row => row.name));
+        const now = Date.now();
+        const created = await transaction(async tx => {
+            let total = 0;
+            for (const role of agentCatalog) {
+                if (existing.has(role.name)) continue;
+                await tx.run(`INSERT INTO portal_studio_agents(user_id,name,role,status,autonomy_level,objective,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)`,
+                    req.portalUser.id, role.name, role.role, 'ready', 'approved', role.objective, now, now);
+                total += 1;
+            }
+            return total;
+        });
+        res.status(created ? 201 : 200).json({ created, total: agentCatalog.length });
     } catch (error) { next(error); }
 });
 

@@ -254,6 +254,8 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.match(dashboardHtml, /Unified Agent Dashboard/);
         assert.match(dashboardHtml, /data-studio-module="ventures"/);
         assert.match(dashboardHtml, /data-studio-module="code"/);
+        assert.match(dashboardHtml, /data-studio-module="guide"/);
+        assert.match(dashboardHtml, /Komplette Belegschaft anlegen/);
         const unauthenticatedDashboard = await fetch(`${baseUrl}/dashboard`, { redirect: 'manual' });
         assert.equal(unauthenticatedDashboard.status, 302);
         assert.equal(unauthenticatedDashboard.headers.get('location'), '/login');
@@ -282,6 +284,13 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(studioOverview.policy.autonomousMultiplication, 'adaptive_workforce');
         assert.ok(studioOverview.roleCatalog.some(role => role.name === 'Innovation Agent'));
         assert.ok(studioOverview.roleCatalog.some(role => role.name === 'Revenue Agent'));
+        assert.ok(studioOverview.roleCatalog.some(role => role.name === 'Master-Orchestrator'));
+        assert.ok(studioOverview.roleCatalog.some(role => role.name === 'Smart-Resume-Agent'));
+        assert.ok(studioOverview.roleCatalog.some(role => role.name === 'Conversion- & Funnel-Agent'));
+        const bootstrapAgents = await fetch(`${baseUrl}/api/studio/agents/bootstrap`, { method: 'POST', headers: { cookie: firstCookie, origin: baseUrl } });
+        assert.equal(bootstrapAgents.status, 201);
+        const bootstrapData = await bootstrapAgents.json();
+        assert.ok(bootstrapData.total >= 50);
         const ventureCreate = await fetch(`${baseUrl}/api/ventures`, {
             method: 'POST', headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
             body: JSON.stringify({ name: 'Local Growth Pilot', niche: 'Dienstleistungsakquise', targetMarket: 'Deutschland', offer: 'Qualifizierte Termin- und Angebotsautomatisierung', monthlyGoalCents: 100000 }),
