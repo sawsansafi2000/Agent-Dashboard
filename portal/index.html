@@ -128,6 +128,12 @@
         .avatar-eye.left { left:27%; }.avatar-eye.right { right:27%; }
         .avatar-mouth { position:absolute;left:36%;right:36%;top:67%;height:4%;border-radius:999px;background:#5a2f35;transition:height .08s,top .08s; }
         .call-person.speaking .avatar-mouth { animation:mouth .12s steps(2) infinite; }
+        .avatar-face[data-viseme="rest"] .avatar-mouth { height:4%;top:67%; }
+        .avatar-face[data-viseme="wide"] .avatar-mouth { height:9%;top:64%;left:32%;right:32%;border-radius:50%; }
+        .avatar-face[data-viseme="round"] .avatar-mouth { height:12%;top:63%;left:43%;right:43%;border-radius:50%; }
+        .avatar-face[data-viseme="smile"] .avatar-mouth { height:6%;top:66%;left:32%;right:32%;border-radius:0 0 60% 60%; }
+        .avatar-face[data-viseme="bite"] .avatar-mouth { height:3%;top:68%;left:38%;right:38%; }
+        .avatar-face[data-viseme="open"] .avatar-mouth { height:15%;top:61%;left:38%;right:38%;border-radius:50%; }
         .avatar-shoulders { position:absolute;z-index:1;left:22%;right:22%;bottom:5%;height:30%;border-radius:50% 50% 10% 10%;background:#183b28; }
         @keyframes blink { 0%,46%,48%,100%{transform:scaleY(1)}47%{transform:scaleY(.1)} }
         @keyframes mouth { 0%{height:4%;top:67%}50%{height:12%;top:64%;border-radius:50%}100%{height:5%;top:67%} }
@@ -285,7 +291,7 @@
             </section>
             <section class="studio-module" data-module="security" hidden>
                 <article class="card"><h2>Verbindliche Betriebsregeln</h2><p>Diese Regeln gelten systemweit und werden in der aktuellen Stufe serverseitig vorgegeben.</p><div id="policy-grid" class="policy-grid"></div></article>
-                <article class="card"><h2>Sicherheit, Freigaben und Grenzen</h2><div class="security-grid"><article class="card"><h3>Standardmäßig aktiv</h3><p>Tenant-Isolation, CSRF, sichere Sitzungen, Passworthashing, externe Umsatzprüfung, keine beliebige Shell-Ausführung im Nutzer-Portal.</p></article><article class="card"><h3>Menschliche Freigabe</h3><p>Neue externe Kontakte, Veröffentlichungen, Telefonie, Geldbewegungen, Produktion mit personenbezogenen Daten und risikoreiche Aktionen.</p></article><article class="card"><h3>Nicht vorgetäuscht</h3><p>Keine erfundene Aktivität, kein garantiertes Einkommen, keine täuschenden echten Avatare, keine automatische Einwilligung und keine ungenehmigten Käufe.</p></article><article class="card"><h3>Erforderlich vor Betrieb</h3><p>Rechtsprüfung, Anbieter-DPA/AGB, KYC, Steuer-/Rechnungslogik, Refunds, Einwilligungen, Auszahlungen und Monitoring.</p></article></div></article>
+                <article class="card"><h2>Sicherheit, Freigaben und Grenzen</h2><div class="security-grid"><article class="card"><h3>Eigenes lokales Avatar-Modell</h3><p><strong>NV-Phoneme-Viseme-1 v1.0.0</strong>: proprietäre deutsche Phonem-/Visem-Regeln, Browser-/Geräteausführung und null Modell-, Credit- oder Providerkosten. Keine externen Gewichte, Downloads oder Training im Betrieb nötig.</p></article><article class="card"><h3>Standardmäßig aktiv</h3><p>Tenant-Isolation, CSRF, sichere Sitzungen, Passworthashing, externe Umsatzprüfung, keine beliebige Shell-Ausführung im Nutzer-Portal.</p></article><article class="card"><h3>Menschliche Freigabe</h3><p>Neue externe Kontakte, Veröffentlichungen, Telefonie, Geldbewegungen, Produktion mit personenbezogenen Daten und risikoreiche Aktionen.</p></article><article class="card"><h3>Nicht vorgetäuscht</h3><p>Keine erfundene Aktivität, kein garantiertes Einkommen, keine täuschenden echten Avatare, keine automatische Einwilligung und keine ungenehmigten Käufe.</p></article><article class="card"><h3>Erforderlich vor Betrieb</h3><p>Rechtsprüfung, Anbieter-DPA/AGB, KYC, Steuer-/Rechnungslogik, Refunds, Einwilligungen, Auszahlungen und Monitoring.</p></article></div></article>
             </section>
             <div class="studio-module" data-module="ideas" hidden>
             <form id="idea-form" class="card">
@@ -1071,6 +1077,27 @@
         ];
         let guideIndex = 0;
         let guideCameraStream = null;
+        const NV_LOCAL_AVATAR_MODEL = Object.freeze({ name: 'NV-Phoneme-Viseme-1', version: '1.0.0', mode: 'procedural-on-device', credits: 0 });
+        function nvVisemeAt(text, index) {
+            const fragment = text.slice(Math.max(0, index), Math.max(index + 2, 0)).toLowerCase();
+            if (/a|ä/.test(fragment)) return 'wide';
+            if (/o|u|ö|ü/.test(fragment)) return 'round';
+            if (/e|i/.test(fragment)) return 'smile';
+            if (/f|v|w/.test(fragment)) return 'bite';
+            if (/m|b|p/.test(fragment)) return 'rest';
+            return 'open';
+        }
+        function speakWithNvModel(text) {
+            if (!('speechSynthesis' in window)) { $('#guide-notice').textContent = 'Dieser Browser bietet keine lokale/OS-basierte Sprachausgabe.'; return; }
+            speechSynthesis.cancel();
+            const utterance = new SpeechSynthesisUtterance(text); utterance.lang = 'de-DE'; utterance.rate = 0.97;
+            const face = document.querySelector('.avatar-face');
+            const finish = () => { face.dataset.viseme = 'rest'; $('#guide-person').classList.remove('speaking'); $('#guide-call-state').textContent = `Bereit · ${NV_LOCAL_AVATAR_MODEL.name}`; };
+            utterance.onboundary = event => { face.dataset.viseme = nvVisemeAt(text, event.charIndex || 0); };
+            utterance.onend = finish; utterance.onerror = finish;
+            $('#guide-person').classList.add('speaking'); $('#guide-call-state').textContent = `${NV_LOCAL_AVATAR_MODEL.name} spricht`;
+            speechSynthesis.speak(utterance);
+        }
         function renderGuide(index, speak = false) {
             guideIndex = (index + guideChapters.length) % guideChapters.length;
             const [title, text] = guideChapters[guideIndex];
@@ -1079,15 +1106,7 @@
             $('#guide-slide-label').textContent = `${String(guideIndex + 1).padStart(2, '0')} / ${String(guideChapters.length).padStart(2, '0')}`;
             $('#guide-progress').style.width = `${((guideIndex + 1) / guideChapters.length) * 100}%`;
             document.querySelectorAll('[data-guide-chapter]').forEach(button => button.classList.toggle('active', Number(button.dataset.guideChapter) === guideIndex));
-            if (speak && 'speechSynthesis' in window) {
-                speechSynthesis.cancel();
-                const utterance = new SpeechSynthesisUtterance(`${title}. ${text}`);
-                utterance.lang = 'de-DE'; utterance.rate = 0.96;
-                $('#guide-person').classList.add('speaking');
-                $('#guide-call-state').textContent = 'Erklärt …';
-                utterance.onend = () => { $('#guide-person').classList.remove('speaking'); $('#guide-call-state').textContent = 'Bereit'; };
-                speechSynthesis.speak(utterance);
-            }
+            if (speak) speakWithNvModel(`${title}. ${text}`);
         }
         function renderGuideTranscript(history) {
             $('#guide-transcript').innerHTML = history.map(item => `<div class="guide-message ${item.role === 'user' ? 'user' : ''}"><strong>${item.role === 'user' ? 'Du' : 'NV Guide'}</strong><br>${escapeHtml(item.message)}</div>`).join('') || '<p>Noch kein Gespräch. Starte mit einer Frage.</p>';
@@ -1151,10 +1170,9 @@
                 const button = event.currentTarget.querySelector('button[type="submit"]'); button.disabled = true;
                 try {
                     const result = await api('/api/studio/guide', { method: 'POST', body: JSON.stringify({ question }) });
-                    renderGuide(Number(result.chapter || guideIndex), true);
+                    renderGuide(Number(result.chapter || guideIndex), false);
                     $('#guide-captions').textContent = result.answer;
-                    const utterance = new SpeechSynthesisUtterance(result.answer); utterance.lang = 'de-DE'; utterance.rate = 0.97;
-                    if ('speechSynthesis' in window) { speechSynthesis.cancel(); speechSynthesis.speak(utterance); }
+                    speakWithNvModel(result.answer);
                     $('#guide-question').value = ''; renderGuideTranscript(result.history || []);
                 } catch (error) { $('#guide-notice').textContent = error.message; }
                 finally { button.disabled = false; }

@@ -260,6 +260,8 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.match(dashboardHtml, /Komplette Belegschaft anlegen/);
         assert.match(dashboardHtml, /Video lokal rendern · 0 Credits/);
         assert.match(dashboardHtml, /MediaRecorder/);
+        assert.match(dashboardHtml, /NV-Phoneme-Viseme-1/);
+        assert.match(dashboardHtml, /onboundary/);
         const unauthenticatedDashboard = await fetch(`${baseUrl}/dashboard`, { redirect: 'manual' });
         assert.equal(unauthenticatedDashboard.status, 302);
         assert.equal(unauthenticatedDashboard.headers.get('location'), '/login');
