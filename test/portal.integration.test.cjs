@@ -255,6 +255,8 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.match(dashboardHtml, /data-studio-module="ventures"/);
         assert.match(dashboardHtml, /data-studio-module="code"/);
         assert.match(dashboardHtml, /data-studio-module="guide"/);
+        assert.match(dashboardHtml, /avatar-face/);
+        assert.match(dashboardHtml, /keine Avatar-Provider-Minuten/);
         assert.match(dashboardHtml, /Komplette Belegschaft anlegen/);
         const unauthenticatedDashboard = await fetch(`${baseUrl}/dashboard`, { redirect: 'manual' });
         assert.equal(unauthenticatedDashboard.status, 302);
