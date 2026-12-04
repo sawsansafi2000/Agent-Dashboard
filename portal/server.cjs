@@ -2825,18 +2825,35 @@ app.get('/api/studio', requireUser, async (req, res, next) => {
             payments: { status: 'live', label: 'Stripe-Prüfung und Umsatznachweise' },
             autonomousWorkforce: { status: 'approval', label: 'Digitale Rollen werden lokal erstellt, externe Aktionen bleiben freigabepflichtig' },
         };
+        const roleCatalog = [
+            ['Innovation Agent', 'Geschäftsideen und neue Chancen identifizieren.'],
+            ['Feasibility Agent', 'Machbarkeit, Risiken und fehlende Voraussetzungen bewerten.'],
+            ['Sales Agent', 'Zielkunden, Kanäle, Angebot, Preislogik und Validierungs-KPIs ausarbeiten.'],
+            ['Project Delivery Agent', 'Discovery, Pilot, Erfüllung und Meilensteine steuern.'],
+            ['Developer Agent', 'Spezifikationen, Code, Tests, Builds und sichere Änderungen umsetzen.'],
+            ['QA Agent', 'Funktionale, Sicherheits-, Barrierefreiheits- und Regressionstests prüfen.'],
+            ['Research Agent', 'Markt, Wettbewerb, Quellen und Nachweise sammeln.'],
+            ['Content Agent', 'Texte, Skripte, Kampagnen und Social-Entwürfe produzieren.'],
+            ['Media Agent', 'Storyboard, Renderbriefings und Medienfreigaben koordinieren.'],
+            ['Avatar Agent', 'KI-transparente Beratungs- und Verkaufssitzungen vorbereiten.'],
+            ['CRM Agent', 'Leads, Kontakte, Termine und Follow-ups verwalten.'],
+            ['Revenue Agent', 'Umsatzbelege, Marge, Auszahlungen und 30/70-Abrechnung prüfen.'],
+            ['Compliance Agent', 'Einwilligungen, Datenschutz, Rechts- und Steuergrenzen überwachen.'],
+            ['Operations Agent', 'Systemzustand, Queues, Infrastruktur und Eskalationen koordinieren.'],
+        ].map(([name, objective]) => ({ name, role: name.replace(' Agent', ''), objective }));
         const policy = {
             region: process.env.PORTAL_ALLOWED_REGION || 'EU',
             language: process.env.PORTAL_PRIMARY_LANGUAGE || 'de',
             minimumAge: 18,
-            maxParallelAgents: Number(process.env.PORTAL_MAX_PARALLEL_AGENTS || 3),
+            maxParallelAgents: !process.env.PORTAL_MAX_PARALLEL_AGENTS || process.env.PORTAL_MAX_PARALLEL_AGENTS === 'auto' ? 'auto' : Number(process.env.PORTAL_MAX_PARALLEL_AGENTS),
             externalContact: 'consent_required',
             publishing: 'approval_required',
             payments: 'approval_required',
             avatarDisclosure: 'required',
-            autonomousMultiplication: false,
+            autonomousMultiplication: 'adaptive_workforce',
+            workforcePolicy: 'Agenten werden aus bestätigten Rollen, Budgets und Infrastrukturkapazität erzeugt; keine feste Obergrenze von 3 parallelen Agenten.',
         };
-        res.json({ agents, productions: productions.map(item => ({ ...item, output: item.outputJson ? JSON.parse(item.outputJson) : null })), activity: activity.slice(0, 100), providers, policy });
+        res.json({ agents, roleCatalog, productions: productions.map(item => ({ ...item, output: item.outputJson ? JSON.parse(item.outputJson) : null })), activity: activity.slice(0, 100), providers, policy });
     } catch (error) { next(error); }
 });
 
@@ -2846,8 +2863,9 @@ app.post('/api/studio/agents', requireUser, async (req, res) => {
     const objective = typeof req.body?.objective === 'string' ? req.body.objective.trim() : '';
     const autonomyLevel = ['suggest', 'approved', 'supervised'].includes(req.body?.autonomyLevel) ? req.body.autonomyLevel : 'suggest';
     if (name.length < 2 || name.length > 80 || role.length < 3 || role.length > 120 || objective.length < 10 || objective.length > 1000) return res.status(400).json({ error: 'Name, Rolle und Ziel sind ungültig.' });
+    const configuredLimit = Number(process.env.PORTAL_MAX_WORKFORCE_AGENTS || 500);
     const count = await get('SELECT COUNT(*) AS count FROM portal_studio_agents WHERE user_id = ?', req.portalUser.id);
-    if (count.count >= 50) return res.status(409).json({ error: 'Maximal 50 digitale Mitarbeiter pro Konto.' });
+    if (Number.isFinite(configuredLimit) && configuredLimit > 0 && count.count >= configuredLimit) return res.status(409).json({ error: `Sicherheitskapazität von ${configuredLimit} digitalen Mitarbeitern erreicht.` });
     const now = Date.now();
     const result = await run(`INSERT INTO portal_studio_agents(user_id,name,role,status,autonomy_level,objective,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)`, req.portalUser.id, name, role, 'ready', autonomyLevel, objective, now, now);
     res.status(201).json({ agent: { id: result.lastID, name, role, status: 'ready', autonomyLevel, objective, createdAt: now } });
