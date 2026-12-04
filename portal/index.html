@@ -146,7 +146,11 @@
         .guide-chapters { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin-top:16px; }
         .guide-chapters button { justify-content:flex-start;text-align:left; }
         .guide-call-grid { display:grid;grid-template-columns:minmax(230px,.72fr) minmax(0,1.28fr);gap:14px;margin-top:16px; }
-        .call-person { min-height:360px;padding:16px;border:1px solid #284335;border-radius:14px;background:radial-gradient(circle at 50% 22%,#1d3b2a,#0b1510 65%);position:relative;overflow:hidden; }
+        .call-person { min-height:360px;padding:16px;border:1px solid #284335;border-radius:14px;background:#0b1510;position:relative;overflow:hidden; }
+        .guide-stock-video { position:absolute;inset:0;width:100%;height:100%;object-fit:cover;filter:saturate(.88) contrast(1.02) brightness(.78); }
+        .guide-stock-shade { position:absolute;inset:0;background:linear-gradient(180deg,#07100b33 0%,#07100b00 52%,#07100bea 100%); }
+        .guide-call-persona { position:relative;z-index:2; }
+        .call-person .call-meta, .call-person h3, .call-person p, .call-person .guide-emotions { position:relative;z-index:2; }
         .call-person .avatar-visual { width:190px;margin:25px auto 12px; }
         .call-person.speaking .avatar-visual { animation:talk 1.1s ease-in-out infinite; }
         .self-video { width:100%;max-height:120px;object-fit:cover;border-radius:9px;background:#07100b;display:none; }
@@ -288,12 +292,12 @@
             <section class="studio-module" data-module="guide" hidden>
                 <article class="card"><div class="studio-toolbar"><div><div class="eyebrow">Interaktiver KI-Videoassistent</div><h2>NV Guide · Gespräch, Präsentation und Begleitung</h2><p>Sprich oder schreibe mit dem Guide. Er erklärt das System in natürlicher Sprache, wechselt gleichzeitig die Präsentationsfolie und merkt sich den Verlauf.</p></div><span class="studio-status">KI-Offenlegung aktiv</span></div>
                 <div class="guide-call-grid">
-                    <section class="call-person" id="guide-person"><div class="call-meta"><span>● NV Guide · KI-Assistent</span><span id="guide-call-state">Bereit</span></div><div class="avatar-visual" id="guide-avatar" data-renderer="3d" aria-label="Lokal gerenderter 3D-KI-Navigator"><div class="avatar-shoulders"></div><div class="avatar-face"><span class="avatar-eye left"></span><span class="avatar-eye right"></span><span class="avatar-mouth"></span></div></div><h3 style="text-align:center">Dein persönlicher System-Guide</h3><p style="text-align:center;font-size:11px">Schulung, Umsetzungstipps, Fragen und langfristige Begleitung.</p><div class="guide-emotions"><button class="secondary" type="button" data-guide-emotion="neutral">Neutral</button><button class="secondary" type="button" data-guide-emotion="warm">Warm</button><button class="secondary" type="button" data-guide-emotion="focused">Fokussiert</button><button class="secondary" type="button" data-guide-emotion="celebrate">Erfolg</button></div><video class="self-video" id="guide-self-video" autoplay muted playsinline></video></section>
-                    <section class="presentation" aria-live="polite"><div class="eyebrow" id="guide-slide-label">01 / 06</div><h3 id="guide-title">Willkommen im Agent Command Center</h3><div id="guide-captions" class="guide-captions"></div><div class="presentation-progress"><span id="guide-progress" style="width:16.6%"></span></div><div class="guide-controls"><button id="guide-play" type="button">Präsentation starten</button><button class="secondary" id="guide-pause" type="button">Pause</button><button class="secondary" id="guide-next" type="button">Nächste Folie</button><button class="secondary" id="guide-camera" type="button">Meine Kamera einschalten</button><button class="secondary" id="guide-3d" type="button">3D-Tiefenmodus: Aktiv</button></div></section>
+                    <section class="call-person" id="guide-person"><video class="guide-stock-video" id="guide-stock-video" src="https://videos.pexels.com/video-files/7643607/7643607-uhd_1440_2732_25fps.mp4" muted loop playsinline preload="metadata" aria-label="Lizenzierter menschlicher Präsentationsavatar"></video><div class="guide-stock-shade"></div><div class="call-meta"><span>● NV Guide · KI-Assistent</span><span id="guide-call-state">Bereit</span></div><h3 style="text-align:center;margin-top:220px">Dein persönlicher System-Guide</h3><p style="text-align:center;font-size:11px">Menschliche Videofigur, KI-Antworten, synchronisierte Präsentation.</p><div class="guide-emotions guide-call-persona"><button class="secondary" type="button" data-guide-emotion="neutral">Neutral</button><button class="secondary" type="button" data-guide-emotion="warm">Warm</button><button class="secondary" type="button" data-guide-emotion="focused">Fokussiert</button><button class="secondary" type="button" data-guide-emotion="celebrate">Erfolg</button></div><video class="self-video" id="guide-self-video" autoplay muted playsinline></video></section>
+                    <section class="presentation" aria-live="polite"><div class="eyebrow" id="guide-slide-label">01 / 06</div><h3 id="guide-title">Willkommen im Agent Command Center</h3><div id="guide-captions" class="guide-captions"></div><div class="presentation-progress"><span id="guide-progress" style="width:16.6%"></span></div><div class="guide-controls"><button id="guide-play" type="button">Präsentation starten</button><button class="secondary" id="guide-pause" type="button">Pause</button><button class="secondary" id="guide-next" type="button">Nächste Folie</button><button class="secondary" id="guide-camera" type="button">Meine Kamera einschalten</button><button class="secondary" id="guide-3d" type="button">Menschenvideo starten</button></div></section>
                 </div>
                 <form class="guide-question" id="guide-question-form"><input id="guide-question" minlength="3" maxlength="2000" required placeholder="Frage mich etwas zum System oder zu deinem nächsten Schritt"><button type="submit">Senden</button><button class="secondary" id="guide-mic" type="button">Mikrofon</button></form><div class="notice" id="guide-notice"></div>
                 <div id="guide-transcript" class="guide-transcript" aria-live="polite"></div><div id="guide-chapters" class="guide-chapters"></div>
-                <div class="disclaimer">Du sprichst mit einem synthetischen KI-Assistenten, nicht mit einem echten Menschen. Stimme, animierte Lippen, Kameraansicht, Präsentation und Gesprächsverlauf laufen lokal im Browser. Dadurch entstehen keine Avatar-Provider-Minuten; Kamera und Mikrofon werden nur nach deinem Klick angefragt.</div></article>
+                <div class="disclaimer">Die menschlich aussehende Videofigur stammt aus lizenziertem Pexels-Stockmaterial von MART PRODUCTION. Sie ist bewusst stumm und wird nicht als reale Person oder Sprecherin dargestellt; die KI-Antworten werden getrennt über den Browser gesprochen. Stockmaterial: <a href="https://www.pexels.com/video/a-beautiful-businesswoman-talking-7643607/" target="_blank" rel="noopener">Pexels 7643607</a>. Kamera und Mikrofon werden nur nach deinem Klick angefragt.</div></article>
             </section>
             <section class="studio-module" data-module="security" hidden>
                 <article class="card"><h2>Verbindliche Betriebsregeln</h2><p>Diese Regeln gelten systemweit und werden in der aktuellen Stufe serverseitig vorgegeben.</p><div id="policy-grid" class="policy-grid"></div></article>
@@ -1097,21 +1101,18 @@
             if (!('speechSynthesis' in window)) { $('#guide-notice').textContent = 'Dieser Browser bietet keine lokale/OS-basierte Sprachausgabe.'; return; }
             speechSynthesis.cancel();
             const utterance = new SpeechSynthesisUtterance(text); utterance.lang = 'de-DE'; utterance.rate = 0.97;
-            const face = document.querySelector('.avatar-face');
-            const finish = () => { face.dataset.viseme = 'rest'; $('#guide-person').classList.remove('speaking'); $('#guide-call-state').textContent = `Bereit · ${NV_LOCAL_AVATAR_MODEL.name}`; };
-            utterance.onboundary = event => { face.dataset.viseme = nvVisemeAt(text, event.charIndex || 0); };
+            const stockVideo = $('#guide-stock-video');
+            const finish = () => { stockVideo?.pause(); $('#guide-person').classList.remove('speaking'); $('#guide-call-state').textContent = 'Bereit'; };
+            utterance.onboundary = event => { if (stockVideo && event.charIndex % 2 === 0 && stockVideo.paused) stockVideo.play().catch(() => {}); };
             utterance.onend = finish; utterance.onerror = finish;
-            $('#guide-person').classList.add('speaking'); $('#guide-call-state').textContent = `${NV_LOCAL_AVATAR_MODEL.name} spricht`;
+            stockVideo?.play().catch(() => {});
+            $('#guide-person').classList.add('speaking'); $('#guide-call-state').textContent = 'Erklärt …';
             speechSynthesis.speak(utterance);
         }
         function setGuideEmotion(emotion) {
-            const face = document.querySelector('.avatar-face');
-            face.dataset.emotion = emotion;
-            const mouth = face.querySelector('.avatar-mouth');
-            if (emotion === 'warm') { mouth.style.transform = 'scaleX(1.12)'; face.style.filter = 'saturate(1.08) brightness(1.04)'; }
-            else if (emotion === 'focused') { mouth.style.transform = 'scaleX(.82)'; face.style.filter = 'contrast(1.08)'; }
-            else if (emotion === 'celebrate') { mouth.style.transform = 'scale(1.2)'; face.style.filter = 'saturate(1.2) brightness(1.08)'; }
-            else { mouth.style.transform = ''; face.style.filter = ''; }
+            const video = $('#guide-stock-video');
+            const filters = { neutral: 'saturate(.88) contrast(1.02) brightness(.78)', warm: 'saturate(1.06) brightness(.9)', focused: 'contrast(1.1) brightness(.75)', celebrate: 'saturate(1.18) brightness(.95)' };
+            video.style.filter = filters[emotion] || filters.neutral;
         }
         function renderGuide(index, speak = false) {
             guideIndex = (index + guideChapters.length) % guideChapters.length;
@@ -1172,15 +1173,9 @@
             $('#guide-pause').onclick = () => 'speechSynthesis' in window && speechSynthesis.cancel();
             $('#guide-next').onclick = () => renderGuide(guideIndex + 1, true);
             document.querySelectorAll('[data-guide-emotion]').forEach(button => button.onclick = () => setGuideEmotion(button.dataset.guideEmotion));
-            const guideAvatar = $('#guide-avatar');
-            guideAvatar.onpointermove = event => {
-                if (guideAvatar.dataset.renderer !== '3d') return;
-                const rect = guideAvatar.getBoundingClientRect();
-                guideAvatar.style.setProperty('--face-y', `${((event.clientX - rect.left) / rect.width - .5) * 18}deg`);
-                guideAvatar.style.setProperty('--face-x', `${((event.clientY - rect.top) / rect.height - .5) * -12}deg`);
-            };
-            guideAvatar.onpointerleave = () => { guideAvatar.style.setProperty('--face-y', '0deg'); guideAvatar.style.setProperty('--face-x', '0deg'); };
-            $('#guide-3d').onclick = () => { const enabled = guideAvatar.dataset.renderer !== '3d'; guideAvatar.dataset.renderer = enabled ? '3d' : 'flat'; $('#guide-3d').textContent = `3D-Tiefenmodus: ${enabled ? 'Aktiv' : 'Aus'}`; };
+            const stockVideo = $('#guide-stock-video');
+            $('#guide-3d').onclick = () => { stockVideo.currentTime = 0; stockVideo.play().catch(() => {}); $('#guide-call-state').textContent = 'Videomodus gestartet'; };
+            stockVideo.onpause = () => { if (!$('#guide-person').classList.contains('speaking')) $('#guide-call-state').textContent = 'Bereit'; };
             $('#guide-camera').onclick = async () => {
                 try {
                     if (guideCameraStream) { guideCameraStream.getTracks().forEach(track => track.stop()); guideCameraStream = null; $('#guide-self-video').style.display = 'none'; $('#guide-camera').textContent = 'Meine Kamera einschalten'; return; }

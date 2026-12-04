@@ -256,13 +256,14 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.match(dashboardHtml, /data-studio-module="code"/);
         assert.match(dashboardHtml, /data-studio-module="guide"/);
         assert.match(dashboardHtml, /avatar-face/);
-        assert.match(dashboardHtml, /keine Avatar-Provider-Minuten/);
+        assert.match(dashboardHtml, /KI-Antworten werden getrennt/);
         assert.match(dashboardHtml, /Komplette Belegschaft anlegen/);
         assert.match(dashboardHtml, /Video lokal rendern · 0 Credits/);
         assert.match(dashboardHtml, /MediaRecorder/);
         assert.match(dashboardHtml, /NV-Phoneme-Viseme-1/);
         assert.match(dashboardHtml, /data-renderer="3d"/);
-        assert.match(dashboardHtml, /3D-Tiefenmodus: Aktiv/);
+        assert.match(dashboardHtml, /Menschenvideo starten/);
+        assert.match(dashboardHtml, /videos\.pexels\.com\/video-files\/7643607/);
         assert.match(dashboardHtml, /data-guide-emotion="celebrate"/);
         assert.match(dashboardHtml, /onboundary/);
         const unauthenticatedDashboard = await fetch(`${baseUrl}/dashboard`, { redirect: 'manual' });
