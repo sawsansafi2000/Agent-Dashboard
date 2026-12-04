@@ -195,7 +195,7 @@ test('public portal generates local templates and fulfills paid workflow access 
     try {
         await waitForHealth();
         const migration = await getDatabaseRow(databasePath, 'SELECT MAX(version) AS version FROM portal_schema_migrations');
-        assert.equal(migration.version, 8);
+        assert.equal(migration.version, 9);
         const home = await fetch(baseUrl);
         assert.equal(home.status, 200);
         assert.match(await home.text(), /Konto erstellen/);
@@ -254,6 +254,23 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(unauthenticatedDashboard.status, 302);
         assert.equal(unauthenticatedDashboard.headers.get('location'), '/login');
 
+        const ventureCreate = await fetch(`${baseUrl}/api/ventures`, {
+            method: 'POST', headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({ name: 'Local Growth Pilot', niche: 'Dienstleistungsakquise', targetMarket: 'Deutschland', offer: 'Qualifizierte Termin- und Angebotsautomatisierung', monthlyGoalCents: 100000 }),
+        });
+        assert.equal(ventureCreate.status, 201);
+        const venture = (await ventureCreate.json()).venture;
+        const revenueCreate = await fetch(`${baseUrl}/api/ventures/${venture.id}/revenue`, {
+            method: 'POST', headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({ amountCents: 10000, source: 'stripe', externalReference: 'pi_test_venture_1' }),
+        });
+        assert.equal(revenueCreate.status, 201);
+        const revenue = await revenueCreate.json();
+        assert.equal(revenue.revenue.platformShareCents, 3000);
+        assert.equal(revenue.revenue.ownerShareCents, 7000);
+        const pendingPortfolio = await (await fetch(`${baseUrl}/api/ventures`, { headers: { cookie: firstCookie } })).json();
+        assert.equal(pendingPortfolio.totals.revenueCents, 0);
+        assert.equal(pendingPortfolio.revenues[0].status, 'pending');
         const codeTaskResponse = await fetch(`${baseUrl}/api/code-agent/tasks`, {
             method: 'POST',
             headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
@@ -429,6 +446,8 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(businessExportData.validationActions.length, 3);
         assert.equal(businessExportData.validationActions[0].resultNote, 'Drei passende Zielkunden interviewt.');
         assert.equal(businessExportData.codeTasks[0].title, 'Eingaben absichern');
+        assert.equal(businessExportData.ventures[0].name, 'Local Growth Pilot');
+        assert.equal(businessExportData.ventureRevenue[0].status, 'pending');
         const unavailableProduct = await fetch(`${baseUrl}/api/create-checkout-session`, {
             method: 'POST',
             headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
@@ -617,6 +636,13 @@ test('public portal generates local templates and fulfills paid workflow access 
                 body: payload,
             });
         }
+        const venturePayment = await sendEvent('payment_intent.succeeded', 'evt_portal_venture_payment_1', {
+            id: 'pi_test_venture_1', amount_received: 10000, currency: 'eur',
+        });
+        assert.equal(venturePayment.status, 200);
+        const verifiedPortfolio = await (await fetch(`${baseUrl}/api/ventures`, { headers: { cookie: firstCookie } })).json();
+        assert.equal(verifiedPortfolio.totals.revenueCents, 10000);
+        assert.equal(verifiedPortfolio.revenues[0].status, 'verified');
         const refund = await sendEvent('charge.refunded', 'evt_portal_refund_1', {
             payment_intent: 'pi_portal_paid_1',
             invoice: null,
@@ -740,6 +766,8 @@ test('public portal generates local templates and fulfills paid workflow access 
         });
         assert.equal(secondVerification.status, 200);
         const secondCookie = secondVerification.headers.get('set-cookie').split(';', 1)[0];
+        const secondVentures = await (await fetch(`${baseUrl}/api/ventures`, { headers: { cookie: secondCookie } })).json();
+        assert.equal(secondVentures.ventures.length, 0);
         const secondCodeTasks = await fetch(`${baseUrl}/api/code-agent/tasks`, { headers: { cookie: secondCookie } });
         assert.deepEqual((await secondCodeTasks.json()).tasks, []);
         const deleteForeignCodeTask = await fetch(`${baseUrl}/api/code-agent/tasks/${codeTask.id}`, {

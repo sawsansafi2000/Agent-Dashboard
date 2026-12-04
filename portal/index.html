@@ -186,6 +186,20 @@
                     <div class="notice" id="account-notice" role="status" aria-live="polite"></div>
                 </form>
             </section>
+            <section class="card venture-operator">
+                <h2>Autonomes Venture-Netzwerk</h2>
+                <p>Erstelle ein umsatzorientiertes Venture. Verifizierter Umsatz wird nach 30 % Plattformanteil und 70 % Eigentümeranteil ausgewiesen.</p>
+                <form id="venture-form">
+                    <label for="venture-name">Venture-Name</label><input id="venture-name" minlength="3" maxlength="120" required>
+                    <label for="venture-niche">Nische</label><input id="venture-niche" minlength="3" maxlength="160" required placeholder="z. B. Termin- und Angebotsautomatisierung für lokale Dienstleister">
+                    <label for="venture-market">Zielmarkt</label><input id="venture-market" value="Deutschland" maxlength="120" required>
+                    <label for="venture-offer">Konkretes Angebot</label><textarea id="venture-offer" minlength="10" maxlength="1000" required></textarea>
+                    <label for="venture-goal">Monatliches Umsatzziel in Cent</label><input id="venture-goal" type="number" min="1000" max="100000000" step="1" required value="100000">
+                    <button type="submit">Venture starten</button><div id="venture-notice" class="notice" role="status"></div>
+                </form>
+                <div id="venture-totals"></div><div id="venture-list"></div>
+                <div class="disclaimer">Umsatzdaten müssen extern belegt werden. Das System weist Einnahmen aus, garantiert aber keine Umsätze.</div>
+            </section>
             <section class="card code-agent">
                 <h2>Code-Agent · 0 €</h2>
                 <p id="code-agent-usage">Der lokale Agent analysiert, strukturiert und erstellt sichere Code-Entwürfe ohne Modellkosten.</p>
@@ -862,6 +876,15 @@
             </article>`;
         }
 
+        function renderVenture(venture, revenues) {
+            const ventureRevenues=revenues.filter(revenue=>revenue.ventureId===venture.id).map(revenue=>`${escapeHtml(revenue.status)}: ${formatMoney(revenue.amountCents/100,'EUR')} (${escapeHtml(revenue.externalReference)})`).join('<br>');
+            return `<article class="entry"><h3>${escapeHtml(venture.name)}</h3><p>${escapeHtml(venture.niche)} · ${escapeHtml(venture.stage)}</p><p>${escapeHtml(venture.offer)}</p><p>Ziel: ${formatMoney(venture.monthlyGoalCents/100,'EUR')} · Verifiziert: ${formatMoney(venture.verifiedRevenueCents/100,'EUR')} · Plattform 30 %: ${formatMoney(venture.platformShareCents/100,'EUR')}</p>${ventureRevenues?`<p>${ventureRevenues}</p>`:''}<form data-venture-revenue="${venture.id}"><input name="amount" type="number" min="0.01" step="0.01" required placeholder="Umsatz in EUR"><select name="source"><option value="stripe">Stripe</option><option value="invoice">Rechnung</option><option value="bank_import">Bankimport</option></select><input name="reference" maxlength="200" required placeholder="Externe Referenz"><button type="submit">Umsatz zur externen Prüfung einreichen</button></form></article>`;
+        }
+        async function refreshVentures() {
+            const data=await api('/api/ventures');
+            $('#venture-totals').textContent=`${data.totals.ventures} Ventures · ${formatMoney(data.totals.revenueCents/100,'EUR')} Umsatz · ${formatMoney(data.totals.platformShareCents/100,'EUR')} Plattformanteil · ${formatMoney(data.totals.ownerShareCents/100,'EUR')} Eigentümeranteil`;
+            $('#venture-list').innerHTML=data.ventures.length?data.ventures.map(venture=>renderVenture(venture,data.revenues||[])).join(''):'<p>Noch kein Venture gestartet.</p>';
+        }
         async function refreshCodeAgent() {
             const result = await api('/api/code-agent/tasks');
             $('#code-agent-usage').textContent = `${result.plan === 'premium' ? 'Premium' : 'Kostenlos'} · ${result.monthlyUsed} von ${result.monthlyLimit} Aufgaben im aktuellen Monat · 0 € Systemkosten.`;
@@ -891,6 +914,9 @@
             const workflowResult = await api('/api/workflows');
             cachedWorkflows = workflowResult.workflows;
             $('#workflows-list').innerHTML = workflowResult.workflows.map(renderWorkflow).join('');
+            await refreshVentures();
+            $('#venture-form').onsubmit=async event=>{event.preventDefault();try{await api('/api/ventures',{method:'POST',body:JSON.stringify({name:$('#venture-name').value,niche:$('#venture-niche').value,targetMarket:$('#venture-market').value,offer:$('#venture-offer').value,monthlyGoalCents:Number($('#venture-goal').value)})});$('#venture-form').reset();$('#venture-notice').textContent='Venture gestartet.';await refreshVentures();}catch(error){$('#venture-notice').textContent=error.message;}};
+            $('#venture-list').onsubmit=async event=>{const form=event.target.closest('[data-venture-revenue]');if(!form)return;event.preventDefault();const values=Object.fromEntries(new FormData(form));try{await api(`/api/ventures/${form.dataset.ventureRevenue}/revenue`,{method:'POST',body:JSON.stringify({amountCents:Math.round(Number(values.amount)*100),source:values.source,externalReference:values.reference})});await refreshVentures();}catch(error){$('#venture-notice').textContent=error.message;}};
             await refreshCodeAgent();
             $('#code-agent-form').onsubmit = async event => {
                 event.preventDefault();

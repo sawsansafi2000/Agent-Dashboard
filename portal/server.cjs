@@ -8,6 +8,7 @@ const express = require('express');
 const sqlite3 = require('sqlite3');
 const { generateLocalContent } = require('./local-generation.cjs');
 const { executeCodeTask } = require('./codeAgent.cjs');
+const { normalizeVenture, normalizeRevenue, calculateShare, nextStage } = require('./ventureOperator.cjs');
 const Stripe = require('stripe');
 const { getStripeProducts } = require('../src/stripeCatalog.cjs');
 
@@ -1068,7 +1069,27 @@ async function processStripeEvent(event) {
         const eventCreated = event.created || Math.floor(Date.now() / 1000);
         const now = Date.now();
         let fulfillmentStatus = 'processed';
-        if (event.type === 'checkout.session.completed' || event.type === 'checkout.session.async_payment_succeeded') {
+        if (event.type === 'payment_intent.succeeded') {
+            const paymentIntentId = stripeObjectId(object.id);
+            const amountReceived = Number(object.amount_received);
+            const pendingRevenue = paymentIntentId && Number.isSafeInteger(amountReceived)
+                ? await tx.get(`SELECT id, venture_id AS ventureId, user_id AS userId, amount_cents AS amountCents,
+                    platform_share_cents AS platformShareCents, owner_share_cents AS ownerShareCents
+                    FROM portal_venture_revenue
+                    WHERE source='stripe' AND external_reference=? AND status='pending'`, paymentIntentId)
+                : null;
+            if (pendingRevenue && object.currency === 'eur' && pendingRevenue.amountCents === amountReceived) {
+                const venture = await tx.get('SELECT stage, verified_revenue_cents AS revenue FROM portal_ventures WHERE id=? AND user_id=?', pendingRevenue.ventureId, pendingRevenue.userId);
+                if (venture) {
+                    const verified = venture.revenue + pendingRevenue.amountCents;
+                    await tx.run(`UPDATE portal_venture_revenue SET status='verified', verified_at=? WHERE id=?`, now, pendingRevenue.id);
+                    await tx.run(`UPDATE portal_ventures SET verified_revenue_cents=?, platform_share_cents=platform_share_cents+?,
+                        owner_share_cents=owner_share_cents+?, stage=?, updated_at=? WHERE id=? AND user_id=?`,
+                        verified, pendingRevenue.platformShareCents, pendingRevenue.ownerShareCents,
+                        nextStage(venture.stage, verified), now, pendingRevenue.ventureId, pendingRevenue.userId);
+                }
+            }
+        } else if (event.type === 'checkout.session.completed' || event.type === 'checkout.session.async_payment_succeeded') {
             if (object.payment_status !== 'paid' && object.payment_status !== 'no_payment_required') {
                 await tx.run('INSERT INTO portal_stripe_events(stripe_event_id, event_type, created_at) VALUES (?, ?, ?)', event.id, event.type, now);
                 return { duplicate: false, fulfillmentStatus: 'pending' };
@@ -1143,6 +1164,18 @@ async function processStripeEvent(event) {
         } else if (event.type === 'charge.refunded') {
             const paymentIntentId = stripeObjectId(object.payment_intent);
             if (paymentIntentId) {
+                if (Number(object.amount_refunded) === Number(object.amount)) {
+                    const revenue = await tx.get(`SELECT id, venture_id AS ventureId, user_id AS userId, amount_cents AS amountCents,
+                        platform_share_cents AS platformShareCents, owner_share_cents AS ownerShareCents
+                        FROM portal_venture_revenue WHERE source='stripe' AND external_reference=? AND status='verified'`, paymentIntentId);
+                    if (revenue) {
+                        await tx.run(`UPDATE portal_venture_revenue SET status='reversed' WHERE id=?`, revenue.id);
+                        await tx.run(`UPDATE portal_ventures SET verified_revenue_cents=MAX(0,verified_revenue_cents-?),
+                            platform_share_cents=MAX(0,platform_share_cents-?), owner_share_cents=MAX(0,owner_share_cents-?), updated_at=?
+                            WHERE id=? AND user_id=?`, revenue.amountCents, revenue.platformShareCents, revenue.ownerShareCents,
+                            now, revenue.ventureId, revenue.userId);
+                    }
+                }
                 const order = await tx.get(
                     'SELECT checkout_session_id FROM portal_orders WHERE stripe_payment_intent_id = ?',
                     paymentIntentId,
@@ -1243,6 +1276,7 @@ app.post('/api/portal/stripe-webhook', express.raw({ type: 'application/json', l
         return;
     }
     const supportedEvents = new Set([
+        'payment_intent.succeeded',
         'checkout.session.completed',
         'checkout.session.async_payment_succeeded',
         'customer.subscription.created',
@@ -1548,7 +1582,7 @@ app.post('/api/auth/logout', async (req, res, next) => {
 
 app.get('/api/account/export', requireUser, async (req, res, next) => {
     try {
-        const [ideas, workflows, businessSales, socialDrafts, marketBenchmarks, validationActions, codeTasks, orders, invoices, subscriptions, usage] = await Promise.all([
+        const [ideas, workflows, businessSales, socialDrafts, marketBenchmarks, validationActions, codeTasks, ventures, ventureRevenue, orders, invoices, subscriptions, usage] = await Promise.all([
             all('SELECT input_json, idea_json, created_at FROM portal_ideas WHERE user_id = ? ORDER BY id', req.portalUser.id),
             all('SELECT input_json, workflow_json, created_at FROM portal_workflows WHERE user_id = ? ORDER BY id', req.portalUser.id),
             all('SELECT idea_id, amount_minor, currency, created_at FROM portal_business_sales WHERE user_id = ? ORDER BY id', req.portalUser.id),
@@ -1560,6 +1594,14 @@ app.get('/api/account/export', requireUser, async (req, res, next) => {
             all(`SELECT title, task_type AS taskType, language, instructions, source, status, summary, result,
                         external_model_calls AS externalModelCalls, cost_cents AS costCents, created_at AS createdAt
                  FROM portal_code_tasks WHERE user_id = ? ORDER BY id`, req.portalUser.id),
+            all(`SELECT id, name, niche, target_market AS targetMarket, offer, monthly_goal_cents AS monthlyGoalCents,
+                        stage, verified_revenue_cents AS verifiedRevenueCents, platform_share_cents AS platformShareCents,
+                        owner_share_cents AS ownerShareCents, created_at AS createdAt, updated_at AS updatedAt
+                 FROM portal_ventures WHERE user_id = ? ORDER BY id`, req.portalUser.id),
+            all(`SELECT id, venture_id AS ventureId, amount_cents AS amountCents, platform_share_cents AS platformShareCents,
+                        owner_share_cents AS ownerShareCents, source, external_reference AS externalReference,
+                        status, verified_at AS verifiedAt, created_at AS createdAt
+                 FROM portal_venture_revenue WHERE user_id = ? ORDER BY id`, req.portalUser.id),
             all('SELECT product_id, amount_total, currency, fulfillment_status, created_at FROM portal_orders WHERE user_id = ? ORDER BY id', req.portalUser.id),
             all('SELECT invoice_number, status, amount_due, amount_paid, currency, hosted_invoice_url, invoice_pdf, created_at FROM portal_invoices WHERE user_id = ? ORDER BY created_at DESC', req.portalUser.id),
             all('SELECT product_id, status, current_period_end, updated_at FROM portal_subscriptions WHERE user_id = ? ORDER BY updated_at DESC', req.portalUser.id),
@@ -1588,6 +1630,8 @@ app.get('/api/account/export', requireUser, async (req, res, next) => {
             })),
             validationActions,
             codeTasks,
+            ventures,
+            ventureRevenue,
             orders,
             invoices,
             subscriptions,
@@ -2745,6 +2789,62 @@ app.delete('/api/code-agent/tasks/:taskId', requireUser, async (req, res, next) 
     }
 });
 
+app.get('/api/ventures', requireUser, async (req, res, next) => {
+    try {
+        const ventures = await all(`SELECT id, name, niche, target_market AS targetMarket, offer,
+                monthly_goal_cents AS monthlyGoalCents, stage, verified_revenue_cents AS verifiedRevenueCents,
+                platform_share_cents AS platformShareCents, owner_share_cents AS ownerShareCents,
+                created_at AS createdAt, updated_at AS updatedAt
+             FROM portal_ventures WHERE user_id = ? ORDER BY updated_at DESC LIMIT 100`, req.portalUser.id);
+        const totals = await get(`SELECT COUNT(*) AS ventures, COALESCE(SUM(verified_revenue_cents),0) AS revenueCents,
+                COALESCE(SUM(platform_share_cents),0) AS platformShareCents,
+                COALESCE(SUM(owner_share_cents),0) AS ownerShareCents FROM portal_ventures WHERE user_id = ?`, req.portalUser.id);
+        const revenues = await all(`SELECT id, venture_id AS ventureId, amount_cents AS amountCents,
+                platform_share_cents AS platformShareCents, owner_share_cents AS ownerShareCents,
+                source, external_reference AS externalReference, status, verified_at AS verifiedAt, created_at AS createdAt
+             FROM portal_venture_revenue WHERE user_id = ? ORDER BY created_at DESC LIMIT 100`, req.portalUser.id);
+        res.json({ ventures, revenues, totals, platformShareRate: 0.30 });
+    } catch (error) { next(error); }
+});
+
+app.post('/api/ventures', requireUser, async (req, res, next) => {
+    try {
+        const input = normalizeVenture(req.body);
+        const now = Date.now();
+        const result = await run(`INSERT INTO portal_ventures(user_id,name,niche,target_market,offer,monthly_goal_cents,created_at,updated_at)
+             VALUES(?,?,?,?,?,?,?,?)`, req.portalUser.id, input.name, input.niche, input.targetMarket, input.offer, input.monthlyGoalCents, now, now);
+        const venture = await get(`SELECT id,name,niche,target_market AS targetMarket,offer,monthly_goal_cents AS monthlyGoalCents,
+            stage,verified_revenue_cents AS verifiedRevenueCents,platform_share_cents AS platformShareCents,
+            owner_share_cents AS ownerShareCents,created_at AS createdAt,updated_at AS updatedAt
+            FROM portal_ventures WHERE id=? AND user_id=?`, result.lastID, req.portalUser.id);
+        res.status(201).json({ venture });
+    } catch (error) { if (error.statusCode) return res.status(error.statusCode).json({ error: error.message }); next(error); }
+});
+
+app.post('/api/ventures/:ventureId/revenue', requireUser, async (req, res, next) => {
+    const ventureId = Number(req.params.ventureId);
+    try {
+        const revenue = normalizeRevenue(req.body);
+        const shares = calculateShare(revenue.amountCents);
+        const result = await transaction(async tx => {
+            const venture = await tx.get('SELECT id,verified_revenue_cents,stage FROM portal_ventures WHERE id=? AND user_id=?', ventureId, req.portalUser.id);
+            if (!venture) return null;
+            await tx.run(`INSERT INTO portal_venture_revenue(venture_id,user_id,amount_cents,platform_share_cents,owner_share_cents,source,external_reference,created_at)
+                VALUES(?,?,?,?,?,?,?,?)`, ventureId, req.portalUser.id, revenue.amountCents, shares.platformShareCents,
+                shares.ownerShareCents, revenue.source, revenue.externalReference, Date.now());
+            await tx.run('UPDATE portal_ventures SET updated_at=? WHERE id=? AND user_id=?', Date.now(), ventureId, req.portalUser.id);
+            return tx.get(`SELECT id,stage,verified_revenue_cents AS verifiedRevenueCents,platform_share_cents AS platformShareCents,
+                owner_share_cents AS ownerShareCents FROM portal_ventures WHERE id=? AND user_id=?`, ventureId, req.portalUser.id);
+        });
+        if (!result) return res.status(404).json({ error: 'Venture nicht gefunden.' });
+        res.status(201).json({ venture: result, revenue: { ...revenue, ...shares } });
+    } catch (error) {
+        if (error.code === 'SQLITE_CONSTRAINT') return res.status(409).json({ error: 'Dieser externe Umsatz wurde bereits verbucht.' });
+        if (error.statusCode) return res.status(error.statusCode).json({ error: error.message });
+        next(error);
+    }
+});
+
 app.get('/dashboard', (req, res) => {
     if (!req.portalUser) {
         res.redirect(302, '/login');
@@ -3000,6 +3100,37 @@ const schema = `
         created_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS portal_error_events_created ON portal_error_events(created_at DESC);
+    CREATE TABLE IF NOT EXISTS portal_ventures (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        niche TEXT NOT NULL,
+        target_market TEXT NOT NULL,
+        offer TEXT NOT NULL,
+        monthly_goal_cents INTEGER NOT NULL,
+        stage TEXT NOT NULL DEFAULT 'discovery' CHECK (stage IN ('discovery','validate','build','pilot','scale','paused')),
+        verified_revenue_cents INTEGER NOT NULL DEFAULT 0,
+        platform_share_cents INTEGER NOT NULL DEFAULT 0,
+        owner_share_cents INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS portal_ventures_owner ON portal_ventures(user_id, updated_at DESC);
+    CREATE TABLE IF NOT EXISTS portal_venture_revenue (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        venture_id INTEGER NOT NULL REFERENCES portal_ventures(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        amount_cents INTEGER NOT NULL,
+        platform_share_cents INTEGER NOT NULL,
+        owner_share_cents INTEGER NOT NULL,
+        source TEXT NOT NULL,
+        external_reference TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','verified','failed','reversed')),
+        verified_at INTEGER,
+        created_at INTEGER NOT NULL,
+        UNIQUE(source, external_reference)
+    );
+    CREATE INDEX IF NOT EXISTS portal_venture_revenue_owner ON portal_venture_revenue(user_id, venture_id, created_at DESC);
     CREATE TABLE IF NOT EXISTS portal_code_tasks (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
@@ -3074,6 +3205,16 @@ db.exec(schema, error => {
             }
             if (!versions.has(8)) {
                 await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', 8, Date.now());
+            }
+            if (!versions.has(9)) {
+                const revenueColumns = await tx.all('PRAGMA table_info(portal_venture_revenue)');
+                if (!revenueColumns.some(item => item.name === 'status')) {
+                    await tx.run("ALTER TABLE portal_venture_revenue ADD COLUMN status TEXT NOT NULL DEFAULT 'pending'");
+                }
+                if (!revenueColumns.some(item => item.name === 'verified_at')) {
+                    await tx.run('ALTER TABLE portal_venture_revenue ADD COLUMN verified_at INTEGER');
+                }
+                await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', 9, Date.now());
             }
         });
         await cleanupExpiredData();
