@@ -276,6 +276,9 @@ test('public portal generates local templates and fulfills paid workflow access 
         const studioOverview = await (await fetch(`${baseUrl}/api/studio`, { headers: { cookie: firstCookie } })).json();
         assert.equal(studioOverview.agents[0].name, 'Mara Sales');
         assert.equal(studioOverview.productions[0].status, 'briefed');
+        assert.equal(studioOverview.policy.minimumAge, 18);
+        assert.equal(studioOverview.policy.maxParallelAgents, 3);
+        assert.equal(studioOverview.policy.externalContact, 'consent_required');
         const ventureCreate = await fetch(`${baseUrl}/api/ventures`, {
             method: 'POST', headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
             body: JSON.stringify({ name: 'Local Growth Pilot', niche: 'Dienstleistungsakquise', targetMarket: 'Deutschland', offer: 'Qualifizierte Termin- und Angebotsautomatisierung', monthlyGoalCents: 100000 }),
