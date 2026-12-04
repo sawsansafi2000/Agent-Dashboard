@@ -2796,6 +2796,7 @@ app.delete('/api/code-agent/tasks/:taskId', requireUser, async (req, res, next) 
 });
 
 app.get('/api/studio', requireUser, async (req, res, next) => {
+
     try {
         const [agents, productions, codeTasks, socialDrafts, ventures] = await Promise.all([
             all(`SELECT id, name, role, status, autonomy_level AS autonomyLevel, objective, created_at AS createdAt
@@ -2824,7 +2825,18 @@ app.get('/api/studio', requireUser, async (req, res, next) => {
             payments: { status: 'live', label: 'Stripe-Prüfung und Umsatznachweise' },
             autonomousWorkforce: { status: 'approval', label: 'Digitale Rollen werden lokal erstellt, externe Aktionen bleiben freigabepflichtig' },
         };
-        res.json({ agents, productions: productions.map(item => ({ ...item, output: item.outputJson ? JSON.parse(item.outputJson) : null })), activity: activity.slice(0, 100), providers });
+        const policy = {
+            region: process.env.PORTAL_ALLOWED_REGION || 'EU',
+            language: process.env.PORTAL_PRIMARY_LANGUAGE || 'de',
+            minimumAge: 18,
+            maxParallelAgents: Number(process.env.PORTAL_MAX_PARALLEL_AGENTS || 3),
+            externalContact: 'consent_required',
+            publishing: 'approval_required',
+            payments: 'approval_required',
+            avatarDisclosure: 'required',
+            autonomousMultiplication: false,
+        };
+        res.json({ agents, productions: productions.map(item => ({ ...item, output: item.outputJson ? JSON.parse(item.outputJson) : null })), activity: activity.slice(0, 100), providers, policy });
     } catch (error) { next(error); }
 });
 

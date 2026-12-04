@@ -118,6 +118,10 @@
         .integration-list { display: grid; gap: 9px; margin: 16px 0 0; }
         .integration-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px; border: 1px solid #24352c; border-radius: 9px; background: #0d1712; }
         .security-grid { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px; }
+        .policy-grid { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:12px; }
+        .policy-item { padding:12px;border:1px solid #24352c;border-radius:9px;background:#0d1712; }
+        .policy-item strong { display:block;margin-top:5px;color:#a7efbd;font-size:12px; }
+        @media(max-width:800px){.policy-grid{grid-template-columns:1fr}}
         @media(max-width:700px){.agent-grid,.production-grid,.studio-form-grid,.security-grid{grid-template-columns:1fr}.activity-item{grid-template-columns:9px 1fr}.activity-item>.studio-status{grid-column:2}}
         [hidden] { display: none !important; }
         @media (max-width: 900px) { #studio-shell { grid-template-columns: 1fr; } .studio-sidebar { position: static; } .studio-nav { grid-template-columns: repeat(3, 1fr); } .studio-nav button { justify-content: center; } .studio-metrics { grid-template-columns: repeat(2, 1fr); } .studio-two-column, .studio-overview-grid { grid-template-columns: 1fr; } }
@@ -232,6 +236,7 @@
                 <article class="card"><h2>Integrationen und externe Fähigkeiten</h2><p>Der Status unterscheidet vorhandene Funktionen von Anschlusspunkten, die technische Identifikation, Vertrag, API oder Anbieter benötigen.</p><div id="integration-list" class="integration-list"></div></article>
             </section>
             <section class="studio-module" data-module="security" hidden>
+                <article class="card"><h2>Verbindliche Betriebsregeln</h2><p>Diese Regeln gelten systemweit und werden in der aktuellen Stufe serverseitig vorgegeben.</p><div id="policy-grid" class="policy-grid"></div></article>
                 <article class="card"><h2>Sicherheit, Freigaben und Grenzen</h2><div class="security-grid"><article class="card"><h3>Standardmäßig aktiv</h3><p>Tenant-Isolation, CSRF, sichere Sitzungen, Passworthashing, externe Umsatzprüfung, keine beliebige Shell-Ausführung im Nutzer-Portal.</p></article><article class="card"><h3>Menschliche Freigabe</h3><p>Neue externe Kontakte, Veröffentlichungen, Telefonie, Geldbewegungen, Produktion mit personenbezogenen Daten und risikoreiche Aktionen.</p></article><article class="card"><h3>Nicht vorgetäuscht</h3><p>Keine erfundene Aktivität, kein garantiertes Einkommen, keine täuschenden echten Avatare, keine automatische Einwilligung und keine ungenehmigten Käufe.</p></article><article class="card"><h3>Erforderlich vor Betrieb</h3><p>Rechtsprüfung, Anbieter-DPA/AGB, KYC, Steuer-/Rechnungslogik, Refunds, Einwilligungen, Auszahlungen und Monitoring.</p></article></div></article>
             </section>
             <div class="studio-module" data-module="ideas" hidden>
@@ -1021,6 +1026,15 @@
             $('#media-productions').innerHTML = items.filter(item => ['social_video','series'].includes(item.kind)).length ? items.filter(item => ['social_video','series'].includes(item.kind)).map(item => `<article class="agent-card"><h3>${escapeHtml(item.title)}</h3><span class="studio-status ${escapeHtml(item.status)}">${escapeHtml(item.status)}</span><p>${escapeHtml(item.brief)}</p></article>`).join('') : '<article class="card"><p>Noch keine Medienproduktion geplant.</p></article>';
             $('#academy-productions').innerHTML = items.filter(item => item.kind === 'course').length ? items.filter(item => item.kind === 'course').map(item => `<article class="agent-card"><h3>${escapeHtml(item.title)}</h3><span class="studio-status ${escapeHtml(item.status)}">${escapeHtml(item.status)}</span><p>${escapeHtml(item.brief)}</p></article>`).join('') : '<article class="card"><p>Noch keine Schulung geplant.</p></article>';
         }
+        function renderPolicy(policy) {
+            const items = [
+                ['Region', policy.region], ['Primärsprache', policy.language.toUpperCase()], ['Mindestalter', `${policy.minimumAge} Jahre`],
+                ['Parallele Agenten', policy.maxParallelAgents], ['Externer Kontakt', 'Dokumentierte Einwilligung'],
+                ['Veröffentlichung', 'Immer Nutzerfreigabe'], ['Geldbewegung', 'Immer Nutzerfreigabe'],
+                ['KI-Avatar', 'Kennzeichnung verpflichtend'], ['Agentenvermehrung', 'Nicht automatisch'],
+            ];
+            $('#policy-grid').innerHTML = items.map(([label,value]) => `<div class="policy-item"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`).join('');
+        }
         function renderIntegrations(providers) {
             $('#integration-list').innerHTML = Object.entries(providers).map(([key, value]) => `<div class="integration-row"><div><strong>${escapeHtml(value.label)}</strong><p>${escapeHtml(key)}</p></div><span class="studio-status ${value.status === 'provider' ? 'provider_required' : ''}">${escapeHtml(providerLabel(value.status))}</span></div>`).join('');
         }
@@ -1030,6 +1044,7 @@
             renderAgents(studioData.agents);
             renderProductions(studioData.productions);
             renderIntegrations(studioData.providers);
+            renderPolicy(studioData.policy);
         }
 
         function renderVenture(venture, revenues) {
