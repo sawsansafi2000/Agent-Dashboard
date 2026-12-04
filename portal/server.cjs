@@ -2833,7 +2833,7 @@ app.get('/api/studio', requireUser, async (req, res, next) => {
         const providers = {
             code: { status: 'live', label: 'Lokaler Code-Agent' },
             socialPublishing: { status: 'approval', label: 'Freigabegesteuert; Plattformverbindung erforderlich' },
-            avatarCalls: { status: 'provider', label: 'Synthetischer Avatar und WebRTC-Anbieter müssen angeschlossen werden' },
+            avatarCalls: { status: 'live', label: 'Lokale animierte KI-Person mit Browser-Stimme, Lippenbewegung, Kamera und Präsentation' },
             videoGeneration: { status: 'provider', label: 'Video-/Renderanbieter erforderlich' },
             payments: { status: 'live', label: 'Stripe-Prüfung und Umsatznachweise' },
             autonomousWorkforce: { status: 'approval', label: 'Digitale Rollen werden lokal erstellt, externe Aktionen bleiben freigabepflichtig' },
