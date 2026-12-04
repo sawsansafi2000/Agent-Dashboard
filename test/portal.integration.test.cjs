@@ -263,6 +263,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.match(dashboardHtml, /NV-Phoneme-Viseme-1/);
         assert.match(dashboardHtml, /data-renderer="3d"/);
         assert.match(dashboardHtml, /3D-Tiefenmodus: Aktiv/);
+        assert.match(dashboardHtml, /data-guide-emotion="celebrate"/);
         assert.match(dashboardHtml, /onboundary/);
         const unauthenticatedDashboard = await fetch(`${baseUrl}/dashboard`, { redirect: 'manual' });
         assert.equal(unauthenticatedDashboard.status, 302);
