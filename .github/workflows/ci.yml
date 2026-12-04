@@ -41,6 +41,31 @@ jobs:
           touch .env
           docker compose config --quiet
 
+  deploy-production:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [test, nested-dashboard]
+    runs-on: [self-hosted, linux, x64, nv-agenten]
+    timeout-minutes: 15
+    environment: production
+    steps:
+      - name: Deploy trusted main revision
+        run: |
+          set -euo pipefail
+          cd /opt/agent-dashboard
+          git fetch origin main
+          git checkout main
+          git reset --hard origin/main
+          docker compose build app portal caddy
+          docker compose up -d --remove-orphans
+          for attempt in $(seq 1 12); do
+            if curl --fail --silent https://naturvitale.tech/live >/dev/null \
+              && curl --fail --silent https://naturvitale.tech/ready >/dev/null; then
+              exit 0
+            fi
+            sleep 5
+          done
+          exit 1
+
   nested-dashboard:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, linux, x64, nv-agenten]
