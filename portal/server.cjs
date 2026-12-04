@@ -1582,7 +1582,7 @@ app.post('/api/auth/logout', async (req, res, next) => {
 
 app.get('/api/account/export', requireUser, async (req, res, next) => {
     try {
-        const [ideas, workflows, businessSales, socialDrafts, marketBenchmarks, validationActions, codeTasks, ventures, ventureRevenue, orders, invoices, subscriptions, usage] = await Promise.all([
+        const [ideas, workflows, businessSales, socialDrafts, marketBenchmarks, validationActions, codeTasks, ventures, ventureRevenue, studioAgents, studioProductions, orders, invoices, subscriptions, usage] = await Promise.all([
             all('SELECT input_json, idea_json, created_at FROM portal_ideas WHERE user_id = ? ORDER BY id', req.portalUser.id),
             all('SELECT input_json, workflow_json, created_at FROM portal_workflows WHERE user_id = ? ORDER BY id', req.portalUser.id),
             all('SELECT idea_id, amount_minor, currency, created_at FROM portal_business_sales WHERE user_id = ? ORDER BY id', req.portalUser.id),
@@ -1602,6 +1602,10 @@ app.get('/api/account/export', requireUser, async (req, res, next) => {
                         owner_share_cents AS ownerShareCents, source, external_reference AS externalReference,
                         status, verified_at AS verifiedAt, created_at AS createdAt
                  FROM portal_venture_revenue WHERE user_id = ? ORDER BY id`, req.portalUser.id),
+            all(`SELECT name, role, status, autonomy_level AS autonomyLevel, objective, created_at AS createdAt, updated_at AS updatedAt
+                 FROM portal_studio_agents WHERE user_id = ? ORDER BY id`, req.portalUser.id),
+            all(`SELECT kind, title, status, brief, output_json AS outputJson, created_at AS createdAt, updated_at AS updatedAt
+                 FROM portal_studio_productions WHERE user_id = ? ORDER BY id`, req.portalUser.id),
             all('SELECT product_id, amount_total, currency, fulfillment_status, created_at FROM portal_orders WHERE user_id = ? ORDER BY id', req.portalUser.id),
             all('SELECT invoice_number, status, amount_due, amount_paid, currency, hosted_invoice_url, invoice_pdf, created_at FROM portal_invoices WHERE user_id = ? ORDER BY created_at DESC', req.portalUser.id),
             all('SELECT product_id, status, current_period_end, updated_at FROM portal_subscriptions WHERE user_id = ? ORDER BY updated_at DESC', req.portalUser.id),
@@ -1632,6 +1636,8 @@ app.get('/api/account/export', requireUser, async (req, res, next) => {
             codeTasks,
             ventures,
             ventureRevenue,
+            studioAgents,
+            studioProductions,
             orders,
             invoices,
             subscriptions,
@@ -2789,6 +2795,68 @@ app.delete('/api/code-agent/tasks/:taskId', requireUser, async (req, res, next) 
     }
 });
 
+app.get('/api/studio', requireUser, async (req, res, next) => {
+    try {
+        const [agents, productions, codeTasks, socialDrafts, ventures] = await Promise.all([
+            all(`SELECT id, name, role, status, autonomy_level AS autonomyLevel, objective, created_at AS createdAt
+                 FROM portal_studio_agents WHERE user_id = ? ORDER BY updated_at DESC LIMIT 50`, req.portalUser.id),
+            all(`SELECT id, kind, title, status, brief, output_json AS outputJson, created_at AS createdAt, updated_at AS updatedAt
+                 FROM portal_studio_productions WHERE user_id = ? ORDER BY updated_at DESC LIMIT 100`, req.portalUser.id),
+            all(`SELECT id, title, status, summary, result, created_at AS createdAt
+                 FROM portal_code_tasks WHERE user_id = ? ORDER BY id DESC LIMIT 50`, req.portalUser.id),
+            all(`SELECT d.id, d.idea_id AS ideaId, d.draft_json AS draftJson, d.status, d.created_at AS createdAt
+                 FROM portal_social_drafts d WHERE d.user_id = ? ORDER BY d.id DESC LIMIT 50`, req.portalUser.id),
+            all(`SELECT id, name, stage, updated_at AS updatedAt FROM portal_ventures WHERE user_id = ? ORDER BY updated_at DESC LIMIT 50`, req.portalUser.id),
+        ]);
+        const activity = [];
+        for (const task of codeTasks) activity.push({ id: `code-${task.id}`, agent: 'Code-Agent', type: 'code', title: task.title, status: task.status, summary: task.summary, output: task.result, createdAt: task.createdAt });
+        for (const draft of socialDrafts) {
+            let parsed = {}; try { parsed = JSON.parse(draft.draftJson); } catch {}
+            activity.push({ id: `social-${draft.id}`, agent: 'Content-Agent', type: 'social', title: `${parsed.platform || 'Social'}-Entwurf`, status: draft.status, summary: parsed.post || parsed.summary || 'Inhalt wurde als Entwurf vorbereitet.', output: parsed, createdAt: draft.createdAt });
+        }
+        for (const venture of ventures) activity.push({ id: `venture-${venture.id}`, agent: 'Venture-Agent', type: 'venture', title: venture.name, status: venture.stage, summary: `Venturephase: ${venture.stage}.`, output: null, createdAt: venture.updatedAt });
+        activity.sort((a, b) => b.createdAt - a.createdAt);
+        const providers = {
+            code: { status: 'live', label: 'Lokaler Code-Agent' },
+            socialPublishing: { status: 'approval', label: 'Freigabegesteuert; Plattformverbindung erforderlich' },
+            avatarCalls: { status: 'provider', label: 'Synthetischer Avatar und WebRTC-Anbieter müssen angeschlossen werden' },
+            videoGeneration: { status: 'provider', label: 'Video-/Renderanbieter erforderlich' },
+            payments: { status: 'live', label: 'Stripe-Prüfung und Umsatznachweise' },
+            autonomousWorkforce: { status: 'approval', label: 'Digitale Rollen werden lokal erstellt, externe Aktionen bleiben freigabepflichtig' },
+        };
+        res.json({ agents, productions: productions.map(item => ({ ...item, output: item.outputJson ? JSON.parse(item.outputJson) : null })), activity: activity.slice(0, 100), providers });
+    } catch (error) { next(error); }
+});
+
+app.post('/api/studio/agents', requireUser, async (req, res) => {
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    const role = typeof req.body?.role === 'string' ? req.body.role.trim() : '';
+    const objective = typeof req.body?.objective === 'string' ? req.body.objective.trim() : '';
+    const autonomyLevel = ['suggest', 'approved', 'supervised'].includes(req.body?.autonomyLevel) ? req.body.autonomyLevel : 'suggest';
+    if (name.length < 2 || name.length > 80 || role.length < 3 || role.length > 120 || objective.length < 10 || objective.length > 1000) return res.status(400).json({ error: 'Name, Rolle und Ziel sind ungültig.' });
+    const count = await get('SELECT COUNT(*) AS count FROM portal_studio_agents WHERE user_id = ?', req.portalUser.id);
+    if (count.count >= 50) return res.status(409).json({ error: 'Maximal 50 digitale Mitarbeiter pro Konto.' });
+    const now = Date.now();
+    const result = await run(`INSERT INTO portal_studio_agents(user_id,name,role,status,autonomy_level,objective,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)`, req.portalUser.id, name, role, 'ready', autonomyLevel, objective, now, now);
+    res.status(201).json({ agent: { id: result.lastID, name, role, status: 'ready', autonomyLevel, objective, createdAt: now } });
+});
+
+app.post('/api/studio/productions', requireUser, async (req, res) => {
+    const kinds = ['custom_app', 'avatar', 'video_call', 'social_video', 'series', 'course', 'automation'];
+    const kind = String(req.body?.kind || '');
+    const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+    const brief = typeof req.body?.brief === 'string' ? req.body.brief.trim() : '';
+    if (!kinds.includes(kind) || title.length < 3 || title.length > 160 || brief.length < 10 || brief.length > 4000) return res.status(400).json({ error: 'Produktionstyp oder Briefing ist ungültig.' });
+    const now = Date.now();
+    const providerRequired = ['avatar', 'video_call', 'social_video', 'series', 'course'].includes(kind);
+    const status = providerRequired ? 'provider_required' : 'briefed';
+    const output = providerRequired
+        ? { nextStep: 'Wähle oder verbinde einen spezialisierten Provider. Bis dahin bleibt die Produktion als freigegebener Entwurf gespeichert.' }
+        : { nextStep: 'Briefing ist gespeichert und kann im Code-Agenten oder Workflow-Modul umgesetzt werden.' };
+    const result = await run(`INSERT INTO portal_studio_productions(user_id,kind,title,status,brief,output_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)`, req.portalUser.id, kind, title, status, brief, JSON.stringify(output), now, now);
+    res.status(201).json({ production: { id: result.lastID, kind, title, status, brief, output, createdAt: now, updatedAt: now } });
+});
+
 app.get('/api/ventures', requireUser, async (req, res, next) => {
     try {
         const ventures = await all(`SELECT id, name, niche, target_market AS targetMarket, offer,
@@ -3147,6 +3215,30 @@ const schema = `
         created_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS portal_code_tasks_owner ON portal_code_tasks(user_id, created_at DESC);
+    CREATE TABLE IF NOT EXISTS portal_studio_agents (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        role TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('ready','paused','working','waiting_approval')),
+        autonomy_level TEXT NOT NULL CHECK(autonomy_level IN ('suggest','approved','supervised')),
+        objective TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS portal_studio_agents_owner ON portal_studio_agents(user_id, updated_at DESC);
+    CREATE TABLE IF NOT EXISTS portal_studio_productions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK(kind IN ('custom_app','avatar','video_call','social_video','series','course','automation')),
+        title TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('briefed','provider_required','approved','producing','completed','failed')),
+        brief TEXT NOT NULL,
+        output_json TEXT NOT NULL DEFAULT '{}',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS portal_studio_productions_owner ON portal_studio_productions(user_id, updated_at DESC);
     CREATE TABLE IF NOT EXISTS portal_schema_migrations (
         version INTEGER PRIMARY KEY,
         applied_at INTEGER NOT NULL
@@ -3215,6 +3307,9 @@ db.exec(schema, error => {
                     await tx.run('ALTER TABLE portal_venture_revenue ADD COLUMN verified_at INTEGER');
                 }
                 await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', 9, Date.now());
+            }
+            if (!versions.has(10)) {
+                await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', 10, Date.now());
             }
         });
         await cleanupExpiredData();

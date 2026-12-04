@@ -103,6 +103,22 @@
         .studio-step-list { display: grid; gap: 10px; margin: 16px 0 0; padding: 0; list-style: none; }
         .studio-step-list li { display: grid; grid-template-columns: 26px 1fr; gap: 10px; padding: 12px; border: 1px solid #24352c; border-radius: 9px; background: #0d1712; color: #c4d2c8; font-size: 12px; line-height: 1.5; }
         .studio-step-list b { display: grid; width: 24px; height: 24px; place-items: center; border-radius: 7px; background: #173020; color: #a7efbd; }
+        .studio-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 14px; margin-bottom: 13px; }
+        .studio-status { display: inline-flex; padding: 4px 8px; border: 1px solid #34513e; border-radius: 20px; background: #16271d; color: #b9e8c5; font-size: 9px; text-transform: uppercase; letter-spacing: .05em; }
+        .studio-status.provider_required { border-color: #66552d; background: #241f11; color: #f0c77b; }
+        .studio-status.failed { border-color: #6b342d; background: #241511; color: #ff9a8b; }
+        .activity-list, .agent-grid, .production-grid { display: grid; gap: 11px; }
+        .activity-item { display: grid; grid-template-columns: 9px minmax(0,1fr) auto; gap: 12px; align-items: start; padding: 15px; border: 1px solid #24352c; border-radius: 11px; background: #111c18; }
+        .activity-item pre { max-height: 220px; overflow: auto; margin: 10px 0 0; padding: 11px; border-radius: 8px; background: #09110f; white-space: pre-wrap; color: #cde8d4; font-size: 10px; }
+        .activity-dot { width: 8px; height: 8px; margin-top: 5px; border-radius: 50%; background: #72d9a1; box-shadow: 0 0 9px #72d9a155; }
+        .agent-grid, .production-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+        .agent-card { padding: 17px; border: 1px solid #24352c; border-radius: 12px; background: #111c18; }
+        .agent-card h3, .agent-card p { margin-top: 0; }
+        .studio-form-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+        .integration-list { display: grid; gap: 9px; margin: 16px 0 0; }
+        .integration-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px; border: 1px solid #24352c; border-radius: 9px; background: #0d1712; }
+        .security-grid { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px; }
+        @media(max-width:700px){.agent-grid,.production-grid,.studio-form-grid,.security-grid{grid-template-columns:1fr}.activity-item{grid-template-columns:9px 1fr}.activity-item>.studio-status{grid-column:2}}
         [hidden] { display: none !important; }
         @media (max-width: 900px) { #studio-shell { grid-template-columns: 1fr; } .studio-sidebar { position: static; } .studio-nav { grid-template-columns: repeat(3, 1fr); } .studio-nav button { justify-content: center; } .studio-metrics { grid-template-columns: repeat(2, 1fr); } .studio-two-column, .studio-overview-grid { grid-template-columns: 1fr; } }
         @media (max-width: 560px) { header { padding: 13px 16px; } main { width: min(100% - 28px, 980px); padding-top: 25px; } .panel { padding: 20px; } .studio-heading { align-items: flex-start; flex-direction: column; } .studio-security { white-space: normal; } .studio-nav { grid-template-columns: repeat(2, 1fr); } .studio-metrics { grid-template-columns: 1fr; } }
@@ -158,10 +174,18 @@
                     <p class="eyebrow">Natur Vitale Studio</p>
                     <nav class="studio-nav" aria-label="Studio-Bereiche">
                         <button class="active" data-studio-module="overview" type="button">Übersicht</button>
+                        <button data-studio-module="activity" type="button">Agenten-Aktivität</button>
+                        <button data-studio-module="team" type="button">KI-Mitarbeiter</button>
+                        <button data-studio-module="builder" type="button">Apps & Systeme bauen</button>
                         <button data-studio-module="ventures" type="button">Ventures & Umsatz</button>
                         <button data-studio-module="ideas" type="button">Ideen & Validierung</button>
-                        <button data-studio-module="workflows" type="button">Workflows</button>
+                        <button data-studio-module="workflows" type="button">Workflows & Freigaben</button>
+                        <button data-studio-module="avatars" type="button">Avatare & Videoanrufe</button>
+                        <button data-studio-module="media" type="button">Videos & Social Media</button>
+                        <button data-studio-module="academy" type="button">Kurse & Schulungen</button>
                         <button data-studio-module="code" type="button">Code-Agent · 0 €</button>
+                        <button data-studio-module="integrations" type="button">Integrationen</button>
+                        <button data-studio-module="security" type="button">Sicherheit & Kontrolle</button>
                         <button data-studio-module="account" type="button">Konto & Abo</button>
                     </nav>
                     <a class="studio-admin" href="/agenten-intern/">Admin-Kontrollzentrum öffnen</a>
@@ -182,6 +206,33 @@
                     <article class="card"><h3>Vom Auftrag zum messbaren Pilot</h3><p>Alle bisher getrennten Dashboards sind hier zu einem Ablauf verbunden.</p><ol class="studio-step-list"><li><b>1</b><span>Bedarf und Zielgruppe mit einer Idee definieren.</span></li><li><b>2</b><span>Code, Workflow oder Venture aus demselben Arbeitsbereich starten.</span></li><li><b>3</b><span>Externe Zahlungsbelege prüfen und nur verifizierte Erlöse ausweisen.</span></li><li><b>4</b><span>Portfolio, Freigaben, Export und Konto zentral verwalten.</span></li></ol></article>
                     <article class="card"><h3>Systemstatus</h3><p id="studio-readiness">Kernsystem erreichbar. Externe Quellen und Erfüllung werden statusabhängig freigeschaltet.</p><div class="disclaimer">100 % automatisierbare Softwarefunktionen können umgesetzt werden. Kundenentscheidungen, externe Plattformfreigaben, Zahlungsverifikation, Rechts- und Steuererfüllung bleiben externe Abhängigkeiten.</div></article>
                 </div>
+            </section>
+            <section class="studio-module" data-module="activity" hidden>
+                <article class="card"><div class="studio-toolbar"><div><h2>Was die Agenten erledigt haben</h2><p>Jede Code-Aufgabe, jeder Social-Entwurf und jede Venture-Änderung inklusive Ergebnis und Lösungsinhalt.</p></div><button class="secondary" id="activity-refresh" type="button">Aktualisieren</button></div><div id="activity-list" class="activity-list"><p>Noch keine Aktivität.</p></div></article>
+            </section>
+            <section class="studio-module" data-module="team" hidden>
+                <article class="card"><h2>Digitale KI-Mitarbeiter</h2><p>Rollen mit klarer Aufgabe und Autonomiestufe erstellen. Externe Kontakte und Veröffentlichungen bleiben freigabepflichtig; das System erstellt nicht ungeprüft immer mehr Agenten.</p><form id="agent-form" class="studio-form-grid"><label>Name<input name="name" minlength="2" maxlength="80" required placeholder="z. B. Laura Sales"></label><label>Rolle<input name="role" minlength="3" maxlength="120" required placeholder="z. B. Vertriebsqualifizierung"></label><label>Autonomie<select name="autonomyLevel"><option value="suggest">Nur Vorschläge</option><option value="approved">Nur genehmigte Aktionen</option><option value="supervised">Beaufsichtigte Ausführung</option></select></label><label>Langfristiges Ziel<input name="objective" minlength="10" maxlength="1000" required placeholder="Welche messbare Aufgabe soll der Mitarbeiter übernehmen?"></label><button type="submit">Digitalen Mitarbeiter erstellen</button></form><div id="agent-notice" class="notice"></div></article>
+                <div id="agent-grid" class="agent-grid"></div>
+            </section>
+            <section class="studio-module" data-module="builder" hidden>
+                <article class="card"><h2>Eigene Apps, Systeme und Automationen programmieren lassen</h2><p>Briefing erfassen oder direkt den Code-Agenten mit Quellcode und Anforderungen nutzen.</p><form data-production-form="custom_app"><input name="title" minlength="3" maxlength="160" required placeholder="Projektname"><textarea name="brief" minlength="10" maxlength="4000" required placeholder="Was soll gebaut werden? Zielgruppe, Funktionen, Grenzen und gewünschte Dateien."></textarea><button type="submit">Build-Briefing erstellen</button><div class="notice" data-production-notice></div></form><button class="secondary" type="button" data-open-module="code">Zum 0-€-Code-Agenten</button></article>
+                <article class="card"><h2>Produktionspipeline</h2><div id="builder-productions" class="production-grid"></div></article>
+            </section>
+            <section class="studio-module" data-module="avatars" hidden>
+                <article class="card"><h2>Verkaufs-Avatare und Online-Videoanrufe</h2><p>Erstelle freigegebene Avatar-, Verkaufsgespräch- oder Beratungs-Briefings. Echtzeitgesichter und Telefonie benötigen einen angebundenen spezialisierten Anbieter sowie Einwilligung des Gesprächspartners.</p><form data-production-form="avatar"><input name="title" required minlength="3" maxlength="160" placeholder="Avatar- oder Gesprächsname"><textarea name="brief" required minlength="10" maxlength="4000" placeholder="Rolle, Persönlichkeit, Wissensbasis, erlaubte Aussagen, Einwilligung und Übergabe an einen Menschen."></textarea><button type="submit">Avatar-Briefing erstellen</button><div class="notice" data-production-notice></div></form></article>
+                <article class="card"><h2>Videoanruf-Kampagne</h2><form data-production-form="video_call"><input name="title" required minlength="3" maxlength="160" placeholder="Kampagnenname"><textarea name="brief" required minlength="10" maxlength="4000" placeholder="Ziel, Terminablauf, Offenlegung als KI, Einwilligung, No-Call-Regeln und menschliche Eskalation."></textarea><button type="submit">Videoanruf-Ablauf planen</button><div class="notice" data-production-notice></div></form><div class="disclaimer">Keine Täuschung: Der KI-Einsatz muss transparent kenntlich gemacht werden; unaufgeforderte Anrufe oder biometrische Nachbildung werden nicht ausgeführt.</div></article>
+            </section>
+            <section class="studio-module" data-module="media" hidden>
+                <article class="card"><h2>Social-Media-Videos, Serien und Kampagnen</h2><p>Briefings, Storyboards und Freigaben sammeln. Rendering und Veröffentlichung benötigen passende Provider und Plattformberechtigungen.</p><form data-production-form="social_video"><label>Format<select name="variant"><option>Social Video</option><option>Werbeclip</option><option>Erklärvideo</option><option>Serie</option></select></label><input name="title" required minlength="3" maxlength="160" placeholder="Produktionstitel"><textarea name="brief" required minlength="10" maxlength="4000" placeholder="Zielgruppe, Hook, Szenen, Sprecher, Dauer, Plattform, Musik-/Bildrechte und Call-to-Action."></textarea><button type="submit">Video-Produktion planen</button><div class="notice" data-production-notice></div></form></article><div id="media-productions" class="production-grid"></div>
+            </section>
+            <section class="studio-module" data-module="academy" hidden>
+                <article class="card"><h2>Kurse, Schulungen und Wissensserien</h2><p>Curricula, Module, Übungen, Quiz und Workshop-Skripte als Produktionsauftrag anlegen.</p><form data-production-form="course"><input name="title" required minlength="3" maxlength="160" placeholder="Kurstitel"><textarea name="brief" required minlength="10" maxlength="4000" placeholder="Zielgruppe, Lernergebnis, Module, Übungen, Dauer und gewünschte Nachweise."></textarea><button type="submit">Kursproduktion planen</button><div class="notice" data-production-notice></div></form></article><div id="academy-productions" class="production-grid"></div>
+            </section>
+            <section class="studio-module" data-module="integrations" hidden>
+                <article class="card"><h2>Integrationen und externe Fähigkeiten</h2><p>Der Status unterscheidet vorhandene Funktionen von Anschlusspunkten, die technische Identifikation, Vertrag, API oder Anbieter benötigen.</p><div id="integration-list" class="integration-list"></div></article>
+            </section>
+            <section class="studio-module" data-module="security" hidden>
+                <article class="card"><h2>Sicherheit, Freigaben und Grenzen</h2><div class="security-grid"><article class="card"><h3>Standardmäßig aktiv</h3><p>Tenant-Isolation, CSRF, sichere Sitzungen, Passworthashing, externe Umsatzprüfung, keine beliebige Shell-Ausführung im Nutzer-Portal.</p></article><article class="card"><h3>Menschliche Freigabe</h3><p>Neue externe Kontakte, Veröffentlichungen, Telefonie, Geldbewegungen, Produktion mit personenbezogenen Daten und risikoreiche Aktionen.</p></article><article class="card"><h3>Nicht vorgetäuscht</h3><p>Keine erfundene Aktivität, kein garantiertes Einkommen, keine täuschenden echten Avatare, keine automatische Einwilligung und keine ungenehmigten Käufe.</p></article><article class="card"><h3>Erforderlich vor Betrieb</h3><p>Rechtsprüfung, Anbieter-DPA/AGB, KYC, Steuer-/Rechnungslogik, Refunds, Einwilligungen, Auszahlungen und Monitoring.</p></article></div></article>
             </section>
             <div class="studio-module" data-module="ideas" hidden>
             <form id="idea-form" class="card">
@@ -954,6 +1005,32 @@
             if (name !== 'overview') document.querySelector(`[data-module="${name}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }
         document.querySelectorAll('[data-studio-module]').forEach(button => button.addEventListener('click', () => showStudioModule(button.dataset.studioModule)));
+        document.querySelectorAll('[data-open-module]').forEach(button => button.addEventListener('click', () => showStudioModule(button.dataset.openModule)));
+
+        let studioData = { agents: [], productions: [], activity: [], providers: {} };
+        function providerLabel(value) { return ({ live: 'Aktiv', approval: 'Freigabe erforderlich', provider: 'Provider anschließen' })[value] || value; }
+        function renderActivity(items) {
+            $('#activity-list').innerHTML = items.length ? items.map(item => `<article class="activity-item"><span class="activity-dot"></span><div><strong>${escapeHtml(item.agent)} · ${escapeHtml(item.title)}</strong><p>${escapeHtml(item.summary || '')}</p>${item.output ? `<details><summary>Lösung / Ergebnis</summary><pre>${escapeHtml(typeof item.output === 'string' ? item.output : JSON.stringify(item.output, null, 2))}</pre></details>` : ''}</div><span class="studio-status">${escapeHtml(item.status)}</span></article>`).join('') : '<p>Noch keine Agentenaktivität vorhanden. Starte eine Code-Aufgabe, Idee, Social-Entwurf oder ein Venture.</p>';
+        }
+        function renderAgents(items) {
+            $('#agent-grid').innerHTML = items.length ? items.map(agent => `<article class="agent-card"><div class="studio-toolbar"><h3>${escapeHtml(agent.name)}</h3><span class="studio-status">${escapeHtml(agent.status)}</span></div><p><strong>${escapeHtml(agent.role)}</strong></p><p>${escapeHtml(agent.objective)}</p><small>Autonomie: ${escapeHtml(agent.autonomyLevel)} · Erstellt ${new Date(agent.createdAt).toLocaleString('de-DE')}</small></article>`).join('') : '<article class="card"><p>Noch keine digitalen Mitarbeiter. Erstelle oben eine kontrollierte Rolle.</p></article>';
+        }
+        function renderProductions(items) {
+            const html = items.length ? items.map(item => `<article class="agent-card"><div class="studio-toolbar"><h3>${escapeHtml(item.title)}</h3><span class="studio-status ${escapeHtml(item.status)}">${escapeHtml(item.status)}</span></div><p><strong>${escapeHtml(item.kind)}</strong></p><p>${escapeHtml(item.brief)}</p>${item.output?.nextStep ? `<div class="disclaimer">${escapeHtml(item.output.nextStep)}</div>` : ''}</article>`).join('') : '<article class="card"><p>Noch keine Produktion geplant.</p></article>';
+            $('#builder-productions').innerHTML = html;
+            $('#media-productions').innerHTML = items.filter(item => ['social_video','series'].includes(item.kind)).length ? items.filter(item => ['social_video','series'].includes(item.kind)).map(item => `<article class="agent-card"><h3>${escapeHtml(item.title)}</h3><span class="studio-status ${escapeHtml(item.status)}">${escapeHtml(item.status)}</span><p>${escapeHtml(item.brief)}</p></article>`).join('') : '<article class="card"><p>Noch keine Medienproduktion geplant.</p></article>';
+            $('#academy-productions').innerHTML = items.filter(item => item.kind === 'course').length ? items.filter(item => item.kind === 'course').map(item => `<article class="agent-card"><h3>${escapeHtml(item.title)}</h3><span class="studio-status ${escapeHtml(item.status)}">${escapeHtml(item.status)}</span><p>${escapeHtml(item.brief)}</p></article>`).join('') : '<article class="card"><p>Noch keine Schulung geplant.</p></article>';
+        }
+        function renderIntegrations(providers) {
+            $('#integration-list').innerHTML = Object.entries(providers).map(([key, value]) => `<div class="integration-row"><div><strong>${escapeHtml(value.label)}</strong><p>${escapeHtml(key)}</p></div><span class="studio-status ${value.status === 'provider' ? 'provider_required' : ''}">${escapeHtml(providerLabel(value.status))}</span></div>`).join('');
+        }
+        async function refreshStudio() {
+            studioData = await api('/api/studio');
+            renderActivity(studioData.activity);
+            renderAgents(studioData.agents);
+            renderProductions(studioData.productions);
+            renderIntegrations(studioData.providers);
+        }
 
         function renderVenture(venture, revenues) {
             const ventureRevenues=revenues.filter(revenue=>revenue.ventureId===venture.id).map(revenue=>`${escapeHtml(revenue.status)}: ${formatMoney(revenue.amountCents/100,'EUR')} (${escapeHtml(revenue.externalReference)})`).join('<br>');
@@ -999,6 +1076,25 @@
             const workflowResult = await api('/api/workflows');
             cachedWorkflows = workflowResult.workflows;
             $('#workflows-list').innerHTML = workflowResult.workflows.map(renderWorkflow).join('');
+            await refreshStudio();
+            $('#activity-refresh').onclick = refreshStudio;
+            $('#agent-form').onsubmit = async event => {
+                event.preventDefault();
+                const form = new FormData(event.currentTarget);
+                try { await api('/api/studio/agents', { method: 'POST', body: JSON.stringify(Object.fromEntries(form)) }); event.currentTarget.reset(); $('#agent-notice').textContent = 'Digitaler Mitarbeiter bereit. Externe Aktionen bleiben freigabepflichtig.'; $('#agent-notice').className = 'notice ok'; await refreshStudio(); }
+                catch (error) { $('#agent-notice').textContent = error.message; $('#agent-notice').className = 'notice'; }
+            };
+            document.querySelectorAll('[data-production-form]').forEach(productionForm => {
+                productionForm.onsubmit = async event => {
+                    event.preventDefault();
+                    const values = Object.fromEntries(new FormData(event.currentTarget));
+                    const notice = event.currentTarget.querySelector('[data-production-notice]');
+                    const kind = event.currentTarget.dataset.productionForm;
+                    if (kind === 'social_video' && values.variant === 'Serie') values.kind = 'series';
+                    try { await api('/api/studio/productions', { method: 'POST', body: JSON.stringify({ kind: values.kind || kind, title: values.title, brief: `${values.variant ? `${values.variant}: ` : ''}${values.brief}` }) }); event.currentTarget.reset(); notice.textContent = 'Produktionsauftrag sicher gespeichert.'; notice.className = 'notice ok'; await refreshStudio(); }
+                    catch (error) { notice.textContent = error.message; notice.className = 'notice'; }
+                };
+            });
             await refreshVentures();
             $('#venture-form').onsubmit=async event=>{event.preventDefault();try{await api('/api/ventures',{method:'POST',body:JSON.stringify({name:$('#venture-name').value,niche:$('#venture-niche').value,targetMarket:$('#venture-market').value,offer:$('#venture-offer').value,monthlyGoalCents:Number($('#venture-goal').value)})});$('#venture-form').reset();$('#venture-notice').textContent='Venture gestartet.';await refreshVentures();}catch(error){$('#venture-notice').textContent=error.message;}};
             $('#venture-list').onsubmit=async event=>{const form=event.target.closest('[data-venture-revenue]');if(!form)return;event.preventDefault();const values=Object.fromEntries(new FormData(form));try{await api(`/api/ventures/${form.dataset.ventureRevenue}/revenue`,{method:'POST',body:JSON.stringify({amountCents:Math.round(Number(values.amount)*100),source:values.source,externalReference:values.reference})});await refreshVentures();}catch(error){$('#venture-notice').textContent=error.message;}};
