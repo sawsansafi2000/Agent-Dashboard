@@ -284,6 +284,12 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(guideData.disclosure, 'synthetic_ai_guide');
         assert.equal(guideData.chapter, 1);
         assert.equal(guideData.history.length, 2);
+        const englishGuide = await fetch(`${baseUrl}/api/studio/guide`, {
+            method: 'POST', headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({ question: 'How do I safely start my first agent team?', language: 'en' }),
+        });
+        assert.equal(englishGuide.status, 201);
+        assert.match((await englishGuide.json()).answer, /safely|revenue|agent/i);
         const studioAgentCreate = await fetch(`${baseUrl}/api/studio/agents`, {
             method: 'POST', headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
             body: JSON.stringify({ name: 'Mara Sales', role: 'Qualifizierte Vertriebsanfragen', autonomyLevel: 'approved', objective: 'Qualifizierte Anfragen strukturieren und an den Nutzer zur Freigabe übergeben.' }),

@@ -2865,9 +2865,17 @@ function guideChapterFor(question) {
     return 0;
 }
 
-function guideAnswerFor(question) {
+function guideAnswerFor(question, language = 'de') {
     const chapter = guideChapterFor(question);
-    const chapters = [
+    const english = language === 'en';
+    const chapters = english ? [
+        'Let us start safely: define a concrete goal, a success measure and stop criteria. The overview then shows ideas, active agents, projects and verified revenue in one place.',
+        'Under AI team you can instantiate individual roles or the complete workforce. Give each agent a concrete mission; planning steps and results appear in activity.',
+        'Describe a system in the builder with inputs, outputs, limits and tests. The code agent can prepare a safe draft, while production changes remain review-gated.',
+        'Venture revenue counts only after external proof. First define target customers, offer and pilot. Then proceed through consent, sale, payment, delivery and the 30/70 split.',
+        'For video, social media and courses, the system prepares briefings, scripts, chapters and approvals. A connected production provider is only needed for external rendering or publishing.',
+        'Safety stays simple: plan locally and require documented consent and approval externally. Money, personal data, publishing and risky changes remain visible and traceable.',
+    ] : [
         'Lass uns am sichersten Punkt beginnen: Formuliere ein konkretes Ziel, definiere Erfolg und Abbruchkriterien. In der Übersicht siehst du danach Ideen, aktive Agenten, Projekte und verifizierte Umsätze auf einer Fläche.',
         'Sehr gern. Unter KI-Mitarbeiter findest du 60 Rollen. Du kannst einzelne Rollen instanziieren oder die vollständige Belegschaft anlegen. Gib anschließend jedem Agenten einen konkreten Auftrag; seine Schritte und Ergebnisse erscheinen in der Aktivität.',
         'Für ein eigenes System wechselst du in Apps und Systeme bauen. Beschreibe Eingaben, Ausgabe, Grenzen und Tests. Danach kann der Code-Agent einen Entwurf erzeugen. Änderungen werden erst nach Prüfungen und Freigabe produktiv.',
@@ -2889,8 +2897,9 @@ app.get('/api/studio/guide', requireUser, async (req, res, next) => {
 app.post('/api/studio/guide', requireUser, async (req, res, next) => {
     try {
         const question = typeof req.body?.question === 'string' ? req.body.question.trim() : '';
-        if (question.length < 3 || question.length > 2000) return res.status(400).json({ error: 'Frage muss zwischen 3 und 2000 Zeichen lang sein.' });
-        const response = guideAnswerFor(question);
+        const language = req.body?.language === 'en' ? 'en' : 'de';
+        if (question.length < 3 || question.length > 2000) return res.status(400).json({ error: language === 'en' ? 'Question must contain 3 to 2000 characters.' : 'Frage muss zwischen 3 und 2000 Zeichen lang sein.' });
+        const response = guideAnswerFor(question, language);
         const now = Date.now();
         await transaction(async tx => {
             await tx.run('INSERT INTO portal_studio_guide_messages(user_id,role,message,created_at) VALUES(?,?,?,?)', req.portalUser.id, 'user', question, now);

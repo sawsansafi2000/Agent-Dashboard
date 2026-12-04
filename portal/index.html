@@ -164,7 +164,8 @@
         .guide-transcript { max-height:190px;overflow:auto;margin-top:12px;padding:12px;border:1px solid #24352c;border-radius:9px;background:#09110f; }
         .guide-message { margin:7px 0;padding:9px 11px;border-radius:9px;background:#132119;font-size:12px;line-height:1.55; }
         .guide-message.user { margin-left:35px;background:#1b2a48; }
-        .guide-question { display:grid;grid-template-columns:1fr auto;gap:8px;margin-top:10px; }
+        .guide-question { display:grid;grid-template-columns:140px 1fr auto auto;gap:8px;margin-top:10px; }
+        @media(max-width:700px){.guide-question{grid-template-columns:1fr}.guide-question button{width:100%}}
         .guide-question input { margin:0; }
         .call-meta { display:flex;justify-content:space-between;gap:10px;color:#91a399;font-size:10px; }
         @keyframes talk { 50%{transform:scale(1.035);filter:drop-shadow(0 0 18px #72d9a166)} }
@@ -295,7 +296,7 @@
                     <section class="call-person" id="guide-person"><video class="guide-stock-video" id="guide-stock-video" src="https://videos.pexels.com/video-files/7643607/7643607-uhd_1440_2732_25fps.mp4" muted loop playsinline preload="metadata" aria-label="Lizenzierter menschlicher Präsentationsavatar"></video><div class="guide-stock-shade"></div><div class="call-meta"><span>● NV Guide · KI-Assistent</span><span id="guide-call-state">Bereit</span></div><h3 style="text-align:center;margin-top:220px">Dein persönlicher System-Guide</h3><p style="text-align:center;font-size:11px">Menschliche Videofigur, KI-Antworten, synchronisierte Präsentation.</p><div class="guide-emotions guide-call-persona"><button class="secondary" type="button" data-guide-emotion="neutral">Neutral</button><button class="secondary" type="button" data-guide-emotion="warm">Warm</button><button class="secondary" type="button" data-guide-emotion="focused">Fokussiert</button><button class="secondary" type="button" data-guide-emotion="celebrate">Erfolg</button></div><video class="self-video" id="guide-self-video" autoplay muted playsinline></video></section>
                     <section class="presentation" aria-live="polite"><div class="eyebrow" id="guide-slide-label">01 / 06</div><h3 id="guide-title">Willkommen im Agent Command Center</h3><div id="guide-captions" class="guide-captions"></div><div class="presentation-progress"><span id="guide-progress" style="width:16.6%"></span></div><div class="guide-controls"><button id="guide-play" type="button">Präsentation starten</button><button class="secondary" id="guide-pause" type="button">Pause</button><button class="secondary" id="guide-next" type="button">Nächste Folie</button><button class="secondary" id="guide-camera" type="button">Meine Kamera einschalten</button><button class="secondary" id="guide-3d" type="button">Menschenvideo starten</button></div></section>
                 </div>
-                <form class="guide-question" id="guide-question-form"><input id="guide-question" minlength="3" maxlength="2000" required placeholder="Frage mich etwas zum System oder zu deinem nächsten Schritt"><button type="submit">Senden</button><button class="secondary" id="guide-mic" type="button">Mikrofon</button></form><div class="notice" id="guide-notice"></div>
+                <form class="guide-question" id="guide-question-form"><select id="guide-language" aria-label="Guide-Sprache"><option value="de">Deutsch</option><option value="en">English</option></select><input id="guide-question" minlength="3" maxlength="2000" required placeholder="Frage mich etwas zum System oder zu deinem nächsten Schritt"><button type="submit">Senden</button><button class="secondary" id="guide-mic" type="button">Mikrofon</button></form><div class="notice" id="guide-notice"></div>
                 <div id="guide-transcript" class="guide-transcript" aria-live="polite"></div><div id="guide-chapters" class="guide-chapters"></div>
                 <div class="disclaimer">Die menschlich aussehende Videofigur stammt aus lizenziertem Pexels-Stockmaterial von MART PRODUCTION. Sie ist bewusst stumm und wird nicht als reale Person oder Sprecherin dargestellt; die KI-Antworten werden getrennt über den Browser gesprochen. Stockmaterial: <a href="https://www.pexels.com/video/a-beautiful-businesswoman-talking-7643607/" target="_blank" rel="noopener">Pexels 7643607</a>. Kamera und Mikrofon werden nur nach deinem Klick angefragt.</div></article>
             </section>
@@ -1100,12 +1101,13 @@
         function speakWithNvModel(text) {
             if (!('speechSynthesis' in window)) { $('#guide-notice').textContent = 'Dieser Browser bietet keine lokale/OS-basierte Sprachausgabe.'; return; }
             speechSynthesis.cancel();
-            const utterance = new SpeechSynthesisUtterance(text); utterance.lang = 'de-DE'; utterance.rate = 0.97;
+            const utterance = new SpeechSynthesisUtterance(text); utterance.lang = $('#guide-language').value === 'en' ? 'en-US' : 'de-DE'; utterance.rate = 0.97;
             const stockVideo = $('#guide-stock-video');
             const finish = () => { stockVideo?.pause(); $('#guide-person').classList.remove('speaking'); $('#guide-call-state').textContent = 'Bereit'; };
             utterance.onboundary = event => { if (stockVideo && event.charIndex % 2 === 0 && stockVideo.paused) stockVideo.play().catch(() => {}); };
             utterance.onend = finish; utterance.onerror = finish;
             stockVideo?.play().catch(() => {});
+            stockVideo.playbackRate = 0.92;
             $('#guide-person').classList.add('speaking'); $('#guide-call-state').textContent = 'Erklärt …';
             speechSynthesis.speak(utterance);
         }
@@ -1189,7 +1191,7 @@
                 if (!question) return;
                 const button = event.currentTarget.querySelector('button[type="submit"]'); button.disabled = true;
                 try {
-                    const result = await api('/api/studio/guide', { method: 'POST', body: JSON.stringify({ question }) });
+                    const result = await api('/api/studio/guide', { method: 'POST', body: JSON.stringify({ question, language: $('#guide-language').value }) });
                     renderGuide(Number(result.chapter || guideIndex), false);
                     $('#guide-captions').textContent = result.answer;
                     speakWithNvModel(result.answer);
@@ -1201,7 +1203,7 @@
             $('#guide-mic').hidden = !Recognition;
             $('#guide-mic').onclick = () => {
                 if (!Recognition) return;
-                const recognition = new Recognition(); recognition.lang = 'de-DE'; recognition.interimResults = false;
+                const recognition = new Recognition(); recognition.lang = $('#guide-language').value === 'en' ? 'en-US' : 'de-DE'; recognition.interimResults = false;
                 recognition.onresult = event => { $('#guide-question').value = event.results[0][0].transcript; $('#guide-question-form').requestSubmit(); };
                 recognition.onerror = () => { $('#guide-notice').textContent = 'Spracherkennung nicht verfügbar oder Berechtigung abgelehnt.'; };
                 $('#guide-call-state').textContent = 'Ich höre zu …'; recognition.start();
