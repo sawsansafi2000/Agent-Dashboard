@@ -52,6 +52,9 @@ jobs:
       - name: Deploy trusted main revision
         run: |
           set -euo pipefail
+          docker builder prune --all --force
+          docker image prune --all --force
+          find /opt/actions-runner/_diag -type f -mtime +1 -delete
           test -f /opt/agent-dashboard/.env
           test -f /opt/agent-dashboard/compose.yaml
           git archive HEAD | docker run --rm -i --user 0 \
