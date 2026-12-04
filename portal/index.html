@@ -215,7 +215,8 @@
                 <article class="card"><div class="studio-toolbar"><div><h2>Was die Agenten erledigt haben</h2><p>Jede Code-Aufgabe, jeder Social-Entwurf und jede Venture-Änderung inklusive Ergebnis und Lösungsinhalt.</p></div><button class="secondary" id="activity-refresh" type="button">Aktualisieren</button></div><div id="activity-list" class="activity-list"><p>Noch keine Aktivität.</p></div></article>
             </section>
             <section class="studio-module" data-module="team" hidden>
-                <article class="card"><h2>Digitale KI-Mitarbeiter</h2><p>Rollen mit klarer Aufgabe und Autonomiestufe erstellen. Externe Kontakte und Veröffentlichungen bleiben freigabepflichtig; das System erstellt nicht ungeprüft immer mehr Agenten.</p><form id="agent-form" class="studio-form-grid"><label>Name<input name="name" minlength="2" maxlength="80" required placeholder="z. B. Laura Sales"></label><label>Rolle<input name="role" minlength="3" maxlength="120" required placeholder="z. B. Vertriebsqualifizierung"></label><label>Autonomie<select name="autonomyLevel"><option value="suggest">Nur Vorschläge</option><option value="approved">Nur genehmigte Aktionen</option><option value="supervised">Beaufsichtigte Ausführung</option></select></label><label>Langfristiges Ziel<input name="objective" minlength="10" maxlength="1000" required placeholder="Welche messbare Aufgabe soll der Mitarbeiter übernehmen?"></label><button type="submit">Digitalen Mitarbeiter erstellen</button></form><div id="agent-notice" class="notice"></div></article>
+                <article class="card"><h2>Digitale KI-Mitarbeiter</h2><p>Rollen mit klarer Aufgabe und Autonomiestufe erstellen. Die Belegschaft skaliert dynamisch nach bestätigter Rolle, Budget, Queue und Infrastrukturkapazität; externe Kontakte und Veröffentlichungen bleiben freigabepflichtig.</p><form id="agent-form" class="studio-form-grid"><label>Name<input name="name" minlength="2" maxlength="80" required placeholder="z. B. Laura Sales"></label><label>Rolle<input name="role" minlength="3" maxlength="120" required placeholder="z. B. Vertriebsqualifizierung"></label><label>Autonomie<select name="autonomyLevel"><option value="suggest">Nur Vorschläge</option><option value="approved">Nur genehmigte Aktionen</option><option value="supervised">Beaufsichtigte Ausführung</option></select></label><label>Langfristiges Ziel<input name="objective" minlength="10" maxlength="1000" required placeholder="Welche messbare Aufgabe soll der Mitarbeiter übernehmen?"></label><button type="submit">Digitalen Mitarbeiter erstellen</button></form><div id="agent-notice" class="notice"></div></article>
+                <article class="card"><div class="studio-toolbar"><div><h3>Verfügbare Kernrollen</h3><p>Die ursprüngliche, dokumentierte Vierer-Pipeline plus wiederhergestellte operative Spezialrollen. Rollen können in der aktuellen Infrastruktur mehrfach instanziiert werden.</p></div></div><div id="role-catalog" class="agent-grid"></div></article>
                 <div id="agent-grid" class="agent-grid"></div>
             </section>
             <section class="studio-module" data-module="builder" hidden>
@@ -1017,6 +1018,16 @@
         function renderActivity(items) {
             $('#activity-list').innerHTML = items.length ? items.map(item => `<article class="activity-item"><span class="activity-dot"></span><div><strong>${escapeHtml(item.agent)} · ${escapeHtml(item.title)}</strong><p>${escapeHtml(item.summary || '')}</p>${item.output ? `<details><summary>Lösung / Ergebnis</summary><pre>${escapeHtml(typeof item.output === 'string' ? item.output : JSON.stringify(item.output, null, 2))}</pre></details>` : ''}</div><span class="studio-status">${escapeHtml(item.status)}</span></article>`).join('') : '<p>Noch keine Agentenaktivität vorhanden. Starte eine Code-Aufgabe, Idee, Social-Entwurf oder ein Venture.</p>';
         }
+        function renderRoleCatalog(items) {
+            $('#role-catalog').innerHTML = items.map(role => `<article class="agent-card"><h3>${escapeHtml(role.name)}</h3><p>${escapeHtml(role.objective)}</p><button class="secondary" type="button" data-add-role="${escapeHtml(role.name)}" data-role-objective="${escapeHtml(role.objective)}" data-role-title="${escapeHtml(role.role)}">Rolle instanziieren</button></article>`).join('');
+            document.querySelectorAll('[data-add-role]').forEach(button => button.addEventListener('click', async () => {
+                $('#agent-form').elements.name.value = button.dataset.addRole;
+                $('#agent-form').elements.role.value = button.dataset.roleTitle;
+                $('#agent-form').elements.objective.value = button.dataset.roleObjective;
+                showStudioModule('team');
+                $('#agent-form').scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }));
+        }
         function renderAgents(items) {
             $('#agent-grid').innerHTML = items.length ? items.map(agent => `<article class="agent-card"><div class="studio-toolbar"><h3>${escapeHtml(agent.name)}</h3><span class="studio-status">${escapeHtml(agent.status)}</span></div><p><strong>${escapeHtml(agent.role)}</strong></p><p>${escapeHtml(agent.objective)}</p><small>Autonomie: ${escapeHtml(agent.autonomyLevel)} · Erstellt ${new Date(agent.createdAt).toLocaleString('de-DE')}</small></article>`).join('') : '<article class="card"><p>Noch keine digitalen Mitarbeiter. Erstelle oben eine kontrollierte Rolle.</p></article>';
         }
@@ -1029,9 +1040,9 @@
         function renderPolicy(policy) {
             const items = [
                 ['Region', policy.region], ['Primärsprache', policy.language.toUpperCase()], ['Mindestalter', `${policy.minimumAge} Jahre`],
-                ['Parallele Agenten', policy.maxParallelAgents], ['Externer Kontakt', 'Dokumentierte Einwilligung'],
+                ['Parallele Agenten', policy.maxParallelAgents === 'auto' ? 'Dynamisch nach Kapazität' : policy.maxParallelAgents], ['Externer Kontakt', 'Dokumentierte Einwilligung'],
                 ['Veröffentlichung', 'Immer Nutzerfreigabe'], ['Geldbewegung', 'Immer Nutzerfreigabe'],
-                ['KI-Avatar', 'Kennzeichnung verpflichtend'], ['Agentenvermehrung', 'Nicht automatisch'],
+                ['KI-Avatar', 'Kennzeichnung verpflichtend'], ['Agentenvermehrung', 'Adaptiv und budgetsicher'],
             ];
             $('#policy-grid').innerHTML = items.map(([label,value]) => `<div class="policy-item"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`).join('');
         }
@@ -1042,6 +1053,7 @@
             studioData = await api('/api/studio');
             renderActivity(studioData.activity);
             renderAgents(studioData.agents);
+            renderRoleCatalog(studioData.roleCatalog || []);
             renderProductions(studioData.productions);
             renderIntegrations(studioData.providers);
             renderPolicy(studioData.policy);
