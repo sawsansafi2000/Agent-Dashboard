@@ -195,7 +195,7 @@ test('public portal generates local templates and fulfills paid workflow access 
     try {
         await waitForHealth();
         const migration = await getDatabaseRow(databasePath, 'SELECT MAX(version) AS version FROM portal_schema_migrations');
-        assert.equal(migration.version, 10);
+        assert.equal(migration.version, 11);
         const home = await fetch(baseUrl);
         assert.equal(home.status, 200);
         assert.match(await home.text(), /Konto erstellen/);
@@ -270,6 +270,12 @@ test('public portal generates local templates and fulfills paid workflow access 
             body: JSON.stringify({ name: 'Mara Sales', role: 'Qualifizierte Vertriebsanfragen', autonomyLevel: 'approved', objective: 'Qualifizierte Anfragen strukturieren und an den Nutzer zur Freigabe übergeben.' }),
         });
         assert.equal(studioAgentCreate.status, 201);
+        const agentRunCreate = await fetch(`${baseUrl}/api/studio/agents/${(await studioAgentCreate.clone().json()).agent.id}/run`, {
+            method: 'POST', headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({ mission: 'Strukturiere einen sicheren Pilot für einen neuen SaaS-Vertrieb.' }),
+        });
+        assert.equal(agentRunCreate.status, 201);
+        assert.equal((await agentRunCreate.json()).run.status, 'completed');
         const studioProductionCreate = await fetch(`${baseUrl}/api/studio/productions`, {
             method: 'POST', headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
             body: JSON.stringify({ kind: 'custom_app', title: 'Kundenportal', brief: 'Ein sicheres Kundenportal mit Anmeldung, Projekten und Freigaben erstellen.' }),

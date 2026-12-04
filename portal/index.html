@@ -1073,7 +1073,15 @@
             }));
         }
         function renderAgents(items) {
-            $('#agent-grid').innerHTML = items.length ? items.map(agent => `<article class="agent-card"><div class="studio-toolbar"><h3>${escapeHtml(agent.name)}</h3><span class="studio-status">${escapeHtml(agent.status)}</span></div><p><strong>${escapeHtml(agent.role)}</strong></p><p>${escapeHtml(agent.objective)}</p><small>Autonomie: ${escapeHtml(agent.autonomyLevel)} · Erstellt ${new Date(agent.createdAt).toLocaleString('de-DE')}</small></article>`).join('') : '<article class="card"><p>Noch keine digitalen Mitarbeiter. Erstelle oben eine kontrollierte Rolle.</p></article>';
+            $('#agent-grid').innerHTML = items.length ? items.map(agent => `<article class="agent-card"><div class="studio-toolbar"><h3>${escapeHtml(agent.name)}</h3><span class="studio-status">${escapeHtml(agent.status)}</span></div><p><strong>${escapeHtml(agent.role)}</strong></p><p>${escapeHtml(agent.objective)}</p><form data-agent-run="${agent.id}"><textarea name="mission" minlength="10" maxlength="4000" required placeholder="Konkreten kontrollierten Auftrag an diesen Agenten formulieren"></textarea><button type="submit">Auftrag ausführen</button><div class="notice" data-agent-notice></div></form><small>Autonomie: ${escapeHtml(agent.autonomyLevel)} · Erstellt ${new Date(agent.createdAt).toLocaleString('de-DE')}</small></article>`).join('') : '<article class="card"><p>Noch keine digitalen Mitarbeiter. Erstelle oben eine kontrollierte Rolle.</p></article>';
+            document.querySelectorAll('[data-agent-run]').forEach(form => form.onsubmit = async event => {
+                event.preventDefault();
+                const notice = form.querySelector('[data-agent-notice]');
+                const button = form.querySelector('button'); button.disabled = true;
+                try { const result = await api(`/api/studio/agents/${form.dataset.agentRun}/run`, { method: 'POST', body: JSON.stringify({ mission: new FormData(form).get('mission') }) }); notice.className = 'notice ok'; notice.textContent = result.run.result.summary; form.reset(); await refreshStudio(); }
+                catch (error) { notice.className = 'notice'; notice.textContent = error.message; }
+                finally { button.disabled = false; }
+            });
         }
         function renderProductions(items) {
             const html = items.length ? items.map(item => `<article class="agent-card"><div class="studio-toolbar"><h3>${escapeHtml(item.title)}</h3><span class="studio-status ${escapeHtml(item.status)}">${escapeHtml(item.status)}</span></div><p><strong>${escapeHtml(item.kind)}</strong></p><p>${escapeHtml(item.brief)}</p>${item.output?.nextStep ? `<div class="disclaimer">${escapeHtml(item.output.nextStep)}</div>` : ''}</article>`).join('') : '<article class="card"><p>Noch keine Produktion geplant.</p></article>';

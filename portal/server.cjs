@@ -1583,7 +1583,7 @@ app.post('/api/auth/logout', async (req, res, next) => {
 
 app.get('/api/account/export', requireUser, async (req, res, next) => {
     try {
-        const [ideas, workflows, businessSales, socialDrafts, marketBenchmarks, validationActions, codeTasks, ventures, ventureRevenue, studioAgents, studioProductions, orders, invoices, subscriptions, usage] = await Promise.all([
+        const [ideas, workflows, businessSales, socialDrafts, marketBenchmarks, validationActions, codeTasks, ventures, ventureRevenue, studioAgents, studioProductions, studioAgentRuns, orders, invoices, subscriptions, usage] = await Promise.all([
             all('SELECT input_json, idea_json, created_at FROM portal_ideas WHERE user_id = ? ORDER BY id', req.portalUser.id),
             all('SELECT input_json, workflow_json, created_at FROM portal_workflows WHERE user_id = ? ORDER BY id', req.portalUser.id),
             all('SELECT idea_id, amount_minor, currency, created_at FROM portal_business_sales WHERE user_id = ? ORDER BY id', req.portalUser.id),
@@ -1607,6 +1607,8 @@ app.get('/api/account/export', requireUser, async (req, res, next) => {
                  FROM portal_studio_agents WHERE user_id = ? ORDER BY id`, req.portalUser.id),
             all(`SELECT kind, title, status, brief, output_json AS outputJson, created_at AS createdAt, updated_at AS updatedAt
                  FROM portal_studio_productions WHERE user_id = ? ORDER BY id`, req.portalUser.id),
+            all(`SELECT agent_id AS agentId, mission, status, result_json AS resultJson, created_at AS createdAt, completed_at AS completedAt
+                 FROM portal_studio_agent_runs WHERE user_id = ? ORDER BY id`, req.portalUser.id),
             all('SELECT product_id, amount_total, currency, fulfillment_status, created_at FROM portal_orders WHERE user_id = ? ORDER BY id', req.portalUser.id),
             all('SELECT invoice_number, status, amount_due, amount_paid, currency, hosted_invoice_url, invoice_pdf, created_at FROM portal_invoices WHERE user_id = ? ORDER BY created_at DESC', req.portalUser.id),
             all('SELECT product_id, status, current_period_end, updated_at FROM portal_subscriptions WHERE user_id = ? ORDER BY updated_at DESC', req.portalUser.id),
@@ -1639,6 +1641,7 @@ app.get('/api/account/export', requireUser, async (req, res, next) => {
             ventureRevenue,
             studioAgents,
             studioProductions,
+            studioAgentRuns,
             orders,
             invoices,
             subscriptions,
@@ -2799,9 +2802,13 @@ app.delete('/api/code-agent/tasks/:taskId', requireUser, async (req, res, next) 
 app.get('/api/studio', requireUser, async (req, res, next) => {
 
     try {
-        const [agents, productions, codeTasks, socialDrafts, ventures] = await Promise.all([
+        const [agents, agentRuns, productions, codeTasks, socialDrafts, ventures] = await Promise.all([
             all(`SELECT id, name, role, status, autonomy_level AS autonomyLevel, objective, created_at AS createdAt
                  FROM portal_studio_agents WHERE user_id = ? ORDER BY updated_at DESC LIMIT 50`, req.portalUser.id),
+            all(`SELECT r.id, r.agent_id AS agentId, a.name AS agentName, r.mission, r.status, r.result_json AS resultJson,
+                        r.created_at AS createdAt, r.completed_at AS completedAt
+                 FROM portal_studio_agent_runs r JOIN portal_studio_agents a ON a.id=r.agent_id
+                 WHERE r.user_id = ? ORDER BY r.created_at DESC LIMIT 100`, req.portalUser.id),
             all(`SELECT id, kind, title, status, brief, output_json AS outputJson, created_at AS createdAt, updated_at AS updatedAt
                  FROM portal_studio_productions WHERE user_id = ? ORDER BY updated_at DESC LIMIT 100`, req.portalUser.id),
             all(`SELECT id, title, status, summary, result, created_at AS createdAt
@@ -2811,6 +2818,11 @@ app.get('/api/studio', requireUser, async (req, res, next) => {
             all(`SELECT id, name, stage, updated_at AS updatedAt FROM portal_ventures WHERE user_id = ? ORDER BY updated_at DESC LIMIT 50`, req.portalUser.id),
         ]);
         const activity = [];
+        for (const run of agentRuns) {
+            let result = null; try { result = JSON.parse(run.resultJson); } catch {}
+            activity.push({ id: `agent-run-${run.id}`, agent: run.agentName, type: 'agent', title: run.mission, status: run.status,
+                summary: result?.summary || 'Der kontrollierte Agentenauftrag wurde gespeichert.', output: result, createdAt: run.completedAt || run.createdAt });
+        }
         for (const task of codeTasks) activity.push({ id: `code-${task.id}`, agent: 'Code-Agent', type: 'code', title: task.title, status: task.status, summary: task.summary, output: task.result, createdAt: task.createdAt });
         for (const draft of socialDrafts) {
             let parsed = {}; try { parsed = JSON.parse(draft.draftJson); } catch {}
@@ -2839,7 +2851,7 @@ app.get('/api/studio', requireUser, async (req, res, next) => {
             autonomousMultiplication: 'adaptive_workforce',
             workforcePolicy: 'Agenten werden aus bestätigten Rollen, Budgets und Infrastrukturkapazität erzeugt; keine feste Obergrenze von 3 parallelen Agenten.',
         };
-        res.json({ agents, roleCatalog, roleGroups: agentGroups, productions: productions.map(item => ({ ...item, output: item.outputJson ? JSON.parse(item.outputJson) : null })), activity: activity.slice(0, 100), providers, policy });
+        res.json({ agents, agentRuns: agentRuns.map(run => ({ ...run, result: run.resultJson ? JSON.parse(run.resultJson) : null })), roleCatalog, roleGroups: agentGroups, productions: productions.map(item => ({ ...item, output: item.outputJson ? JSON.parse(item.outputJson) : null })), activity: activity.slice(0, 100), providers, policy });
     } catch (error) { next(error); }
 });
 
@@ -2873,6 +2885,42 @@ app.post('/api/studio/agents', requireUser, async (req, res) => {
     const now = Date.now();
     const result = await run(`INSERT INTO portal_studio_agents(user_id,name,role,status,autonomy_level,objective,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)`, req.portalUser.id, name, role, 'ready', autonomyLevel, objective, now, now);
     res.status(201).json({ agent: { id: result.lastID, name, role, status: 'ready', autonomyLevel, objective, createdAt: now } });
+});
+
+app.post('/api/studio/agents/:agentId/run', requireUser, async (req, res, next) => {
+    try {
+        const agentId = Number(req.params.agentId);
+        const mission = typeof req.body?.mission === 'string' ? req.body.mission.trim() : '';
+        if (!Number.isSafeInteger(agentId) || mission.length < 10 || mission.length > 4000) return res.status(400).json({ error: 'Agent oder Auftrag ist ungültig.' });
+        const agent = await get('SELECT id,name,role,status,autonomy_level AS autonomyLevel,objective FROM portal_studio_agents WHERE id=? AND user_id=?', agentId, req.portalUser.id);
+        if (!agent) return res.status(404).json({ error: 'Agent wurde nicht gefunden.' });
+        if (agent.status !== 'ready') return res.status(409).json({ error: 'Agent ist für diesen Lauf nicht bereit.' });
+        const now = Date.now();
+        const result = {
+            summary: `${agent.name} hat den kontrollierten Arbeitsauftrag strukturiert.`,
+            role: agent.role,
+            autonomyLevel: agent.autonomyLevel,
+            objective: agent.objective,
+            mission,
+            steps: [
+                `Ziel und Erfolgskriterium für „${mission}“ festlegen.`,
+                'Vorhandene interne Evidenz, Dateien, Freigaben und Abhängigkeiten sammeln.',
+                'Kleinen testbaren Teilauftrag erstellen und gegen Leitplanken prüfen.',
+                'Ergebnis, Risiken und offene Entscheidungen transparent zur Freigabe vorlegen.',
+            ],
+            approvalRequired: ['Externe Kontakte, Veröffentlichung, Geld, personenbezogene Daten und risikoreiche Änderungen benötigen weiterhin explizite Freigabe.'],
+            nextAction: 'Auftrag in Code-, Workflow-, Venture- oder Produktionsmodul mit konkreten Dateien und Tests ausführen.',
+            executionMode: 'local_controlled_plan',
+        };
+        const run = await transaction(async tx => {
+            await tx.run("UPDATE portal_studio_agents SET status='working', updated_at=? WHERE id=? AND user_id=?", now, agentId, req.portalUser.id);
+            const inserted = await tx.run(`INSERT INTO portal_studio_agent_runs(user_id,agent_id,mission,status,result_json,created_at,completed_at) VALUES(?,?,?,?,?,?,?)`,
+                req.portalUser.id, agentId, mission, 'completed', JSON.stringify(result), now, now);
+            await tx.run("UPDATE portal_studio_agents SET status='ready', updated_at=? WHERE id=? AND user_id=?", now, agentId, req.portalUser.id);
+            return { id: inserted.lastID, agentId, mission, status: 'completed', result, createdAt: now, completedAt: now };
+        });
+        res.status(201).json({ run });
+    } catch (error) { next(error); }
 });
 
 app.post('/api/studio/productions', requireUser, async (req, res) => {
@@ -3261,6 +3309,18 @@ const schema = `
         updated_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS portal_studio_agents_owner ON portal_studio_agents(user_id, updated_at DESC);
+    CREATE TABLE IF NOT EXISTS portal_studio_agent_runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        agent_id INTEGER NOT NULL REFERENCES portal_studio_agents(id) ON DELETE CASCADE,
+        mission TEXT NOT NULL CHECK(length(mission) BETWEEN 10 AND 4000),
+        status TEXT NOT NULL CHECK(status IN ('running','completed','failed','waiting_approval')),
+        result_json TEXT NOT NULL DEFAULT '{}',
+        created_at INTEGER NOT NULL,
+        completed_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS portal_studio_agent_runs_owner ON portal_studio_agent_runs(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS portal_studio_agent_runs_agent ON portal_studio_agent_runs(agent_id, created_at DESC);
     CREATE TABLE IF NOT EXISTS portal_studio_productions (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
@@ -3344,6 +3404,9 @@ db.exec(schema, error => {
             }
             if (!versions.has(10)) {
                 await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', 10, Date.now());
+            }
+            if (!versions.has(11)) {
+                await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', 11, Date.now());
             }
         });
         await cleanupExpiredData();
