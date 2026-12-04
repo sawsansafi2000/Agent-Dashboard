@@ -155,6 +155,8 @@
         .presentation ul { display:grid;gap:10px;padding-left:20px;color:#c7d6cb;line-height:1.6; }
         .presentation-progress { height:4px;margin-top:18px;border-radius:4px;background:#23362b;overflow:hidden; }
         .presentation-progress span { display:block;height:100%;background:#72d9a1;transition:width .3s; }
+        .guide-emotions { display:flex;gap:6px;flex-wrap:wrap;margin-top:8px; }
+        .guide-emotions button { min-height:32px;padding:6px 9px;font-size:10px; }
         .guide-transcript { max-height:190px;overflow:auto;margin-top:12px;padding:12px;border:1px solid #24352c;border-radius:9px;background:#09110f; }
         .guide-message { margin:7px 0;padding:9px 11px;border-radius:9px;background:#132119;font-size:12px;line-height:1.55; }
         .guide-message.user { margin-left:35px;background:#1b2a48; }
@@ -286,7 +288,7 @@
             <section class="studio-module" data-module="guide" hidden>
                 <article class="card"><div class="studio-toolbar"><div><div class="eyebrow">Interaktiver KI-Videoassistent</div><h2>NV Guide · Gespräch, Präsentation und Begleitung</h2><p>Sprich oder schreibe mit dem Guide. Er erklärt das System in natürlicher Sprache, wechselt gleichzeitig die Präsentationsfolie und merkt sich den Verlauf.</p></div><span class="studio-status">KI-Offenlegung aktiv</span></div>
                 <div class="guide-call-grid">
-                    <section class="call-person" id="guide-person"><div class="call-meta"><span>● NV Guide · KI-Assistent</span><span id="guide-call-state">Bereit</span></div><div class="avatar-visual" id="guide-avatar" data-renderer="3d" aria-label="Lokal gerenderter 3D-KI-Navigator"><div class="avatar-shoulders"></div><div class="avatar-face"><span class="avatar-eye left"></span><span class="avatar-eye right"></span><span class="avatar-mouth"></span></div></div><h3 style="text-align:center">Dein persönlicher System-Guide</h3><p style="text-align:center;font-size:11px">Schulung, Umsetzungstipps, Fragen und langfristige Begleitung.</p><video class="self-video" id="guide-self-video" autoplay muted playsinline></video></section>
+                    <section class="call-person" id="guide-person"><div class="call-meta"><span>● NV Guide · KI-Assistent</span><span id="guide-call-state">Bereit</span></div><div class="avatar-visual" id="guide-avatar" data-renderer="3d" aria-label="Lokal gerenderter 3D-KI-Navigator"><div class="avatar-shoulders"></div><div class="avatar-face"><span class="avatar-eye left"></span><span class="avatar-eye right"></span><span class="avatar-mouth"></span></div></div><h3 style="text-align:center">Dein persönlicher System-Guide</h3><p style="text-align:center;font-size:11px">Schulung, Umsetzungstipps, Fragen und langfristige Begleitung.</p><div class="guide-emotions"><button class="secondary" type="button" data-guide-emotion="neutral">Neutral</button><button class="secondary" type="button" data-guide-emotion="warm">Warm</button><button class="secondary" type="button" data-guide-emotion="focused">Fokussiert</button><button class="secondary" type="button" data-guide-emotion="celebrate">Erfolg</button></div><video class="self-video" id="guide-self-video" autoplay muted playsinline></video></section>
                     <section class="presentation" aria-live="polite"><div class="eyebrow" id="guide-slide-label">01 / 06</div><h3 id="guide-title">Willkommen im Agent Command Center</h3><div id="guide-captions" class="guide-captions"></div><div class="presentation-progress"><span id="guide-progress" style="width:16.6%"></span></div><div class="guide-controls"><button id="guide-play" type="button">Präsentation starten</button><button class="secondary" id="guide-pause" type="button">Pause</button><button class="secondary" id="guide-next" type="button">Nächste Folie</button><button class="secondary" id="guide-camera" type="button">Meine Kamera einschalten</button><button class="secondary" id="guide-3d" type="button">3D-Tiefenmodus: Aktiv</button></div></section>
                 </div>
                 <form class="guide-question" id="guide-question-form"><input id="guide-question" minlength="3" maxlength="2000" required placeholder="Frage mich etwas zum System oder zu deinem nächsten Schritt"><button type="submit">Senden</button><button class="secondary" id="guide-mic" type="button">Mikrofon</button></form><div class="notice" id="guide-notice"></div>
@@ -1102,6 +1104,15 @@
             $('#guide-person').classList.add('speaking'); $('#guide-call-state').textContent = `${NV_LOCAL_AVATAR_MODEL.name} spricht`;
             speechSynthesis.speak(utterance);
         }
+        function setGuideEmotion(emotion) {
+            const face = document.querySelector('.avatar-face');
+            face.dataset.emotion = emotion;
+            const mouth = face.querySelector('.avatar-mouth');
+            if (emotion === 'warm') { mouth.style.transform = 'scaleX(1.12)'; face.style.filter = 'saturate(1.08) brightness(1.04)'; }
+            else if (emotion === 'focused') { mouth.style.transform = 'scaleX(.82)'; face.style.filter = 'contrast(1.08)'; }
+            else if (emotion === 'celebrate') { mouth.style.transform = 'scale(1.2)'; face.style.filter = 'saturate(1.2) brightness(1.08)'; }
+            else { mouth.style.transform = ''; face.style.filter = ''; }
+        }
         function renderGuide(index, speak = false) {
             guideIndex = (index + guideChapters.length) % guideChapters.length;
             const [title, text] = guideChapters[guideIndex];
@@ -1160,6 +1171,7 @@
             $('#guide-play').onclick = () => renderGuide(guideIndex, true);
             $('#guide-pause').onclick = () => 'speechSynthesis' in window && speechSynthesis.cancel();
             $('#guide-next').onclick = () => renderGuide(guideIndex + 1, true);
+            document.querySelectorAll('[data-guide-emotion]').forEach(button => button.onclick = () => setGuideEmotion(button.dataset.guideEmotion));
             const guideAvatar = $('#guide-avatar');
             guideAvatar.onpointermove = event => {
                 if (guideAvatar.dataset.renderer !== '3d') return;
