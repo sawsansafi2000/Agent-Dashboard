@@ -67,10 +67,15 @@ jobs:
             --mount type=bind,src=/opt/agent-dashboard/.env,dst=/host.env,readonly \
             --entrypoint cat nv-agenten:latest /host.env > "$env_file"
           chmod 600 "$env_file"
+          docker build -f - -t nv-agenten:latest /opt/agent-dashboard <<'DOCKERFILE'
+          FROM nv-agenten:latest
+          USER root
+          COPY --chown=node:node portal /app/portal
+          COPY --chown=node:node public /app/public
+          USER node
+          DOCKERFILE
           docker compose --project-directory /opt/agent-dashboard --env-file "$env_file" \
-            -f /opt/agent-dashboard/compose.yaml build app portal caddy
-          docker compose --project-directory /opt/agent-dashboard --env-file "$env_file" \
-            -f /opt/agent-dashboard/compose.yaml up -d --remove-orphans
+            -f /opt/agent-dashboard/compose.yaml up -d --no-build --force-recreate portal portal-backup
           for attempt in $(seq 1 12); do
             if curl --fail --silent https://naturvitale.tech/live >/dev/null \
               && curl --fail --silent https://naturvitale.tech/ready >/dev/null; then
