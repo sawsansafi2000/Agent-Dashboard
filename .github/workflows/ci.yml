@@ -56,8 +56,8 @@ jobs:
           test -f /opt/agent-dashboard/compose.yaml
           git archive HEAD | docker run --rm -i --user 0 \
             --mount type=bind,src=/opt/agent-dashboard,dst=/deploy \
-            --entrypoint tar nv-agenten:latest \
-            --no-same-owner --no-same-permissions -x -C /deploy
+            --entrypoint sh nv-agenten:latest -c \
+            'rm -rf /deploy/src /deploy/agent-dashboard /deploy/portal /deploy/public /deploy/scripts /deploy/test /deploy/deploy && tar --no-same-owner --no-same-permissions -x -C /deploy'
           env_file=$(mktemp)
           trap 'rm -f "$env_file"' EXIT
           docker run --rm --user 0 \
