@@ -257,6 +257,11 @@ test('public portal generates local templates and fulfills paid workflow access 
         const unauthenticatedDashboard = await fetch(`${baseUrl}/dashboard`, { redirect: 'manual' });
         assert.equal(unauthenticatedDashboard.status, 302);
         assert.equal(unauthenticatedDashboard.headers.get('location'), '/login');
+        const loginPage = await fetch(`${baseUrl}/login`);
+        const loginHtml = await loginPage.text();
+        assert.match(loginHtml, /function renderAuth/);
+        assert.match(loginHtml, /\$\('#password-label'\)\.hidden = isVerify/);
+        assert.match(loginHtml, /\$\('#password'\)\.required = !isVerify/);
 
         const studioAgentCreate = await fetch(`${baseUrl}/api/studio/agents`, {
             method: 'POST', headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },

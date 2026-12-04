@@ -426,9 +426,9 @@
             $('#email-label').hidden = isReset;
             $('#email').hidden = isReset;
             $('#email').required = !isReset;
-            $('#password-label').hidden = !isRegister && !isReset && !isVerify;
-            $('#password').hidden = !isRegister && !isReset && !isVerify;
-            $('#password').required = isRegister || isReset;
+            $('#password-label').hidden = isVerify;
+            $('#password').hidden = isVerify;
+            $('#password').required = !isVerify;
             $('#password').autocomplete = isRegister || isReset ? 'new-password' : 'current-password';
             $('#password').minLength = isRegister || isReset ? 12 : 1;
             $('#auth-submit').textContent = isRegister ? 'Registrieren' : isReset ? 'Passwort ändern' : 'Anmelden';
