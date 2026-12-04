@@ -48,13 +48,14 @@ jobs:
     timeout-minutes: 15
     environment: production
     steps:
+      - uses: actions/checkout@v4
       - name: Deploy trusted main revision
         run: |
           set -euo pipefail
+          test -f /opt/agent-dashboard/.env
+          test -f /opt/agent-dashboard/compose.yaml
+          git archive HEAD | tar -x -C /opt/agent-dashboard
           cd /opt/agent-dashboard
-          git fetch origin main
-          git checkout main
-          git reset --hard origin/main
           docker compose build app portal caddy
           docker compose up -d --remove-orphans
           for attempt in $(seq 1 12); do
