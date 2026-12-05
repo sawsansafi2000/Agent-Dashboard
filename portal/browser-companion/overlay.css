@@ -1,0 +1,29 @@
+#naturvitale-browser-guide {
+  position: fixed;
+  z-index: 2147483647;
+  right: 20px;
+  bottom: 20px;
+  width: min(360px, calc(100vw - 40px));
+  box-sizing: border-box;
+  padding: 18px;
+  border: 1px solid #2f9e74;
+  border-radius: 14px;
+  background: #0d1b17;
+  color: #f3fff9;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, .45);
+  font: 14px/1.45 system-ui, sans-serif;
+}
+#naturvitale-browser-guide p { margin: 10px 0; }
+#naturvitale-browser-guide small { display: block; color: #b9d1c7; }
+#naturvitale-browser-guide button {
+  width: 100%;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 9px;
+  background: #39c48d;
+  color: #06130e;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}

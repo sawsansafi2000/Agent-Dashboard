@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "NaturVitale Browser-Begleiter",
+  "version": "1.0.0",
+  "description": "Begleitet offizielle Plattform-Einrichtungen ohne Passwörter, Cookies oder Sitzungsdaten auszulesen.",
+  "permissions": ["storage"],
+  "content_scripts": [
+    {
+      "matches": ["https://naturvitale.tech/dashboard"],
+      "js": ["dashboard.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://*.youtube.com/*",
+        "https://*.tiktok.com/*",
+        "https://*.instagram.com/*",
+        "https://*.facebook.com/*",
+        "https://*.x.com/*",
+        "https://*.twitter.com/*"
+      ],
+      "js": ["provider.js"],
+      "css": ["overlay.css"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_title": "NaturVitale Browser-Begleiter"
+  }
+}

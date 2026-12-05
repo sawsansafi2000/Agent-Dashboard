@@ -347,9 +347,15 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(traversal.status, 403);
         const workspaceValidation = await fetch(`${baseUrl}/api/workspace/projects/${workspaceProject.id}/validate`, { method: 'POST', headers: { cookie: firstCookie, origin: baseUrl } });
         assert.equal((await workspaceValidation.json()).files >= 1, true);
+        const companionDownload = await fetch(`${baseUrl}/assets/naturvitale-browser-companion.zip`);
+        assert.equal(companionDownload.status, 200);
+        assert.equal((await companionDownload.arrayBuffer()).byteLength > 1000, true);
         const browserTask = await fetch(`${baseUrl}/api/workspace/browser/tasks`, { method: 'POST', headers: { cookie: firstCookie, origin: baseUrl, 'content-type': 'application/json' }, body: JSON.stringify({ platform: 'youtube', goal: 'YouTube-Konto sicher verbinden' }) });
         assert.equal(browserTask.status, 201);
-        assert.equal((await browserTask.json()).task.currentStep, 'login');
+        const createdBrowserTask = (await browserTask.json()).task;
+        assert.equal(createdBrowserTask.currentStep, 'login');
+        const outOfOrderStep = await fetch(`${baseUrl}/api/workspace/browser/tasks/${createdBrowserTask.id}/advance`, { method: 'POST', headers: { cookie: firstCookie, origin: baseUrl, 'content-type': 'application/json' }, body: JSON.stringify({ step: 'consent' }) });
+        assert.equal(outOfOrderStep.status, 409);
 
         const socialOverview = await fetch(`${baseUrl}/api/social/overview`, { headers: { cookie: firstCookie } });
         assert.equal(socialOverview.status, 200);
