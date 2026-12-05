@@ -261,8 +261,12 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.match(dashboardHtml, /Video lokal rendern · 0 Credits/);
         assert.match(dashboardHtml, /Offline-Render-Hub/);
         assert.match(dashboardHtml, /nv-render-active/);
-        assert.match(dashboardHtml, /SCENE_MS = 2500/);
+        assert.match(dashboardHtml, /SCENE_MS = sceneDuration/);
         assert.match(dashboardHtml, /720 × 1280/);
+        assert.match(dashboardHtml, /local-video-profile/);
+        assert.match(dashboardHtml, /resolveLocalRenderProfile/);
+        assert.match(dashboardHtml, /local-video-style/);
+        assert.match(dashboardHtml, /local-video-scene-duration/);
         assert.match(dashboardHtml, /local-video-cancel/);
         assert.match(dashboardHtml, /local-video-preview/);
         assert.match(dashboardHtml, /local-video-audio/);
