@@ -13,6 +13,20 @@ test('social clip parser accepts bounded time ranges and rejects invalid text', 
     assert.throws(() => social.clipSegments('00:10 - 02:00'), /Keine gültigen/);
 });
 
+test('checkAccount verifies provider profile identity', async () => {
+    const oldFetch = global.fetch;
+    process.env.SOCIAL_TOKEN_ENCRYPTION_KEY = 'cd'.repeat(32);
+    global.fetch = async () => new Response(JSON.stringify({ data: { id: '42', username: 'nv' } }), { status: 200 });
+    try {
+        const tokens = { accessToken: 'token', refreshToken: null, expiresAt: Date.now() + 60_000, providerAccountId: 'old', label: 'Old' };
+        const account = { platform: 'x', expires_at: Date.now() + 60_000, token_ciphertext: social.encryptTokens(tokens) };
+        const result = await social.checkAccount(account);
+        assert.equal(result.healthy, true);
+        assert.equal(result.providerAccountId, '42');
+        assert.equal(result.label, 'nv');
+    } finally { global.fetch = oldFetch; }
+});
+
 test('Meta OAuth uses platform-specific scopes', () => {
     process.env.META_APP_ID = '123';
     process.env.META_APP_SECRET = 'secret';

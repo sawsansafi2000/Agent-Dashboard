@@ -337,6 +337,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(socialData.clips.length, 2);
         assert.ok(socialData.clips[0].progress >= 0 && socialData.clips[0].progress <= 100);
         assert.equal(socialData.providers.length, 5);
+        assert.deepEqual(socialData.accountHealth, []);
         const accountConstraint = await getDatabaseRow(databasePath, `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'portal_social_accounts'`);
         assert.match(accountConstraint.sql, /provider_account_id/);
         const deleteQueuedClip = await fetch(`${baseUrl}/api/social/clips/${socialData.clips[0].id}`, { method: 'DELETE', headers: { cookie: firstCookie, origin: baseUrl } });

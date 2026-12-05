@@ -118,6 +118,26 @@ async function refreshTokens(account) {
     return { accessToken: result.access_token, refreshToken: result.refresh_token || tokens.refreshToken, expiresAt: Date.now() + Number(result.expires_in || 3600) * 1000, providerAccountId: tokens.providerAccountId, label: tokens.label, pageId: tokens.pageId };
 }
 
+async function checkAccount(account) {
+    const tokens = await refreshTokens(account);
+    let url;
+    if (account.platform === 'facebook') url = `https://graph.facebook.com/v23.0/${encodeURIComponent(tokens.providerAccountId)}?fields=id,name&access_token=${encodeURIComponent(tokens.accessToken)}`;
+    if (account.platform === 'instagram') url = `https://graph.facebook.com/v23.0/${encodeURIComponent(tokens.providerAccountId)}?fields=id,username&access_token=${encodeURIComponent(tokens.accessToken)}`;
+    if (account.platform === 'youtube') url = 'https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true';
+    if (account.platform === 'x') url = 'https://api.twitter.com/2/users/me';
+    if (account.platform === 'tiktok') url = 'https://open.tiktokapis.com/v2/user/info/?fields=open_id,display_name,avatar_url';
+    if (!url) throw new Error('Plattformprüfung wird nicht unterstützt.');
+    const result = await requestJson(url, { headers: { authorization: `Bearer ${tokens.accessToken}` } });
+    const profile = account.platform === 'facebook' || account.platform === 'instagram'
+        ? result
+        : account.platform === 'youtube'
+            ? result.items?.[0]
+            : account.platform === 'tiktok'
+                ? result.data?.user
+                : result.data;
+    return { healthy: Boolean(profile), providerAccountId: profile?.id || profile?.open_id || tokens.providerAccountId, label: profile?.name || profile?.username || profile?.display_name || profile?.snippet?.title || tokens.label, tokens };
+}
+
 async function publishPost(account, post, mediaUrl, mediaBuffer) {
     const tokens = await refreshTokens(account);
     const headers = { authorization: `Bearer ${tokens.accessToken}` };
@@ -203,4 +223,4 @@ async function renderClip(sourcePath, outputPath, segment, format = '9:16') {
     await runFfmpeg(['-y', '-ss', String(segment.start), '-i', sourcePath, '-t', String(segment.duration), '-vf', `${crop},setsar=1`, '-af', 'loudnorm=I=-14:TP=-1.5:LRA=11', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', outputPath]);
 }
 
-module.exports = { platforms, providerConfiguration, oauthStart, exchangeCode, encryptTokens, decryptTokens, refreshTokens, publishPost, clipSegments, analyzeClipSegments, renderClip };
+module.exports = { platforms, providerConfiguration, oauthStart, exchangeCode, encryptTokens, decryptTokens, refreshTokens, checkAccount, publishPost, clipSegments, analyzeClipSegments, renderClip };
