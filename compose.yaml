@@ -35,7 +35,15 @@ services:
       COMPANY_POSTAL_CODE: ${COMPANY_POSTAL_CODE:-}
       COMPANY_CITY: ${COMPANY_CITY:-}
       COMPANY_COUNTRY: ${COMPANY_COUNTRY:-Deutschland}
+      COMPANY_MANAGING_DIRECTOR: ${COMPANY_MANAGING_DIRECTOR:-}
+      COMPANY_REGISTER_COURT: ${COMPANY_REGISTER_COURT:-}
+      COMPANY_REGISTER_NUMBER: ${COMPANY_REGISTER_NUMBER:-}
+      COMPANY_VAT_NOTICE: ${COMPANY_VAT_NOTICE:-}
+      SUPPORT_PHONE: ${SUPPORT_PHONE:-}
+      CONTENT_RESPONSIBLE_NAME: ${CONTENT_RESPONSIBLE_NAME:-}
+      CONTENT_RESPONSIBLE_ADDRESS: ${CONTENT_RESPONSIBLE_ADDRESS:-}
       SUPPORT_EMAIL: ${SUPPORT_EMAIL:-}
+      PORTAL_BACKUP_DIRECTORY: /app/backups
       PORTAL_API_RATE_LIMIT: ${PORTAL_API_RATE_LIMIT:-240}
       PORTAL_LLM_RATE_LIMIT: ${PORTAL_LLM_RATE_LIMIT:-8}
       PORTAL_MONTHLY_TOKEN_LIMIT: ${PORTAL_MONTHLY_TOKEN_LIMIT:-50000}
@@ -66,6 +74,7 @@ services:
       - "3200"
     volumes:
       - portal_data:/app/data
+      - portal_backups:/app/backups:ro
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3200/ready').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
       interval: 30s
