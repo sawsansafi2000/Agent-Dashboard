@@ -399,7 +399,7 @@ async function createSession(userId, req, res) {
     res.cookie('nv_portal_session', token, {
         httpOnly: true,
         secure: process.env.NODE_ENV === 'production',
-        sameSite: 'strict',
+        sameSite: 'lax',
         path: '/',
         maxAge: sessionLifetimeMs,
     });
@@ -1679,7 +1679,7 @@ app.post('/api/auth/logout', async (req, res, next) => {
     try {
         const token = getCookie(req, 'nv_portal_session');
         if (token) await run('DELETE FROM portal_sessions WHERE token_hash = ?', hashToken(token));
-        res.clearCookie('nv_portal_session', { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'strict', path: '/' });
+        res.clearCookie('nv_portal_session', { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax', path: '/' });
         res.status(204).end();
     } catch (error) {
         next(error);
@@ -1809,7 +1809,7 @@ app.delete('/api/account', requireUser, async (req, res, next) => {
         res.clearCookie('nv_portal_session', {
             httpOnly: true,
             secure: process.env.NODE_ENV === 'production',
-            sameSite: 'strict',
+            sameSite: 'lax',
             path: '/',
         });
         res.status(204).end();
