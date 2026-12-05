@@ -3454,6 +3454,8 @@ app.post('/api/workspace/browser/tasks/:taskId/advance', requireUser, async (req
     try {
         const task = await get(`SELECT * FROM portal_user_browser_tasks WHERE id = ? AND user_id = ?`, req.params.taskId, req.portalUser.id); if (!task) return res.status(404).json({ error: 'Aufgabe nicht gefunden.' });
         const step = String(req.body?.step || ''); const steps = JSON.parse(task.steps_json || '[]'); const index = steps.findIndex(item => item.key === step); if (index < 0) return res.status(400).json({ error: 'Unbekannter Schritt.' });
+        if (task.status === 'completed') return res.status(409).json({ error: 'Die Aufgabe ist bereits abgeschlossen.' });
+        if (step !== task.current_step) return res.status(409).json({ error: 'Dieser Schritt ist noch nicht freigegeben.' });
         steps[index].status = 'completed'; const nextStep = steps[index + 1]; const status = nextStep ? 'waiting_user' : 'completed';
         await run(`UPDATE portal_user_browser_tasks SET current_step = ?, status = ?, steps_json = ?, updated_at = ? WHERE id = ?`, nextStep?.key || 'completed', status, JSON.stringify(steps), Date.now(), task.id);
         res.json({ status, currentStep: nextStep?.key || 'completed', steps });
