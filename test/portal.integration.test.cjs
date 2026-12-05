@@ -195,7 +195,7 @@ test('public portal generates local templates and fulfills paid workflow access 
     try {
         await waitForHealth();
         const migration = await getDatabaseRow(databasePath, 'SELECT MAX(version) AS version FROM portal_schema_migrations');
-        assert.equal(migration.version, 12);
+        assert.equal(migration.version, 13);
         const home = await fetch(baseUrl);
         assert.equal(home.status, 200);
         assert.match(await home.text(), /Konto erstellen/);
@@ -205,6 +205,23 @@ test('public portal generates local templates and fulfills paid workflow access 
         const legal = await fetch(`${baseUrl}/privacy`);
         assert.equal(legal.status, 200);
         assert.match(await legal.text(), /Datenschutzerklärung/);
+        const publicStatus = await fetch(`${baseUrl}/api/public-status`);
+        assert.equal(publicStatus.status, 200);
+        const publicStatusData = await publicStatus.json();
+        assert.equal(publicStatusData.status, 'operational');
+        assert.equal(publicStatusData.schemaVersion, 13);
+        assert.equal(publicStatusData.capabilities.portal, true);
+        const support = await fetch(`${baseUrl}/api/support`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', origin: baseUrl },
+            body: JSON.stringify({ category: 'technical', email: 'support@example.com', message: 'Ein reproduzierbares technisches Problem.' }),
+        });
+        assert.equal(support.status, 201);
+        assert.equal((await support.json()).status, 'open');
+        const supportPage = await fetch(`${baseUrl}/support`);
+        assert.match(await supportPage.text(), /support-form/);
+        const statusPage = await fetch(`${baseUrl}/status`);
+        assert.match(await statusPage.text(), /Systemstatus/);
 
         const unauthenticatedIdeas = await fetch(`${baseUrl}/api/ideas`);
         assert.equal(unauthenticatedIdeas.status, 401);

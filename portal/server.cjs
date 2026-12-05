@@ -1306,6 +1306,27 @@ app.use('/api', rateLimit('api-ip', apiRateLimit, 15 * 60 * 1000, clientIp));
 
 app.get('/live', (_req, res) => res.status(200).json({ status: 'ok' }));
 app.get('/health', (_req, res) => res.status(200).json({ status: 'ok' }));
+app.get('/api/public-status', async (_req, res) => {
+    try {
+        const migration = await get('SELECT MAX(version) AS version FROM portal_schema_migrations');
+        const configured = value => typeof value === 'string' && value.trim().length > 0;
+        res.json({
+            status: 'operational',
+            schemaVersion: Number(migration?.version || 0),
+            capabilities: {
+                portal: true,
+                email: configured(process.env.BREVO_API_KEY) && configured(process.env.EMAIL_FROM),
+                payments: configured(process.env.STRIPE_SECRET_KEY) && configured(process.env.STRIPE_WEBHOOK_SECRET),
+                backups: /^([a-f0-9]{64})$/i.test(process.env.PORTAL_BACKUP_KEY || ''),
+                legalIdentity: ['COMPANY_LEGAL_NAME', 'COMPANY_STREET', 'COMPANY_POSTAL_CODE', 'COMPANY_CITY', 'COMPANY_COUNTRY', 'COMPANY_REGISTER_COURT', 'COMPANY_REGISTER_NUMBER'].every(key => configured(process.env[key])),
+                support: configured(process.env.SUPPORT_EMAIL),
+            },
+            checkedAt: new Date().toISOString(),
+        });
+    } catch {
+        res.status(503).json({ status: 'degraded', checkedAt: new Date().toISOString() });
+    }
+});
 app.get('/ready', async (_req, res) => {
     try {
         await get('SELECT 1 AS ok');
@@ -3086,11 +3107,28 @@ function legalPage(title, content) {
     const safeCompany = escapeLegal(process.env.COMPANY_LEGAL_NAME || 'Natur Vitale');
     return `<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · Natur Vitale</title><style>body{max-width:780px;margin:50px auto;padding:0 20px;font:16px/1.65 system-ui;color:#17211b;background:#f8faf8}a{color:#276344}h1{line-height:1.15}.notice{padding:14px;background:#fff4d6;border-left:4px solid #d9a632}</style><main><p><a href="/">← Startseite</a></p><h1>${title}</h1>${content}<hr><p>${safeCompany}</p></main></html>`;
 }
-app.get('/imprint', (_req, res) => res.send(legalPage('Impressum', `<p>${escapeLegal(process.env.COMPANY_LEGAL_NAME || 'Natur Vitale')}<br>${escapeLegal(process.env.COMPANY_STREET)}<br>${escapeLegal(process.env.COMPANY_POSTAL_CODE)} ${escapeLegal(process.env.COMPANY_CITY)}<br>${escapeLegal(process.env.COMPANY_COUNTRY)}</p><p>Kontakt: <a href="mailto:${encodeURIComponent(process.env.SUPPORT_EMAIL || '')}">${escapeLegal(process.env.SUPPORT_EMAIL)}</a></p><p class="notice">Gesellschafts-, Register- und Verantwortlichenangaben müssen vor Veröffentlichung rechtlich geprüft werden.</p>`)));
-app.get('/privacy', (_req, res) => res.send(legalPage('Datenschutzerklärung', '<p>Die Plattform verarbeitet Kontodaten, Sitzungen, Entwürfe und Zahlungsstatus zur Bereitstellung der ausgewählten Funktionen. Passwörter werden gehasht; Portal-Daten können exportiert und das Konto gelöscht werden.</p><p class="notice">Diese technische Vorlage ist keine abschließende Datenschutzerklärung. Auftragsverarbeiter, Rechtsgrundlagen, Aufbewahrungsfristen und Betroffenenrechte müssen vor Livebetrieb fachlich bestätigt werden.</p>')));
-app.get('/terms', (_req, res) => res.send(legalPage('Nutzungsbedingungen und Leistungsumfang', '<p>Die Portal-Ausgaben sind prüfpflichtige Entwürfe und keine Rechts-, Steuer-, Finanz- oder Markterfolgszusage. Nutzer sind für ihre Eingaben, Prüfungen und externe Nutzung verantwortlich.</p><p class="notice">Tarifpreis, Leistungsumfang, Kündigung, Support und Rückerstattung müssen vor Zahlungslivebetrieb abschließend freigegeben werden.</p>')));
-app.get('/support', (_req, res) => res.send(legalPage('Support und Meldestelle', `<p>Für Kontohilfe oder Missbrauchsmeldungen: <a href="mailto:${encodeURIComponent(process.env.SUPPORT_EMAIL || '')}">${escapeLegal(process.env.SUPPORT_EMAIL)}</a></p><p>Gib bei einer technischen Anfrage keine Passwörter, Zugangstoken, Zahlungsdaten oder vollständigen personenbezogenen Datensätze weiter.</p>`)));
+app.get('/imprint', (_req, res) => res.send(legalPage('Impressum', `<p><strong>${escapeLegal(process.env.COMPANY_LEGAL_NAME || 'Natur Vitale')}</strong><br>${escapeLegal(process.env.COMPANY_STREET)}<br>${escapeLegal(process.env.COMPANY_POSTAL_CODE)} ${escapeLegal(process.env.COMPANY_CITY)}<br>${escapeLegal(process.env.COMPANY_COUNTRY)}</p><p>Geschäftsführung: ${escapeLegal(process.env.COMPANY_MANAGING_DIRECTOR)}<br>Register: ${escapeLegal(process.env.COMPANY_REGISTER_COURT)}, ${escapeLegal(process.env.COMPANY_REGISTER_NUMBER)}</p><p>Kontakt: <a href="mailto:${encodeURIComponent(process.env.SUPPORT_EMAIL || '')}">${escapeLegal(process.env.SUPPORT_EMAIL)}</a>${process.env.SUPPORT_PHONE ? `<br>Telefon: ${escapeLegal(process.env.SUPPORT_PHONE)}` : ''}</p><p>Verantwortlich für den Inhalt: ${escapeLegal(process.env.CONTENT_RESPONSIBLE_NAME)} · ${escapeLegal(process.env.CONTENT_RESPONSIBLE_ADDRESS)}</p><p>${escapeLegal(process.env.COMPANY_VAT_NOTICE)}</p>`)));
+app.get('/privacy', (_req, res) => res.send(legalPage('Datenschutzerklärung', '<h2>Verarbeitete Daten</h2><p>Für ein Konto werden E-Mail-Adresse, gehashtes Passwort, Sitzungsinformationen und Zustellungsstatus verarbeitet. Im Portal können außerdem Ideen, Aufgaben, Agentenruns, Produktionsbriefings, Umsatzverweise und Supportanfragen gespeichert werden.</p><h2>Zwecke und Zugriff</h2><p>Die Verarbeitung dient Kontozugang, Vertrags- und Leistungsabwicklung, Missbrauchsschutz, Support, Datensicherheit und Nachvollziehbarkeit. Daten sind kontenbezogen getrennt; Team- oder Adminzugriffe werden nur für den zulässigen Betriebszweck verwendet.</p><h2>Speicherung und Export</h2><p>Abgelaufene Sitzungen, Fehler und technische Ereignisse werden nach konfigurierbaren Fristen bereinigt. Verschlüsselte Datenbanksicherungen werden rotiert. Nutzer können ihre Daten exportieren und ihr Konto einschließlich abhängiger Portal-Einträge löschen, sofern keine gesetzliche Aufbewahrung entgegensteht.</p><h2>Externe Dienste</h2><p>Zahlungen können durch Stripe verarbeitet werden; E-Mail-Zustellung durch den konfigurierten Versanddienst. Externe Aufrufe werden nur für tatsächlich verwendete Funktionen ausgelöst. Lokales Videorendering und lokale Mediendaten werden im Browser verarbeitet und nicht auf den Portalserver hochgeladen.</p><h2>Rechte und Kontakt</h2><p>Anfragen zu Auskunft, Berichtigung, Löschung, Einschränkung, Übertragbarkeit oder Widerspruch können über <a href="/support">Support</a> gestellt werden. Gesetzliche Rechtsgrundlagen, Auftragsverarbeitungsabkommen und Fristen bleiben anhand des tatsächlich eingesetzten Betriebsmodells zu prüfen.</p>')));
+app.get('/terms', (_req, res) => res.send(legalPage('Nutzungsbedingungen und Leistungsumfang', '<h2>Leistungsumfang</h2><p>Das Portal bietet lokale Vorlagen, kontrollierte Agentenläufe, Produktionsbriefings, Browser-Rendering und verwaltete Nutzerkonten. Ausgaben sind prüfpflichtige Entwürfe und keine Rechts-, Steuer-, Medizin-, Finanz- oder Markterfolgszusage.</p><h2>Verantwortung</h2><p>Nutzer sind für Eingaben, Rechte an Materialien, Identitäts- und Modelleinswilligungen sowie Prüfung und externe Nutzung der Ergebnisse verantwortlich. Verboten sind rechtswidrige Inhalte, Missbrauch, unautorisierte Personenabbildungen, Störversuche und das Umgehen von Freigaben.</p><h2>Externe Aktionen und Zahlungen</h2><p>Veröffentlichungen, Geldbewegungen, Integrationen und externe Meldungen benötigen je nach Funktion eine aktive Konfiguration und ausdrückliche Freigabe. Kündigungen, Rechnungen, Rückerstattungen und Umsatzbeteiligungen folgen den im jeweiligen Kauf- oder Vertragsprozess angezeigten Bedingungen.</p><h2>Support und Verfügbarkeit</h2><p>Technische Hilfen und Missbrauchsmeldungen können über <a href="/support">Support</a> eingereicht werden. Wartungsfenster, höhere Gewalt und externe Anbieter können die Verfügbarkeit beeinträchtigen; zugesagte Servicegrade gelten nur bei ausdrücklicher schriftlicher Vereinbarung.</p>')));
+app.get('/support', (_req, res) => res.send(legalPage('Support und Meldestelle', `<p>Für Kontohilfe oder Missbrauchsmeldungen: <a href="mailto:${encodeURIComponent(process.env.SUPPORT_EMAIL || '')}">${escapeLegal(process.env.SUPPORT_EMAIL)}</a></p><form id="support-form"><label>Kategorie<select name="category" required><option value="account">Konto</option><option value="technical">Technisches Problem</option><option value="billing">Zahlung und Rechnung</option><option value="privacy">Datenschutz</option><option value="abuse">Missbrauch melden</option><option value="feedback">Verbesserungsvorschlag</option></select></label><label>E-Mail für Rückfragen <small>(optional)</small><input name="email" type="email" maxlength="254"></label><label>Nachricht<textarea name="message" required minlength="10" maxlength="4000" rows="7"></textarea></label><label style="position:absolute;left:-9999px">Website<input name="website" tabindex="-1" autocomplete="off"></label><button type="submit">Sichere Anfrage senden</button><p id="support-result" class="notice"></p></form><p>Gib keine Passwörter, Zugangstoken, Zahlungsdaten oder vollständigen personenbezogenen Datensätze weiter.</p><script>document.querySelector('#support-form').onsubmit=async event=>{event.preventDefault();const button=event.currentTarget.querySelector('button');button.disabled=true;const result=document.querySelector('#support-result');try{const csrf=document.cookie.split('; ').find(row=>row.startsWith('nv_portal_csrf='))?.split('=')[1];const response=await fetch('/api/support',{method:'POST',headers:{'content-type':'application/json','x-csrf-token':decodeURIComponent(csrf||'')},body:JSON.stringify(Object.fromEntries(new FormData(event.currentTarget)))});const data=await response.json();if(!response.ok)throw new Error(data.error||'Anfrage fehlgeschlagen.');event.currentTarget.reset();result.textContent='Anfrage gespeichert. Referenz: #'+data.id;}catch(error){result.textContent=error.message;}finally{button.disabled=false}}</script>`)));
 
+app.post('/api/support', rateLimit('support-ip', 5, 60 * 60 * 1000, clientIp), async (req, res, next) => {
+    try {
+        const category = String(req.body?.category || '').trim();
+        const email = String(req.body?.email || '').trim().toLowerCase();
+        const message = String(req.body?.message || '').trim();
+        if (req.body?.website) return res.status(400).json({ error: 'Anfrage konnte nicht verarbeitet werden.' });
+        if (!['account', 'technical', 'billing', 'privacy', 'abuse', 'feedback'].includes(category)) return res.status(400).json({ error: 'Ungültige Supportkategorie.' });
+        if (email && (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254)) return res.status(400).json({ error: 'Bitte eine gültige E-Mail-Adresse eingeben.' });
+        if (message.length < 10 || message.length > 4000) return res.status(400).json({ error: 'Die Nachricht muss zwischen 10 und 4000 Zeichen lang sein.' });
+        const result = await run(
+            `INSERT INTO portal_support_requests(user_id, category, email, message, status, created_at) VALUES (?, ?, ?, ?, 'open', ?)`,
+            req.portalUser?.id || null, category, email || null, message, Date.now(),
+        );
+        res.status(201).json({ id: Number(result.lastID), status: 'open' });
+    } catch (error) { next(error); }
+});
+app.get('/status', (_req, res) => res.send(legalPage('Systemstatus', `<p>Aktueller Portalstatus: <strong id="system-status">wird geprüft …</strong></p><ul id="system-capabilities"></ul><p>Die Anzeige prüft technische Konfigurationen. Sie ersetzt keine externe Leistungs- oder Rechtsprüfung.</p><script>fetch('/api/public-status').then(r=>r.json()).then(data=>{document.querySelector('#system-status').textContent=data.status==='operational'?'Betriebsbereit':'Eingeschränkt';document.querySelector('#system-capabilities').innerHTML=Object.entries(data.capabilities||{}).map(([key,value])=>'<li>'+key+': '+(value?'konfiguriert':'nicht vollständig konfiguriert')+'</li>').join('')}).catch(()=>document.querySelector('#system-status').textContent='nicht erreichbar')</script>`)));
 app.get(['/login', '/register', '/verify-email', '/reset-password', '/'], (_req, res) => {
     res.sendFile(path.join(__dirname, 'index.html'));
 });
@@ -3417,6 +3455,16 @@ const schema = `
         created_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS portal_studio_guide_messages_owner ON portal_studio_guide_messages(user_id, created_at DESC);
+    CREATE TABLE IF NOT EXISTS portal_support_requests (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER REFERENCES portal_users(id) ON DELETE SET NULL,
+        category TEXT NOT NULL CHECK(category IN ('account','technical','billing','privacy','abuse','feedback')),
+        email TEXT,
+        message TEXT NOT NULL CHECK(length(message) BETWEEN 10 AND 4000),
+        status TEXT NOT NULL CHECK(status IN ('open','in_progress','resolved')),
+        created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS portal_support_requests_status ON portal_support_requests(status, created_at DESC);
     CREATE TABLE IF NOT EXISTS portal_schema_migrations (
         version INTEGER PRIMARY KEY,
         applied_at INTEGER NOT NULL
@@ -3494,6 +3542,9 @@ db.exec(schema, error => {
             }
             if (!versions.has(12)) {
                 await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', 12, Date.now());
+            }
+            if (!versions.has(13)) {
+                await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', 13, Date.now());
             }
         });
         await cleanupExpiredData();
