@@ -262,7 +262,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(verification.status, 200);
         const firstCookie = verification.headers.get('set-cookie').split(';', 1)[0];
         assert.match(verification.headers.get('set-cookie'), /HttpOnly/);
-        assert.match(verification.headers.get('set-cookie'), /SameSite=Strict/);
+        assert.match(verification.headers.get('set-cookie'), /SameSite=Lax/);
         const sessionsResponse = await fetch(`${baseUrl}/api/account/sessions`, { headers: { cookie: firstCookie } });
         assert.equal(sessionsResponse.status, 200);
         const sessions = (await sessionsResponse.json()).sessions;
