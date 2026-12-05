@@ -195,7 +195,7 @@ test('public portal generates local templates and fulfills paid workflow access 
     try {
         await waitForHealth();
         const migration = await getDatabaseRow(databasePath, 'SELECT MAX(version) AS version FROM portal_schema_migrations');
-        assert.equal(migration.version, 13);
+        assert.equal(migration.version, 14);
         const home = await fetch(baseUrl);
         assert.equal(home.status, 200);
         assert.match(await home.text(), /Konto erstellen/);
@@ -209,7 +209,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(publicStatus.status, 200);
         const publicStatusData = await publicStatus.json();
         assert.equal(publicStatusData.status, 'operational');
-        assert.equal(publicStatusData.schemaVersion, 13);
+        assert.equal(publicStatusData.schemaVersion, 14);
         assert.equal(publicStatusData.capabilities.portal, true);
         const support = await fetch(`${baseUrl}/api/support`, {
             method: 'POST',
@@ -263,6 +263,14 @@ test('public portal generates local templates and fulfills paid workflow access 
         const firstCookie = verification.headers.get('set-cookie').split(';', 1)[0];
         assert.match(verification.headers.get('set-cookie'), /HttpOnly/);
         assert.match(verification.headers.get('set-cookie'), /SameSite=Strict/);
+        const sessionsResponse = await fetch(`${baseUrl}/api/account/sessions`, { headers: { cookie: firstCookie } });
+        assert.equal(sessionsResponse.status, 200);
+        const sessions = (await sessionsResponse.json()).sessions;
+        assert.equal(sessions.length, 1);
+        assert.equal(sessions[0].current, true);
+        assert.match(sessions[0].id, /^[a-f0-9]{16}$/);
+        const currentSessionRevoke = await fetch(`${baseUrl}/api/account/sessions/${sessions[0].id}`, { method: 'DELETE', headers: { cookie: firstCookie, origin: baseUrl } });
+        assert.equal(currentSessionRevoke.status, 409);
 
         const dashboard = await fetch(`${baseUrl}/dashboard`, { headers: { cookie: firstCookie } });
         assert.equal(dashboard.status, 200);
@@ -286,6 +294,9 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.match(dashboardHtml, /local-video-scene-duration/);
         assert.match(dashboardHtml, /local-video-cancel/);
         assert.match(dashboardHtml, /local-video-preview/);
+        assert.match(dashboardHtml, /account-sessions/);
+        assert.match(dashboardHtml, /data-revoke-session/);
+        assert.match(dashboardHtml, /sessions-refresh/);
         assert.match(dashboardHtml, /local-video-audio/);
         assert.match(dashboardHtml, /createMediaStreamDestination/);
         assert.match(dashboardHtml, /audioBitsPerSecond/);

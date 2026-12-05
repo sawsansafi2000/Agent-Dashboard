@@ -366,7 +366,9 @@
                 <div class="account-actions">
                     <button class="secondary" id="account-export" type="button">Daten exportieren</button>
                     <button class="secondary" id="logout-other-sessions" type="button">Andere Sitzungen abmelden</button>
+                    <button class="secondary" id="sessions-refresh" type="button">Sitzungen aktualisieren</button>
                 </div>
+                <div id="account-sessions" class="production-grid" aria-live="polite"></div>
                 <form id="change-password-form">
                     <label for="current-password">Aktuelles Passwort</label>
                     <input id="current-password" type="password" autocomplete="current-password" required>
@@ -1672,6 +1674,15 @@
             });
             $('#workflows-list').addEventListener('click', event => { void handleEntryAction(event, 'workflows'); });
             await renderBilling();
+            const refreshAccountSessions = async () => {
+                try {
+                    const result = await api('/api/account/sessions');
+                    $('#account-sessions').innerHTML = result.sessions.map(session => `<article><span class="eyebrow">${session.current ? 'Aktuelle Sitzung' : 'Weitere Sitzung'}</span><h3>${escapeHtml(session.userAgent)}</h3><p>IP: ${escapeHtml(session.ip || 'nicht gespeichert')} · Erstellt: ${session.createdAt ? new Date(session.createdAt).toLocaleString('de-DE') : 'unbekannt'}</p>${session.current ? '' : `<button class="secondary" type="button" data-revoke-session="${session.id}">Abmelden</button>`}</article>`).join('') || '<p>Keine aktiven Sitzungen.</p>';
+                    document.querySelectorAll('[data-revoke-session]').forEach(button => button.onclick = async () => { await api(`/api/account/sessions/${button.dataset.revokeSession}`, { method: 'DELETE' }); await refreshAccountSessions(); });
+                } catch (error) { $('#account-sessions').textContent = error.message; }
+            };
+            $('#sessions-refresh').onclick = refreshAccountSessions;
+            await refreshAccountSessions();
             $('#account-export').onclick = async () => {
                 try {
                     const exported = await api('/api/account/export');
@@ -1690,6 +1701,7 @@
                     const result = await api('/api/auth/logout-other-sessions', { method: 'POST' });
                     $('#account-notice').textContent = `${result.revokedSessions} andere Sitzung(en) abgemeldet.`;
                     $('#account-notice').className = 'notice ok';
+                    await refreshAccountSessions();
                 } catch (error) {
                     $('#account-notice').textContent = error.message;
                     $('#account-notice').className = 'notice';
