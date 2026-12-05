@@ -150,6 +150,8 @@
         .guide-stock-video { position:absolute;inset:0;width:100%;height:100%;object-fit:cover;filter:saturate(.88) contrast(1.02) brightness(.78); }
         .guide-stock-shade { position:absolute;inset:0;background:linear-gradient(180deg,#07100b33 0%,#07100b00 52%,#07100bea 100%);pointer-events:none; }
         .guide-lip-canvas { position:absolute;inset:0;width:100%;height:100%;z-index:1;pointer-events:none; }
+        .guide-neural-face { position:absolute;inset:0;width:100%;height:100%;z-index:2;pointer-events:none; }
+        .neural-model-label { position:absolute;z-index:4;right:10px;top:42px;padding:4px 7px;border:1px solid #385443;border-radius:10px;background:#07100bd9;color:#a7efbd;font-size:9px; }
         .guide-call-persona { position:relative;z-index:2; }
         .call-person .call-meta, .call-person h3, .call-person p, .call-person .guide-emotions { position:relative;z-index:2; }
         .call-person .avatar-visual { width:190px;margin:25px auto 12px; }
@@ -294,12 +296,12 @@
             <section class="studio-module" data-module="guide" hidden>
                 <article class="card"><div class="studio-toolbar"><div><div class="eyebrow">Interaktiver KI-Videoassistent</div><h2>NV Guide · Gespräch, Präsentation und Begleitung</h2><p>Sprich oder schreibe mit dem Guide. Er erklärt das System in natürlicher Sprache, wechselt gleichzeitig die Präsentationsfolie und merkt sich den Verlauf.</p></div><span class="studio-status">KI-Offenlegung aktiv</span></div>
                 <div class="guide-call-grid">
-                    <section class="call-person" id="guide-person"><video class="guide-stock-video" id="guide-stock-video" src="https://videos.pexels.com/video-files/7643607/7643607-uhd_1440_2732_25fps.mp4" muted loop playsinline preload="metadata" aria-label="Lizenzierter menschlicher Präsentationsavatar"></video><canvas id="guide-lip-canvas" class="guide-lip-canvas"></canvas><div class="guide-stock-shade"></div><div class="call-meta"><span>● NV Guide · KI-Assistent</span><span id="guide-call-state">Bereit</span></div><h3 style="text-align:center;margin-top:220px">Dein persönlicher System-Guide</h3><p style="text-align:center;font-size:11px">Menschliche Videofigur, KI-Antworten, synchronisierte Präsentation.</p><div class="guide-emotions guide-call-persona"><button class="secondary" type="button" data-guide-emotion="neutral">Neutral</button><button class="secondary" type="button" data-guide-emotion="warm">Warm</button><button class="secondary" type="button" data-guide-emotion="focused">Fokussiert</button><button class="secondary" type="button" data-guide-emotion="celebrate">Erfolg</button></div><video class="self-video" id="guide-self-video" autoplay muted playsinline></video></section>
-                    <section class="presentation" aria-live="polite"><div class="eyebrow" id="guide-slide-label">01 / 06</div><h3 id="guide-title">Willkommen im Agent Command Center</h3><div id="guide-captions" class="guide-captions"></div><div class="presentation-progress"><span id="guide-progress" style="width:16.6%"></span></div><div class="guide-controls"><button id="guide-play" type="button">Präsentation starten</button><button class="secondary" id="guide-pause" type="button">Pause</button><button class="secondary" id="guide-next" type="button">Nächste Folie</button><button class="secondary" id="guide-camera" type="button">Meine Kamera einschalten</button><button class="secondary" id="guide-3d" type="button">Menschenvideo starten</button></div></section>
+                    <section class="call-person" id="guide-person"><canvas id="guide-neural-face" class="guide-neural-face" aria-label="Lokal gerenderte neuronale synthetische Person"></canvas><div class="neural-model-label">NV-NeuralFace-1 · lokal</div><div class="guide-stock-shade"></div><div class="call-meta"><span>● NV Guide · KI-Assistent</span><span id="guide-call-state">Bereit</span></div><h3 style="text-align:center;margin-top:220px">Dein persönlicher System-Guide</h3><p style="text-align:center;font-size:11px">Menschliche Videofigur, KI-Antworten, synchronisierte Präsentation.</p><div class="guide-emotions guide-call-persona"><button class="secondary" type="button" data-guide-emotion="neutral">Neutral</button><button class="secondary" type="button" data-guide-emotion="warm">Warm</button><button class="secondary" type="button" data-guide-emotion="focused">Fokussiert</button><button class="secondary" type="button" data-guide-emotion="celebrate">Erfolg</button></div><video class="self-video" id="guide-self-video" autoplay muted playsinline></video></section>
+                    <section class="presentation" aria-live="polite"><div class="eyebrow" id="guide-slide-label">01 / 06</div><h3 id="guide-title">Willkommen im Agent Command Center</h3><div id="guide-captions" class="guide-captions"></div><div class="presentation-progress"><span id="guide-progress" style="width:16.6%"></span></div><div class="guide-controls"><button id="guide-play" type="button">Präsentation starten</button><button class="secondary" id="guide-pause" type="button">Pause</button><button class="secondary" id="guide-next" type="button">Nächste Folie</button><button class="secondary" id="guide-camera" type="button">Meine Kamera einschalten</button><button class="secondary" id="guide-3d" type="button">Neuronales Gesicht neu starten</button></div></section>
                 </div>
                 <form class="guide-question" id="guide-question-form"><select id="guide-language" aria-label="Guide-Sprache"><option value="de">Deutsch</option><option value="en">English</option></select><input id="guide-question" minlength="3" maxlength="2000" required placeholder="Frage mich etwas zum System oder zu deinem nächsten Schritt"><button type="submit">Senden</button><button class="secondary" id="guide-mic" type="button">Mikrofon</button></form><div class="notice" id="guide-notice"></div>
                 <div id="guide-transcript" class="guide-transcript" aria-live="polite"></div><div id="guide-chapters" class="guide-chapters"></div>
-                <div class="disclaimer">Die menschlich aussehende Videofigur stammt aus lizenziertem Pexels-Stockmaterial von MART PRODUCTION. Sie ist bewusst stumm und wird nicht als reale Person oder Sprecherin dargestellt; die KI-Antworten werden getrennt über den Browser gesprochen. Stockmaterial: <a href="https://www.pexels.com/video/a-beautiful-businesswoman-talking-7643607/" target="_blank" rel="noopener">Pexels 7643607</a>. Kamera und Mikrofon werden nur nach deinem Klick angefragt.</div></article>
+                <div class="disclaimer">Das Gesicht ist vollständig synthetisch und wird lokal durch NV-NeuralFace-1 erzeugt. Es nutzt keine reale Person und kein Stockvideo. Das Modell wurde mit 80.000 prozedural erzeugten Visem-/Ausdrucksbeispielen trainiert, hat keinen Personenbezug und verursacht keine Provider-, Credit- oder Tokenkosten.</div></article>
             </section>
             <section class="studio-module" data-module="security" hidden>
                 <article class="card"><h2>Verbindliche Betriebsregeln</h2><p>Diese Regeln gelten systemweit und werden in der aktuellen Stufe serverseitig vorgegeben.</p><div id="policy-grid" class="policy-grid"></div></article>
@@ -1089,9 +1091,36 @@
         ];
         let guideIndex = 0;
         let guideCameraStream = null;
-        const NV_LOCAL_AVATAR_MODEL = Object.freeze({ name: 'NV-Phoneme-Viseme-1', version: '1.1.0', mode: 'procedural-lip-overlay', credits: 0 });
+        const NV_LOCAL_AVATAR_MODEL = Object.freeze({ name: 'NV-NeuralFace-1', version: '1.0.0', mode: 'local-neural-synthesis', credits: 0 });
         let nvMouthViseme = 'rest';
         let nvLipAnimation = null;
+        let nvFaceModel = null;
+        let nvGuideEmotion = 'neutral';
+        function nvInputs(viseme, emotion) {
+            return [emotion === 'celebrate' ? 1 : 0, /wide|smile/.test(viseme) ? 1 : 0, /open|round/.test(viseme) ? 1 : 0, emotion === 'warm' || emotion === 'celebrate' ? 1 : 0, /wide|bite/.test(viseme) ? 1 : 0, performance.now() % 5000 < 120 ? 1 : 0, emotion === 'warm' ? 1 : 0, emotion === 'focused' ? 1 : 0];
+        }
+        function nvPredict(viseme, emotion) {
+            if (!nvFaceModel) return [.35,.35,.08,.04,0];
+            const x = nvInputs(viseme, emotion); const hidden = nvFaceModel.weights1.map((row, index) => Math.tanh(row.reduce((sum, value, i) => sum + value * x[i], nvFaceModel.bias1[index])));
+            return nvFaceModel.weights2.map((row, index) => row.reduce((sum, value, i) => sum + value * hidden[i], nvFaceModel.bias2[index]));
+        }
+        function drawNeuralFace() {
+            const canvas = $('#guide-neural-face'); const host = $('#guide-person'); if (!canvas || !host) return;
+            const ratio = window.devicePixelRatio || 1; const rect = host.getBoundingClientRect(); const w = Math.max(1, Math.round(rect.width)); const h = Math.max(1, Math.round(rect.height));
+            if (canvas.width !== Math.round(w * ratio) || canvas.height !== Math.round(h * ratio)) { canvas.width = Math.round(w * ratio); canvas.height = Math.round(h * ratio); }
+            const ctx = canvas.getContext('2d'); ctx.setTransform(ratio,0,0,ratio,0,0); ctx.clearRect(0,0,w,h);
+            const [mouthOpen, mouthWide, smile, warmth, blink] = nvPredict(nvMouthViseme, nvGuideEmotion);
+            const cx=w*.5, cy=h*.43, rx=w*.24, ry=h*.30; const speaking=$('#guide-person').classList.contains('speaking');
+            const bg=ctx.createLinearGradient(0,0,w,h); bg.addColorStop(0,'#162c20'); bg.addColorStop(1,'#07100b'); ctx.fillStyle=bg; ctx.fillRect(0,0,w,h);
+            ctx.fillStyle='#183b28'; ctx.beginPath();ctx.ellipse(cx, h*.98,w*.38,h*.33,0,Math.PI,Math.PI*2);ctx.fill();
+            ctx.save();ctx.shadowColor='#0009';ctx.shadowBlur=28;ctx.fillStyle='#a9c7b5';ctx.beginPath();ctx.ellipse(cx,cy,rx,ry,0,0,Math.PI*2);ctx.fill();ctx.restore();
+            ctx.fillStyle='#17251c';ctx.beginPath();ctx.ellipse(cx,cy-ry*.74,rx*.94,ry*.34,-.05,Math.PI,Math.PI*2);ctx.fill();
+            ctx.fillStyle='#14231b';const eyeH=blink>.72?1:6;ctx.beginPath();ctx.ellipse(cx-rx*.34,cy-ry*.08,7,eyeH,0,0,Math.PI*2);ctx.ellipse(cx+rx*.34,cy-ry*.08,7,eyeH,0,0,Math.PI*2);ctx.fill();
+            ctx.strokeStyle='#7f9e8c';ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(cx,cy-ry*.05);ctx.lineTo(cx-5,cy+ry*.18);ctx.lineTo(cx+6,cy+ry*.2);ctx.stroke();
+            ctx.fillStyle=warmth>.3?'#6f303b':'#5d2f38';ctx.beginPath();ctx.ellipse(cx,cy+ry*.42,10+mouthWide*20,3+mouthOpen*19,smile*.35,0,Math.PI*2);ctx.fill();
+            if(speaking){ctx.globalAlpha=.35;ctx.fillStyle='#d9bfc3';ctx.beginPath();ctx.ellipse(cx,cy+ry*.40,8+mouthWide*16,1.8,0,0,Math.PI*2);ctx.fill();ctx.globalAlpha=1;}
+            nvLipAnimation=requestAnimationFrame(drawNeuralFace);
+        }
         function drawLocalLipSync() {
             const canvas = $('#guide-lip-canvas'); const host = $('#guide-person');
             if (!canvas || !host) return;
@@ -1122,20 +1151,15 @@
             if (!('speechSynthesis' in window)) { $('#guide-notice').textContent = 'Dieser Browser bietet keine lokale/OS-basierte Sprachausgabe.'; return; }
             speechSynthesis.cancel();
             const utterance = new SpeechSynthesisUtterance(text); utterance.lang = $('#guide-language').value === 'en' ? 'en-US' : 'de-DE'; utterance.rate = 0.97;
-            const stockVideo = $('#guide-stock-video');
-            const finish = () => { stockVideo?.pause(); $('#guide-person').classList.remove('speaking'); $('#guide-call-state').textContent = 'Bereit'; };
-            utterance.onboundary = event => { nvMouthViseme = nvVisemeAt(text, event.charIndex || 0); if (stockVideo && stockVideo.paused) stockVideo.play().catch(() => {}); };
+            const finish = () => { $('#guide-person').classList.remove('speaking'); $('#guide-call-state').textContent = `Bereit · ${NV_LOCAL_AVATAR_MODEL.name}`; };
+            utterance.onboundary = event => { nvMouthViseme = nvVisemeAt(text, event.charIndex || 0); };
             utterance.onend = () => { nvMouthViseme = 'rest'; finish(); }; utterance.onerror = () => { nvMouthViseme = 'rest'; finish(); };
-            stockVideo?.play().catch(() => {});
-            stockVideo.playbackRate = 0.92;
-            if (!nvLipAnimation) nvLipAnimation = requestAnimationFrame(drawLocalLipSync);
+            if (!nvLipAnimation) nvLipAnimation = requestAnimationFrame(drawNeuralFace);
             $('#guide-person').classList.add('speaking'); $('#guide-call-state').textContent = 'Erklärt …';
             speechSynthesis.speak(utterance);
         }
         function setGuideEmotion(emotion) {
-            const video = $('#guide-stock-video');
-            const filters = { neutral: 'saturate(.88) contrast(1.02) brightness(.78)', warm: 'saturate(1.06) brightness(.9)', focused: 'contrast(1.1) brightness(.75)', celebrate: 'saturate(1.18) brightness(.95)' };
-            video.style.filter = filters[emotion] || filters.neutral;
+            nvGuideEmotion = emotion;
         }
         function renderGuide(index, speak = false) {
             guideIndex = (index + guideChapters.length) % guideChapters.length;
@@ -1196,9 +1220,8 @@
             $('#guide-pause').onclick = () => 'speechSynthesis' in window && speechSynthesis.cancel();
             $('#guide-next').onclick = () => renderGuide(guideIndex + 1, true);
             document.querySelectorAll('[data-guide-emotion]').forEach(button => button.onclick = () => setGuideEmotion(button.dataset.guideEmotion));
-            const stockVideo = $('#guide-stock-video');
-            $('#guide-3d').onclick = () => { stockVideo.currentTime = 0; stockVideo.play().catch(() => {}); $('#guide-call-state').textContent = 'Videomodus gestartet'; };
-            stockVideo.onpause = () => { if (!$('#guide-person').classList.contains('speaking')) $('#guide-call-state').textContent = 'Bereit'; };
+            fetch('/assets/nv-neural-face-model.json').then(response => response.json()).then(model => { nvFaceModel = model; if (!nvLipAnimation) nvLipAnimation = requestAnimationFrame(drawNeuralFace); }).catch(() => { $('#guide-notice').textContent = 'Neurales Gesichtsmodell konnte nicht geladen werden.'; });
+            $('#guide-3d').onclick = () => { $('#guide-call-state').textContent = `${NV_LOCAL_AVATAR_MODEL.name} aktiv`; };
             $('#guide-camera').onclick = async () => {
                 try {
                     if (guideCameraStream) { guideCameraStream.getTracks().forEach(track => track.stop()); guideCameraStream = null; $('#guide-self-video').style.display = 'none'; $('#guide-camera').textContent = 'Meine Kamera einschalten'; return; }

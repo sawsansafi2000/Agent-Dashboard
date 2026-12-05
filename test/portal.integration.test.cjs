@@ -256,7 +256,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.match(dashboardHtml, /data-studio-module="code"/);
         assert.match(dashboardHtml, /data-studio-module="guide"/);
         assert.match(dashboardHtml, /avatar-face/);
-        assert.match(dashboardHtml, /KI-Antworten werden getrennt/);
+        assert.match(dashboardHtml, /keine reale Person/);
         assert.match(dashboardHtml, /Komplette Belegschaft anlegen/);
         assert.match(dashboardHtml, /Video lokal rendern · 0 Credits/);
         assert.match(dashboardHtml, /MediaRecorder/);
@@ -264,8 +264,9 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.match(dashboardHtml, /drawLocalLipSync/);
         assert.match(dashboardHtml, /guide-lip-canvas/);
         assert.match(dashboardHtml, /data-renderer="3d"/);
-        assert.match(dashboardHtml, /Menschenvideo starten/);
-        assert.match(dashboardHtml, /videos\.pexels\.com\/video-files\/7643607/);
+        assert.match(dashboardHtml, /Neuronales Gesicht neu starten/);
+        assert.match(dashboardHtml, /guide-neural-face/);
+        assert.match(dashboardHtml, /nv-neural-face-model\.json/);
         assert.match(dashboardHtml, /data-guide-emotion="celebrate"/);
         assert.match(dashboardHtml, /onboundary/);
         const unauthenticatedDashboard = await fetch(`${baseUrl}/dashboard`, { redirect: 'manual' });
