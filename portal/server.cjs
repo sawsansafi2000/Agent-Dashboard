@@ -380,11 +380,11 @@ function requireUser(req, res, next) {
     next();
 }
 
-async function createSession(userId, res) {
+async function createSession(userId, req, res) {
     const token = crypto.randomBytes(32).toString('hex');
     const expiresAt = Date.now() + sessionLifetimeMs;
-    await run('INSERT INTO portal_sessions(token_hash, user_id, expires_at) VALUES (?, ?, ?)',
-        hashToken(token), userId, expiresAt);
+    await run('INSERT INTO portal_sessions(token_hash, user_id, expires_at, created_at, ip_address, user_agent) VALUES (?, ?, ?, ?, ?, ?)',
+        hashToken(token), userId, expiresAt, Date.now(), clientIp(req), String(req.get('user-agent') || '').slice(0, 300));
     res.cookie('nv_portal_session', token, {
         httpOnly: true,
         secure: process.env.NODE_ENV === 'production',
@@ -1428,7 +1428,7 @@ app.post(
             res.status(403).json({ error: 'Bitte bestätige zuerst deine E-Mail-Adresse.' });
             return;
         }
-        await createSession(user.id, res);
+        await createSession(user.id, req, res);
         res.json({ user: { id: user.id, email: user.email } });
     } catch (error) {
         next(error);
@@ -1460,7 +1460,7 @@ app.post('/api/auth/verify-email', rateLimit('verify-email-ip', 20, 60 * 60 * 10
             res.status(400).json({ error: 'Der Bestätigungslink ist ungültig oder abgelaufen.' });
             return;
         }
-        await createSession(user.id, res);
+        await createSession(user.id, req, res);
         res.json({ user });
     } catch (error) {
         next(error);
@@ -1595,6 +1595,37 @@ app.post('/api/auth/logout-other-sessions', requireUser, async (req, res, next) 
     } catch (error) {
         next(error);
     }
+});
+
+app.get('/api/account/sessions', requireUser, async (req, res, next) => {
+    try {
+        const currentHash = hashToken(getCookie(req, 'nv_portal_session') || '');
+        const sessions = await all(
+            `SELECT token_hash AS tokenHash, created_at AS createdAt, expires_at AS expiresAt,
+                    ip_address AS ipAddress, user_agent AS userAgent
+             FROM portal_sessions WHERE user_id = ? AND expires_at > ? ORDER BY created_at DESC`,
+            req.portalUser.id, Date.now(),
+        );
+        res.json({ sessions: sessions.map(session => ({
+            id: session.tokenHash.slice(0, 16),
+            current: session.tokenHash === currentHash,
+            createdAt: session.createdAt,
+            expiresAt: session.expiresAt,
+            ip: session.ipAddress ? session.ipAddress.replace(/(\d+\.\d+\.)(\d+)\.(\d+)/, '$1x.x') : null,
+            userAgent: session.userAgent || 'Unbekanntes Gerät',
+        })) });
+    } catch (error) { next(error); }
+});
+
+app.delete('/api/account/sessions/:sessionId', requireUser, async (req, res, next) => {
+    try {
+        if (!/^[a-f0-9]{16}$/.test(req.params.sessionId)) return res.status(400).json({ error: 'Ungültige Sitzungskennung.' });
+        const currentHash = hashToken(getCookie(req, 'nv_portal_session') || '');
+        if (currentHash.startsWith(req.params.sessionId)) return res.status(409).json({ error: 'Die aktuelle Sitzung kann hier nicht abgemeldet werden.' });
+        const result = await run('DELETE FROM portal_sessions WHERE user_id = ? AND token_hash LIKE ?', req.portalUser.id, `${req.params.sessionId}%`);
+        if (!result.changes) return res.status(404).json({ error: 'Sitzung wurde nicht gefunden.' });
+        res.status(204).end();
+    } catch (error) { next(error); }
 });
 
 app.post('/api/auth/logout', async (req, res, next) => {
@@ -3158,7 +3189,10 @@ const schema = `
     CREATE TABLE IF NOT EXISTS portal_sessions (
         token_hash TEXT PRIMARY KEY,
         user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
-        expires_at INTEGER NOT NULL
+        expires_at INTEGER NOT NULL,
+        created_at INTEGER,
+        ip_address TEXT,
+        user_agent TEXT
     );
     CREATE INDEX IF NOT EXISTS portal_sessions_expiry ON portal_sessions(expires_at);
     CREATE TABLE IF NOT EXISTS portal_ideas (
@@ -3484,6 +3518,9 @@ db.exec(schema, error => {
             const versions = new Set(applied.map(row => row.version));
             const columnsToEnsure = [
                 ['portal_users', 'email_verified_at', 'INTEGER'],
+                ['portal_sessions', 'created_at', 'INTEGER'],
+                ['portal_sessions', 'ip_address', 'TEXT'],
+                ['portal_sessions', 'user_agent', 'TEXT'],
                 ['portal_social_drafts', 'status', "TEXT NOT NULL DEFAULT 'draft'"],
                 ['portal_social_drafts', 'scheduled_at', 'TEXT'],
                 ['portal_social_drafts', 'approved_at', 'INTEGER'],
@@ -3550,6 +3587,10 @@ db.exec(schema, error => {
             }
             if (!versions.has(13)) {
                 await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', 13, Date.now());
+            }
+            if (!versions.has(14)) {
+                await tx.run('UPDATE portal_sessions SET created_at = COALESCE(created_at, ?)', Date.now());
+                await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', 14, Date.now());
             }
         });
         await cleanupExpiredData();
