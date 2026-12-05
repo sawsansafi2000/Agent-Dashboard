@@ -13,6 +13,7 @@ const { agentCatalog, agentGroups } = require('./agentCatalog.cjs');
 const localGpuWorker = require('./localGpuWorker.cjs');
 const Stripe = require('stripe');
 const { getStripeProducts } = require('../src/stripeCatalog.cjs');
+const socialAutomation = require('./socialAutomation.cjs');
 
 const scrypt = promisify(crypto.scrypt);
 const app = express();
@@ -1308,9 +1309,30 @@ app.post('/api/portal/stripe-webhook', express.raw({ type: 'application/json', l
     }
 });
 
-app.use(express.json({ limit: '16kb' }));
 app.use(loadUser);
 app.use('/api', rateLimit('api-ip', apiRateLimit, 15 * 60 * 1000, clientIp));
+
+const socialMediaRoot = path.join(path.dirname(databasePath), 'social-media');
+fs.mkdirSync(socialMediaRoot, { recursive: true });
+
+app.post('/api/social/media/upload', requireUser, express.raw({ type: ['video/mp4', 'video/webm', 'video/quicktime'], limit: '150mb' }), async (req, res, next) => {
+    try {
+        const rights = String(req.get('x-media-rights-confirmed') || '') === 'true';
+        if (!rights) return res.status(403).json({ error: 'Rechte an der Mediendatei müssen ausdrücklich bestätigt werden.' });
+        if (!Buffer.isBuffer(req.body) || req.body.length < 1024) return res.status(400).json({ error: 'Eine gültige Videodatei ist erforderlich.' });
+        const id = crypto.randomUUID();
+        const extension = req.is('video/webm') ? '.webm' : req.is('video/quicktime') ? '.mov' : '.mp4';
+        const userDirectory = path.join(socialMediaRoot, String(req.portalUser.id));
+        fs.mkdirSync(userDirectory, { recursive: true });
+        const filePath = path.join(userDirectory, `${id}${extension}`);
+        await fs.promises.writeFile(filePath, req.body, { mode: 0o600 });
+        await run(`INSERT INTO portal_social_media(id, user_id, file_path, filename, media_type, bytes, rights_confirmed_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, id, req.portalUser.id, filePath, String(req.get('x-media-filename') || `upload${extension}`).slice(0, 255), req.get('content-type'), req.body.length, Date.now(), Date.now());
+        await auditAccountEvent(req.portalUser.id, 'social_media.uploaded', { mediaId: id, bytes: req.body.length }, req);
+        res.status(201).json({ media: { id, bytes: req.body.length, filename: String(req.get('x-media-filename') || `upload${extension}`) } });
+    } catch (error) { next(error); }
+});
+
+app.use(express.json({ limit: '16kb' }));
 
 app.get('/live', (_req, res) => res.status(200).json({ status: 'ok' }));
 app.get('/health', (_req, res) => res.status(200).json({ status: 'ok' }));
@@ -3149,6 +3171,185 @@ app.post('/api/ventures/:ventureId/revenue', requireUser, async (req, res, next)
     }
 });
 
+function publicBase(req) {
+    return String(process.env.SOCIAL_OAUTH_REDIRECT_BASE_URL || process.env.PUBLIC_BASE_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
+}
+
+app.get('/api/social/overview', requireUser, async (req, res, next) => {
+    try {
+        const accounts = await all(`SELECT id, platform, provider_account_id AS providerAccountId, label, status, expires_at AS expiresAt, created_at AS createdAt FROM portal_social_accounts WHERE user_id = ? ORDER BY platform`, req.portalUser.id);
+        const media = await all(`SELECT id, filename, media_type AS mediaType, bytes, created_at AS createdAt FROM portal_social_media WHERE user_id = ? ORDER BY created_at DESC LIMIT 50`, req.portalUser.id);
+        const clips = await all(`SELECT id, media_id AS mediaId, format, start_seconds AS startSeconds, duration_seconds AS durationSeconds, status, error, bytes, created_at AS createdAt FROM portal_social_clips WHERE user_id = ? ORDER BY created_at DESC LIMIT 50`, req.portalUser.id);
+        const posts = await all(`SELECT p.id, p.account_id AS accountId, a.platform, a.label AS accountLabel, p.clip_id AS clipId, p.title, p.content, p.status, p.scheduled_at AS scheduledAt, p.provider_url AS providerUrl, p.error, p.created_at AS createdAt FROM portal_social_posts p JOIN portal_social_accounts a ON a.id = p.account_id WHERE p.user_id = ? ORDER BY p.created_at DESC LIMIT 100`, req.portalUser.id);
+        res.json({ accounts, media, clips, posts, providers: [...socialAutomation.platforms].map(platform => ({ platform, label: socialAutomation.providerConfiguration(platform)?.label, configured: Boolean(socialAutomation.providerConfiguration(platform)?.configured) })) });
+    } catch (error) { next(error); }
+});
+
+app.get('/api/social/oauth/:platform/start', requireUser, (req, res) => {
+    const platform = req.params.platform;
+    const state = crypto.randomBytes(32).toString('base64url');
+    const verifier = crypto.randomBytes(48).toString('base64url');
+    const redirectUri = `${publicBase(req)}/api/social/oauth/${platform}/callback`;
+    try {
+        const url = socialAutomation.oauthStart(platform, redirectUri, state, verifier);
+        run(`INSERT INTO portal_social_oauth_states(state, user_id, platform, redirect_uri, code_verifier, expires_at) VALUES (?, ?, ?, ?, ?, ?)`, state, req.portalUser.id, platform, redirectUri, verifier, Date.now() + 10 * 60_000)
+            .then(() => res.redirect(url)).catch(error => res.status(400).json({ error: error.message }));
+    } catch (error) { res.status(400).json({ error: error.message }); }
+});
+
+app.get('/api/social/oauth/:platform/callback', async (req, res) => {
+    try {
+        const state = String(req.query.state || '');
+        const attempt = await get(`SELECT * FROM portal_social_oauth_states WHERE state = ? AND expires_at > ?`, state, Date.now());
+        if (!attempt || attempt.platform !== req.params.platform || !req.query.code) throw new Error('OAuth-Anfrage ist ungültig oder abgelaufen.');
+        await run('DELETE FROM portal_social_oauth_states WHERE state = ?', state);
+        const tokens = await socialAutomation.exchangeCode(attempt.platform, attempt.redirect_uri, String(req.query.code), attempt.code_verifier);
+        const account = await get(`SELECT id FROM portal_social_accounts WHERE user_id = ? AND platform = ?`, attempt.user_id, attempt.platform);
+        if (account) await run(`UPDATE portal_social_accounts SET provider_account_id = ?, label = ?, token_ciphertext = ?, expires_at = ?, status = 'active', updated_at = ? WHERE id = ?`, tokens.providerAccountId, tokens.label, socialAutomation.encryptTokens(tokens), tokens.expiresAt, Date.now(), account.id);
+        else await run(`INSERT INTO portal_social_accounts(user_id, platform, provider_account_id, label, token_ciphertext, expires_at, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)`, attempt.user_id, attempt.platform, tokens.providerAccountId, tokens.label, socialAutomation.encryptTokens(tokens), tokens.expiresAt, Date.now(), Date.now());
+        await auditAccountEvent(attempt.user_id, 'social.connected', { platform: attempt.platform });
+        res.redirect('/dashboard?module=social&oauth=connected');
+    } catch (error) {
+        console.error('[SocialOAuth]', error.message);
+        res.redirect('/dashboard?module=social&oauth=failed');
+    }
+});
+
+app.delete('/api/social/accounts/:id', requireUser, async (req, res, next) => {
+    try {
+        const result = await run(`UPDATE portal_social_accounts SET status = 'revoked', token_ciphertext = '', updated_at = ? WHERE id = ? AND user_id = ?`, Date.now(), Number(req.params.id), req.portalUser.id);
+        if (!result.changes) return res.status(404).json({ error: 'Verbindung nicht gefunden.' });
+        await auditAccountEvent(req.portalUser.id, 'social.disconnected', { accountId: Number(req.params.id) }, req);
+        res.status(204).end();
+    } catch (error) { next(error); }
+});
+
+app.post('/api/social/clips/plan', requireUser, async (req, res, next) => {
+    try {
+        const media = await get(`SELECT * FROM portal_social_media WHERE id = ? AND user_id = ?`, String(req.body?.mediaId || ''), req.portalUser.id);
+        if (!media) return res.status(404).json({ error: 'Mediendatei nicht gefunden.' });
+        const format = ['9:16', '1:1', '16:9'].includes(req.body?.format) ? req.body.format : '9:16';
+        const segments = req.body?.automatic ? await socialAutomation.analyzeClipSegments(media.file_path) : socialAutomation.clipSegments(req.body?.segments);
+        const created = [];
+        for (const segment of segments) {
+            const id = crypto.randomUUID();
+            await run(`INSERT INTO portal_social_clips(id, user_id, media_id, public_token, format, start_seconds, duration_seconds, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)`, id, req.portalUser.id, media.id, crypto.randomBytes(32).toString('hex'), format, segment.start, segment.duration, Date.now(), Date.now());
+            created.push(id);
+        }
+        res.status(202).json({ clipIds: created, queued: created.length });
+        setImmediate(processSocialClipQueue);
+    } catch (error) {
+        if (!error.statusCode) error.statusCode = 400;
+        next(error);
+    }
+});
+
+let clipQueueRunning = false;
+async function processSocialClipQueue() {
+    if (clipQueueRunning) return;
+    clipQueueRunning = true;
+    try {
+        const jobs = await all(`SELECT c.*, m.file_path AS source_path FROM portal_social_clips c JOIN portal_social_media m ON m.id = c.media_id WHERE c.status = 'queued' ORDER BY c.created_at LIMIT 3`);
+        for (const job of jobs) {
+            await run(`UPDATE portal_social_clips SET status = 'processing', updated_at = ? WHERE id = ?`, Date.now(), job.id);
+            const output = path.join(socialMediaRoot, String(job.user_id), 'clips', `${job.id}.mp4`);
+            try {
+                await socialAutomation.renderClip(job.source_path, output, { start: job.start_seconds, duration: job.duration_seconds }, job.format);
+                const stat = await fs.promises.stat(output);
+                await run(`UPDATE portal_social_clips SET status = 'ready', file_path = ?, bytes = ?, error = NULL, updated_at = ? WHERE id = ?`, output, stat.size, Date.now(), job.id);
+                await auditAccountEvent(job.user_id, 'social_clip.rendered', { clipId: job.id, bytes: stat.size });
+            } catch (error) {
+                await run(`UPDATE portal_social_clips SET status = 'failed', error = ?, updated_at = ? WHERE id = ?`, error.message.slice(0, 1000), Date.now(), job.id);
+            }
+        }
+    } finally { clipQueueRunning = false; }
+}
+
+app.get('/api/social/clips/:id/download', requireUser, async (req, res, next) => {
+    try {
+        const clip = await get(`SELECT * FROM portal_social_clips WHERE id = ? AND user_id = ? AND status = 'ready'`, req.params.id, req.portalUser.id);
+        if (!clip) return res.status(404).json({ error: 'Fertiger Clip nicht gefunden.' });
+        res.download(clip.file_path, `clip-${clip.id}.mp4`);
+    } catch (error) { next(error); }
+});
+
+app.get('/social-media/clips/:id/:token', async (req, res, next) => {
+    try {
+        const clip = await get(`SELECT * FROM portal_social_clips WHERE id = ? AND public_token = ? AND status = 'ready'`, req.params.id, req.params.token);
+        if (!clip) return res.status(404).end();
+        res.set('Cache-Control', 'private, max-age=300');
+        res.type('video/mp4').sendFile(clip.file_path);
+    } catch (error) { next(error); }
+});
+
+app.post('/api/social/posts/generate', requireUser, async (req, res, next) => {
+    try {
+        const account = await get(`SELECT platform FROM portal_social_accounts WHERE id = ? AND user_id = ? AND status = 'active'`, Number(req.body?.accountId), req.portalUser.id);
+        if (!account) return res.status(400).json({ error: 'Aktives Konto ist erforderlich.' });
+        const topic = String(req.body?.topic || '').trim();
+        if (topic.length < 5 || topic.length > 500) return res.status(400).json({ error: 'Thema muss zwischen 5 und 500 Zeichen lang sein.' });
+        const variants = {
+            tiktok: `Hook: ${topic}\n\n3 zentrale Aussagen: [aus dem Clip ergänzen]\n\nCTA: Speichern und teilen.`,
+            instagram: `${topic}\n\nDer wichtigste Punkt in einem Satz.\n\nWas ist deine Erfahrung dazu?`,
+            youtube: `${topic}\n\nIn diesem Clip zeige ich die wichtigsten Erkenntnisse. Prüfe Fakten, Quellen und Rechte vor Veröffentlichung.`,
+            facebook: `${topic}\n\nHier ist der Kernpunkt für unsere Community. Welche Perspektive hast du?`,
+            x: topic.slice(0, 230) + ' Was ist deine Sicht?',
+        };
+        res.json({ content: variants[account.platform] || variants.instagram, title: topic.slice(0, 120) });
+    } catch (error) { next(error); }
+});
+
+app.post('/api/social/posts', requireUser, async (req, res, next) => {
+    try {
+        const account = await get(`SELECT * FROM portal_social_accounts WHERE id = ? AND user_id = ? AND status = 'active'`, Number(req.body?.accountId), req.portalUser.id);
+        if (!account) return res.status(400).json({ error: 'Aktive Plattformverbindung ist erforderlich.' });
+        const clip = req.body?.clipId ? await get(`SELECT * FROM portal_social_clips WHERE id = ? AND user_id = ? AND status = 'ready'`, String(req.body.clipId), req.portalUser.id) : null;
+        if (req.body?.clipId && !clip) return res.status(400).json({ error: 'Fertiger Clip ist erforderlich.' });
+        const content = String(req.body?.content || '').trim();
+        if (!content || content.length > 5000) return res.status(400).json({ error: 'Beitragstext muss 1 bis 5000 Zeichen lang sein.' });
+        const scheduledAt = req.body?.scheduledAt ? Date.parse(req.body.scheduledAt) : null;
+        if (req.body?.scheduledAt && !Number.isFinite(scheduledAt)) return res.status(400).json({ error: 'Ungültiger Veröffentlichungszeitpunkt.' });
+        const result = await run(`INSERT INTO portal_social_posts(user_id, account_id, clip_id, title, content, status, scheduled_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'draft', ?, ?, ?)`, req.portalUser.id, account.id, clip?.id || null, String(req.body?.title || '').slice(0, 120), content, scheduledAt, Date.now(), Date.now());
+        res.status(201).json({ id: Number(result.lastID) });
+    } catch (error) { next(error); }
+});
+
+app.post('/api/social/posts/:id/approve', requireUser, async (req, res, next) => {
+    try {
+        const result = await run(`UPDATE portal_social_posts SET status = 'approved', approved_at = ?, updated_at = ? WHERE id = ? AND user_id = ? AND status = 'draft'`, Date.now(), Date.now(), Number(req.params.id), req.portalUser.id);
+        if (!result.changes) return res.status(409).json({ error: 'Beitrag ist nicht mehr als Entwurf verfügbar.' });
+        await auditAccountEvent(req.portalUser.id, 'social_post.approved', { postId: Number(req.params.id) }, req);
+        res.json({ status: 'approved' });
+        setImmediate(publishDueSocialPosts);
+    } catch (error) { next(error); }
+});
+
+async function publishDueSocialPosts() {
+    if (process.env.SOCIAL_PUBLISHING_ENABLED !== 'true') return;
+    const posts = await all(`SELECT p.*, a.platform, a.provider_account_id, a.token_ciphertext, a.expires_at, a.status AS account_status, c.file_path AS clip_path, c.public_token FROM portal_social_posts p JOIN portal_social_accounts a ON a.id = p.account_id LEFT JOIN portal_social_clips c ON c.id = p.clip_id WHERE p.status = 'approved' AND (p.scheduled_at IS NULL OR p.scheduled_at <= ?) AND a.status = 'active' LIMIT 10`, Date.now());
+    for (const post of posts) {
+        await run(`UPDATE portal_social_posts SET status = 'publishing', updated_at = ? WHERE id = ? AND status = 'approved'`, Date.now(), post.id);
+        try {
+            const mediaUrl = post.public_token ? `${publicBase({ protocol: 'https', get: () => '' })}/social-media/clips/${post.clip_id}/${post.public_token}` : null;
+            const mediaBuffer = post.clip_path ? await fs.promises.readFile(post.clip_path) : null;
+            const account = { ...post, token_ciphertext: post.token_ciphertext, expires_at: post.expires_at };
+            const published = await socialAutomation.publishPost(account, post, mediaUrl, mediaBuffer);
+            if (published.tokens) {
+                await run(`UPDATE portal_social_accounts SET token_ciphertext = ?, expires_at = ?, updated_at = ? WHERE id = ?`, socialAutomation.encryptTokens(published.tokens), published.tokens.expiresAt, Date.now(), post.account_id);
+            }
+            await run(`UPDATE portal_social_posts SET status = 'published', provider_post_id = ?, provider_url = ?, published_at = ?, error = NULL, updated_at = ? WHERE id = ?`, published.providerPostId, published.url, Date.now(), Date.now(), post.id);
+            await auditAccountEvent(post.user_id, 'social_post.published', { postId: post.id, platform: post.platform });
+        } catch (error) {
+            await run(`UPDATE portal_social_posts SET status = 'failed', error = ?, updated_at = ? WHERE id = ?`, error.message.slice(0, 1000), Date.now(), post.id);
+        }
+    }
+}
+
+app.post('/api/social/run', requireUser, async (_req, res, next) => {
+    try { await processSocialClipQueue(); await publishDueSocialPosts(); res.json({ status: 'processed' }); }
+    catch (error) { next(error); }
+});
+
 app.get('/dashboard', (req, res) => {
     if (!req.portalUser) {
         res.redirect(302, '/login');
@@ -3525,6 +3726,72 @@ const schema = `
         created_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS portal_support_requests_status ON portal_support_requests(status, created_at DESC);
+    CREATE TABLE IF NOT EXISTS portal_social_oauth_states (
+        state TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        platform TEXT NOT NULL,
+        redirect_uri TEXT NOT NULL,
+        code_verifier TEXT,
+        expires_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS portal_social_accounts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        platform TEXT NOT NULL,
+        provider_account_id TEXT,
+        label TEXT NOT NULL,
+        token_ciphertext TEXT NOT NULL,
+        expires_at INTEGER,
+        status TEXT NOT NULL CHECK(status IN ('active','blocked','revoked')),
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE(user_id, platform)
+    );
+    CREATE TABLE IF NOT EXISTS portal_social_media (
+        id TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        file_path TEXT NOT NULL,
+        filename TEXT NOT NULL,
+        media_type TEXT NOT NULL,
+        bytes INTEGER NOT NULL,
+        rights_confirmed_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS portal_social_media_owner ON portal_social_media(user_id, created_at DESC);
+    CREATE TABLE IF NOT EXISTS portal_social_clips (
+        id TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        media_id TEXT NOT NULL REFERENCES portal_social_media(id) ON DELETE CASCADE,
+        file_path TEXT,
+        public_token TEXT,
+        format TEXT NOT NULL,
+        start_seconds REAL NOT NULL,
+        duration_seconds REAL NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('queued','processing','ready','failed')),
+        error TEXT,
+        bytes INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS portal_social_clips_owner ON portal_social_clips(user_id, created_at DESC);
+    CREATE TABLE IF NOT EXISTS portal_social_posts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        account_id INTEGER NOT NULL REFERENCES portal_social_accounts(id) ON DELETE CASCADE,
+        clip_id TEXT REFERENCES portal_social_clips(id) ON DELETE SET NULL,
+        title TEXT,
+        content TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('draft','approved','publishing','published','failed','cancelled')),
+        scheduled_at INTEGER,
+        provider_post_id TEXT,
+        provider_url TEXT,
+        error TEXT,
+        approved_at INTEGER,
+        published_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS portal_social_posts_owner ON portal_social_posts(user_id, created_at DESC);
     CREATE TABLE IF NOT EXISTS portal_account_audit (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
@@ -3625,9 +3892,16 @@ db.exec(schema, error => {
             if (!versions.has(15)) {
                 await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', 15, Date.now());
             }
+            if (!versions.has(16)) {
+                await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', 16, Date.now());
+            }
         });
         await cleanupExpiredData();
     })().then(() => {
+        const socialTimer = setInterval(() => {
+            Promise.all([processSocialClipQueue(), publishDueSocialPosts()]).catch(error => console.error('[Social] Automatik fehlgeschlagen:', error.message));
+        }, 30_000);
+        socialTimer.unref();
         const cleanupTimer = setInterval(() => {
             cleanupExpiredData().catch(cleanupError => {
                 console.error('[Portal] Bereinigung abgelaufener Daten fehlgeschlagen:', cleanupError.message);
