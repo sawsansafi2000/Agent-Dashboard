@@ -195,7 +195,7 @@ test('public portal generates local templates and fulfills paid workflow access 
     try {
         await waitForHealth();
         const migration = await getDatabaseRow(databasePath, 'SELECT MAX(version) AS version FROM portal_schema_migrations');
-        assert.equal(migration.version, 18);
+        assert.equal(migration.version, 19);
         const home = await fetch(baseUrl);
         assert.equal(home.status, 200);
         assert.match(await home.text(), /Konto erstellen/);
@@ -209,7 +209,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(publicStatus.status, 200);
         const publicStatusData = await publicStatus.json();
         assert.equal(publicStatusData.status, 'operational');
-        assert.equal(publicStatusData.schemaVersion, 18);
+        assert.equal(publicStatusData.schemaVersion, 19);
         assert.equal(publicStatusData.capabilities.portal, true);
         const support = await fetch(`${baseUrl}/api/support`, {
             method: 'POST',
@@ -280,6 +280,10 @@ test('public portal generates local templates and fulfills paid workflow access 
         const dashboardHtml = await dashboard.text();
         assert.match(dashboardHtml, /Workflow-Vorlagen/);
         assert.match(dashboardHtml, /Unified Agent Dashboard/);
+        assert.match(dashboardHtml, /data-studio-module="workspace"/);
+        assert.match(dashboardHtml, /workspace-project-form/);
+        assert.match(dashboardHtml, /workspace-editor/);
+        assert.match(dashboardHtml, /workspace-browser-form/);
         assert.match(dashboardHtml, /social-media-upload-form/);
         assert.match(dashboardHtml, /social-post-form/);
         assert.match(dashboardHtml, /social-provider-list/);
@@ -331,6 +335,22 @@ test('public portal generates local templates and fulfills paid workflow access 
         const clipPlan = await fetch(`${baseUrl}/api/social/clips/plan`, { method: 'POST', headers: { cookie: firstCookie, origin: baseUrl, 'content-type': 'application/json' }, body: JSON.stringify({ mediaId: socialMedia.id, format: '9:16', segments: '00:00 - 00:10\n00:20 - 00:30' }) });
         assert.equal(clipPlan.status, 202);
         assert.equal((await clipPlan.json()).queued, 2);
+        const workspaceCreate = await fetch(`${baseUrl}/api/workspace/projects`, { method: 'POST', headers: { cookie: firstCookie, origin: baseUrl, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Website Pilot', language: 'javascript', description: 'Sicherer Nutzerarbeitsbereich' }) });
+        assert.equal(workspaceCreate.status, 201);
+        const workspaceProject = (await workspaceCreate.json()).project;
+        const fileWrite = await fetch(`${baseUrl}/api/workspace/projects/${workspaceProject.id}/file`, { method: 'PUT', headers: { cookie: firstCookie, origin: baseUrl, 'content-type': 'application/json' }, body: JSON.stringify({ path: 'src/index.js', content: 'export const ready = true;\n' }) });
+        assert.equal(fileWrite.status, 200);
+        const fileRead = await fetch(`${baseUrl}/api/workspace/projects/${workspaceProject.id}/file?path=src%2Findex.js`, { headers: { cookie: firstCookie } });
+        assert.equal(fileRead.status, 200);
+        assert.match((await fileRead.json()).file.content, /ready = true/);
+        const traversal = await fetch(`${baseUrl}/api/workspace/projects/${workspaceProject.id}/file?path=..%2Fsecret.txt`, { headers: { cookie: firstCookie } });
+        assert.equal(traversal.status, 403);
+        const workspaceValidation = await fetch(`${baseUrl}/api/workspace/projects/${workspaceProject.id}/validate`, { method: 'POST', headers: { cookie: firstCookie, origin: baseUrl } });
+        assert.equal((await workspaceValidation.json()).files >= 1, true);
+        const browserTask = await fetch(`${baseUrl}/api/workspace/browser/tasks`, { method: 'POST', headers: { cookie: firstCookie, origin: baseUrl, 'content-type': 'application/json' }, body: JSON.stringify({ platform: 'youtube', goal: 'YouTube-Konto sicher verbinden' }) });
+        assert.equal(browserTask.status, 201);
+        assert.equal((await browserTask.json()).task.currentStep, 'login');
+
         const socialOverview = await fetch(`${baseUrl}/api/social/overview`, { headers: { cookie: firstCookie } });
         assert.equal(socialOverview.status, 200);
         const socialData = await socialOverview.json();
