@@ -204,7 +204,17 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.match(home.headers.get('set-cookie'), /nv_portal_csrf=/);
         const legal = await fetch(`${baseUrl}/privacy`);
         assert.equal(legal.status, 200);
-        assert.match(await legal.text(), /Datenschutzerklärung/);
+        const privacyText = await legal.text();
+        assert.match(privacyText, /Datenschutzerklärung/);
+        assert.match(privacyText, /Social-Media- und TikTok-Verknüpfung/);
+        assert.match(privacyText, /Art\. 6 Abs\. 1 lit\. b DSGVO/);
+        for (const route of ['/datenschutz', '/legal/privacy', '/privacy-policy', '/impressum', '/legal/imprint', '/agb', '/nutzungsbedingungen', '/legal/terms', '/terms-of-service']) {
+            assert.equal((await fetch(`${baseUrl}${route}`)).status, 200, route);
+        }
+        const imprint = await fetch(`${baseUrl}/imprint`);
+        assert.match(await imprint.text(), /Verbraucherstreitbeilegung/);
+        const terms = await fetch(`${baseUrl}/terms`);
+        assert.match(await terms.text(), /TikTok-Integration/);
         const publicStatus = await fetch(`${baseUrl}/api/public-status`);
         assert.equal(publicStatus.status, 200);
         const publicStatusData = await publicStatus.json();
