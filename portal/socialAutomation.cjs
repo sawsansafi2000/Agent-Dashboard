@@ -59,7 +59,10 @@ function oauthStart(platform, redirectUri, state, verifier) {
     if (!status?.configured) throw new Error(`${status?.label || platform} ist noch nicht durch den Betreiber konfiguriert.`);
     if (platform === 'facebook' || platform === 'instagram') {
         const url = new URL('https://www.facebook.com/v23.0/dialog/oauth');
-        url.search = new URLSearchParams({ client_id: process.env.META_APP_ID, redirect_uri: redirectUri, state, response_type: 'code', scope: 'pages_show_list,pages_read_engagement,pages_manage_posts,instagram_basic,instagram_content_publish,business_management' }).toString();
+        const scope = platform === 'facebook'
+            ? 'pages_show_list,pages_read_engagement,pages_manage_posts,business_management'
+            : 'pages_show_list,pages_read_engagement,instagram_basic,business_management';
+        url.search = new URLSearchParams({ client_id: process.env.META_APP_ID, redirect_uri: redirectUri, state, response_type: 'code', scope }).toString();
         return url.toString();
     }
     if (platform === 'tiktok') {
