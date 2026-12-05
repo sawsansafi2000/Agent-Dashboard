@@ -1315,9 +1315,14 @@ app.get('/api/public-status', async (_req, res) => {
             schemaVersion: Number(migration?.version || 0),
             capabilities: {
                 portal: true,
-                email: configured(process.env.BREVO_API_KEY) && configured(process.env.EMAIL_FROM),
+                email: configured(process.env.BREVO_API_KEY) && configured(process.env.SENDER_EMAIL || process.env.EMAIL_FROM),
                 payments: configured(process.env.STRIPE_SECRET_KEY) && configured(process.env.STRIPE_WEBHOOK_SECRET),
-                backups: /^([a-f0-9]{64})$/i.test(process.env.PORTAL_BACKUP_KEY || ''),
+                backups: (() => {
+                    try {
+                        const directory = process.env.PORTAL_BACKUP_DIRECTORY || '';
+                        return fs.readdirSync(directory).some(name => name.endsWith('.sqlite.enc') && fs.statSync(path.join(directory, name)).size >= 128);
+                    } catch { return false; }
+                })(),
                 legalIdentity: ['COMPANY_LEGAL_NAME', 'COMPANY_STREET', 'COMPANY_POSTAL_CODE', 'COMPANY_CITY', 'COMPANY_COUNTRY', 'COMPANY_REGISTER_COURT', 'COMPANY_REGISTER_NUMBER'].every(key => configured(process.env[key])),
                 support: configured(process.env.SUPPORT_EMAIL),
             },
