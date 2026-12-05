@@ -264,6 +264,10 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.match(dashboardHtml, /SCENE_MS = 2500/);
         assert.match(dashboardHtml, /720 × 1280/);
         assert.match(dashboardHtml, /local-video-cancel/);
+        assert.match(dashboardHtml, /local-video-preview/);
+        assert.match(dashboardHtml, /local-video-vtt/);
+        assert.match(dashboardHtml, /localRenderCapabilities/);
+        assert.match(dashboardHtml, /natur-vitale-local-renders/);
         assert.match(dashboardHtml, /localRenderControl\.recorder\.state/);
         assert.match(dashboardHtml, /MediaRecorder/);
         assert.match(dashboardHtml, /NV-Phoneme-Viseme-1/);
