@@ -195,7 +195,7 @@ test('public portal generates local templates and fulfills paid workflow access 
     try {
         await waitForHealth();
         const migration = await getDatabaseRow(databasePath, 'SELECT MAX(version) AS version FROM portal_schema_migrations');
-        assert.equal(migration.version, 16);
+        assert.equal(migration.version, 17);
         const home = await fetch(baseUrl);
         assert.equal(home.status, 200);
         assert.match(await home.text(), /Konto erstellen/);
@@ -209,7 +209,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(publicStatus.status, 200);
         const publicStatusData = await publicStatus.json();
         assert.equal(publicStatusData.status, 'operational');
-        assert.equal(publicStatusData.schemaVersion, 16);
+        assert.equal(publicStatusData.schemaVersion, 17);
         assert.equal(publicStatusData.capabilities.portal, true);
         const support = await fetch(`${baseUrl}/api/support`, {
             method: 'POST',
@@ -335,7 +335,10 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(socialOverview.status, 200);
         const socialData = await socialOverview.json();
         assert.equal(socialData.clips.length, 2);
+        assert.ok(socialData.clips[0].progress >= 0 && socialData.clips[0].progress <= 100);
         assert.equal(socialData.providers.length, 5);
+        const deleteQueuedClip = await fetch(`${baseUrl}/api/social/clips/${socialData.clips[0].id}`, { method: 'DELETE', headers: { cookie: firstCookie, origin: baseUrl } });
+        assert.equal(deleteQueuedClip.status, 204);
         assert.match(dashboardHtml, /guide-neural-face/);
         assert.match(dashboardHtml, /nv-neural-face-model\.json/);
         assert.match(dashboardHtml, /initNvWebGpu/);
