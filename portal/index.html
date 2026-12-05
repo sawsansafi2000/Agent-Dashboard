@@ -286,7 +286,7 @@
             </section>
             <section class="studio-module" data-module="media" hidden>
                 <article class="card"><h2>Lokaler Offline-Render-Hub</h2><p>Dein MacBook rendert vollständige Avatar-Erklärvideos vorab auf dem Gerät: neuronale synthetische Figur, Lippenbewegung, Szenen, Markenfarben, Präsentationsfolien, Untertitel und WebM-Download. Keine Credits, Tokens, Uploads oder Provider.</p>
-                <div class="studio-metrics"><article class="studio-metric"><span>Auflösung</span><strong>720 × 1280</strong><small>optimal für vertikale Plattformen</small></article><article class="studio-metric"><span>Szenenlimit</span><strong>4</strong><small>kurz, schnell und geräteschonend</small></article><article class="studio-metric"><span>Dauer</span><strong>10 s</strong><small>2,5 s pro Szene</small></article><article class="studio-metric"><span>Variable Kosten</span><strong>0 €</strong><small>vollständig lokales Rendering</small></article></div><form data-production-form="social_video"><label>Format<select name="variant"><option>Social Video</option><option>Werbeclip</option><option>Erklärvideo</option><option>Serie</option></select></label><input name="title" required minlength="3" maxlength="160" placeholder="Produktionstitel"><textarea name="brief" required minlength="10" maxlength="4000" placeholder="Zielgruppe, Hook, drei Szenentexte und Call-to-Action. Trenne Szenen mit einem Punkt oder Zeilenumbruch."></textarea><div class="guide-controls"><button type="submit">Produktionsbriefing speichern</button><button class="secondary" id="local-video-render" type="button">Video lokal rendern · 0 Credits</button></div><div class="notice" data-production-notice></div><p id="local-video-progress" class="form-hint"></p></form><div class="disclaimer">Das lokale Format erzeugt ein WebM-Video und Untertitel vollständig im Browser. Eine native Stimmenaufnahme kann später aus frei verfügbaren lokalen TTS-Modellen ergänzt werden; das Rendering selbst verursacht weder Provider- noch Tokenkosten.</div></article><div id="media-productions" class="production-grid"></div>
+                <div class="studio-metrics"><article class="studio-metric"><span>Auflösung</span><strong>720 × 1280</strong><small>optimal für vertikale Plattformen</small></article><article class="studio-metric"><span>Szenenlimit</span><strong>4</strong><small>kurz, schnell und geräteschonend</small></article><article class="studio-metric"><span>Dauer</span><strong>10 s</strong><small>2,5 s pro Szene</small></article><article class="studio-metric"><span>Variable Kosten</span><strong>0 €</strong><small>vollständig lokales Rendering</small></article></div><form data-production-form="social_video"><label>Format<select name="variant"><option>Social Video</option><option>Werbeclip</option><option>Erklärvideo</option><option>Serie</option></select></label><input name="title" required minlength="3" maxlength="160" placeholder="Produktionstitel"><textarea name="brief" required minlength="10" maxlength="4000" placeholder="Zielgruppe, Hook, drei Szenentexte und Call-to-Action. Trenne Szenen mit einem Punkt oder Zeilenumbruch."></textarea><div class="guide-controls"><button type="submit">Produktionsbriefing speichern</button><button class="secondary" id="local-video-render" type="button">Video lokal rendern · 0 Credits</button><button class="secondary" id="local-video-pause" type="button" hidden>Pause</button><button class="secondary" id="local-video-cancel" type="button" hidden>Abbrechen</button></div><div class="notice" data-production-notice></div><p id="local-video-progress" class="form-hint"></p></form><div class="disclaimer">Das lokale Format erzeugt ein WebM-Video und Untertitel vollständig im Browser. Eine native Stimmenaufnahme kann später aus frei verfügbaren lokalen TTS-Modellen ergänzt werden; das Rendering selbst verursacht weder Provider- noch Tokenkosten.</div></article><div id="media-productions" class="production-grid"></div>
             </section>
             <section class="studio-module" data-module="academy" hidden>
                 <article class="card"><h2>Kurse, Schulungen und Wissensserien</h2><p>Curricula, Module, Übungen, Quiz und Workshop-Skripte als Produktionsauftrag anlegen.</p><form data-production-form="course"><input name="title" required minlength="3" maxlength="160" placeholder="Kurstitel"><textarea name="brief" required minlength="10" maxlength="4000" placeholder="Zielgruppe, Lernergebnis, Module, Übungen, Dauer und gewünschte Nachweise."></textarea><button type="submit">Kursproduktion planen</button><div class="notice" data-production-notice></div></form></article><div id="academy-productions" class="production-grid"></div>
@@ -1205,6 +1205,7 @@
             $('#guide-transcript').innerHTML = history.map(item => `<div class="guide-message ${item.role === 'user' ? 'user' : ''}"><strong>${item.role === 'user' ? 'Du' : 'NV Guide'}</strong><br>${escapeHtml(item.message)}</div>`).join('') || '<p>Noch kein Gespräch. Starte mit einer Frage.</p>';
             $('#guide-transcript').scrollTop = $('#guide-transcript').scrollHeight;
         }
+        const localRenderControl = { recorder: null, cancelled: false, timer: null, animation: null, pausedAt: 0, pauseStarted: 0 };
         async function renderLocalVideo(title, brief) {
             if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) throw new Error('Dieser Browser unterstützt lokales Video-Rendering nicht. Verwende Chrome, Edge oder Firefox.');
             const renderToken = crypto.randomUUID();
@@ -1214,6 +1215,7 @@
             const stream = canvas.captureStream(30);
             const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9') ? 'video/webm;codecs=vp9' : 'video/webm';
             const recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 2_500_000 });
+            localRenderControl.recorder = recorder; localRenderControl.cancelled = false; localRenderControl.pausedAt = 0; localRenderControl.pauseStarted = 0;
             const chunks = [];
             recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
             const scenes = brief.split(/\n|[.!?]/).map(value => value.trim()).filter(value => value.length > 8).slice(0, 4);
@@ -1228,7 +1230,8 @@
                 if (line) ctx.fillText(line.trim(), x, currentY);
             };
             const draw = () => {
-                const elapsed = performance.now() - started; const sceneIndex = Math.min(scenes.length - 1, Math.floor(elapsed / SCENE_MS)); const progress = Math.min(1, elapsed / duration);
+                if (localRenderControl.cancelled) { if (recorder.state !== 'inactive') recorder.stop(); return; }
+                const elapsed = performance.now() - started - localRenderControl.pausedAt; const sceneIndex = Math.min(scenes.length - 1, Math.floor(elapsed / SCENE_MS)); const progress = Math.min(1, elapsed / duration);
                 ctx.fillStyle = '#07110c'; ctx.fillRect(0, 0, canvas.width, canvas.height);
                 const glow = ctx.createRadialGradient(560, 180, 20, 560, 180, 600); glow.addColorStop(0, '#1e5a38'); glow.addColorStop(1, '#07110c'); ctx.fillStyle = glow; ctx.fillRect(0, 0, canvas.width, canvas.height);
                 const faceY = 760 + Math.sin(elapsed / 700) * 4; const mouthOpen = $('#guide-person')?.classList.contains('speaking') ? 12 : Math.max(3, (Math.sin(elapsed / 120) + 1) * 7);
@@ -1245,12 +1248,14 @@
                 ctx.fillStyle = '#a7efbd'; ctx.fillRect(56, 1170, 608 * progress, 8);
                 ctx.fillStyle = '#91a399'; ctx.font = '20px system-ui'; ctx.fillText('0 Credits · lokal gerendert · keine Providerkosten', 56, 1215);
                 $('#local-video-progress').textContent = `Lokales Rendern: ${Math.round(progress * 100)} %`;
-                if (elapsed < duration) requestAnimationFrame(draw);
+                if (elapsed < duration) localRenderControl.animation = requestAnimationFrame(draw);
             };
             return new Promise((resolve, reject) => {
-                recorder.onstop = () => { const blob = new Blob(chunks, { type: mimeType }); const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.download = `${title.replace(/[^a-z0-9]+/gi, '-').toLowerCase() || 'natur-vitale-video'}.webm`; link.click(); URL.revokeObjectURL(url); stream.getTracks().forEach(track => track.stop()); localStorage.setItem('nv-render-active', JSON.stringify({ renderToken, title, completedAt: Date.now(), status: 'completed', bytes: blob.size })); $('#local-video-progress').textContent = `Video fertig (${Math.round(blob.size / 1024)} KB). WebM wurde lokal heruntergeladen.`; resolve(blob); };
+                recorder.onstop = () => { if (localRenderControl.cancelled) { stream.getTracks().forEach(track => track.stop()); localStorage.setItem('nv-render-active', JSON.stringify({ renderToken, title, completedAt: Date.now(), status: 'cancelled' })); $('#local-video-progress').textContent = 'Render abgebrochen. Keine Datei wurde gespeichert.'; reject(new Error('Render abgebrochen.')); return; } const blob = new Blob(chunks, { type: mimeType }); const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.download = `${title.replace(/[^a-z0-9]+/gi, '-').toLowerCase() || 'natur-vitale-video'}.webm`; link.click(); URL.revokeObjectURL(url); stream.getTracks().forEach(track => track.stop()); localStorage.setItem('nv-render-active', JSON.stringify({ renderToken, title, completedAt: Date.now(), status: 'completed', bytes: blob.size })); $('#local-video-progress').textContent = `Video fertig (${Math.round(blob.size / 1024)} KB). WebM wurde lokal heruntergeladen.`; resolve(blob); };
                 recorder.onerror = () => { localStorage.setItem('nv-render-active', JSON.stringify({ renderToken, title, completedAt: Date.now(), status: 'failed' })); reject(new Error('Lokales Video konnte nicht gerendert werden.')); };
-                recorder.start(500); draw(); setTimeout(() => recorder.stop(), duration + 200);
+                localRenderControl.draw = draw;
+                recorder.start(500); draw();
+                localRenderControl.timer = setInterval(() => { if (recorder.state === 'recording' && performance.now() - started - localRenderControl.pausedAt >= duration + 200) { clearInterval(localRenderControl.timer); recorder.stop(); } }, 100);
             });
         }
 
@@ -1419,10 +1424,16 @@
                 const form = document.querySelector('[data-production-form="social_video"]');
                 const title = form.elements.title.value.trim(); const brief = form.elements.brief.value.trim();
                 const button = $('#local-video-render'); button.disabled = true;
-                try { if (title.length < 3 || brief.length < 10) throw new Error('Bitte zuerst Titel und Briefing ausfüllen.'); await renderLocalVideo(title, brief); }
+                try { if (title.length < 3 || brief.length < 10) throw new Error('Bitte zuerst Titel und Briefing ausfüllen.'); $('#local-video-pause').hidden = false; $('#local-video-cancel').hidden = false; await renderLocalVideo(title, brief); }
                 catch (error) { $('#local-video-progress').textContent = error.message; }
-                finally { button.disabled = false; }
+                finally { button.disabled = false; $('#local-video-pause').hidden = true; $('#local-video-cancel').hidden = true; }
             };
+            $('#local-video-pause').onclick = () => {
+                const recorder = localRenderControl.recorder; if (!recorder || recorder.state === 'inactive') return;
+                if (recorder.state === 'recording') { recorder.pause(); localRenderControl.pauseStarted = performance.now(); cancelAnimationFrame(localRenderControl.animation); $('#local-video-pause').textContent = 'Fortsetzen'; $('#local-video-progress').textContent = 'Render pausiert.'; }
+                else { localRenderControl.pausedAt += performance.now() - localRenderControl.pauseStarted; recorder.resume(); $('#local-video-pause').textContent = 'Pause'; localRenderControl.animation = requestAnimationFrame(localRenderControl.draw); }
+            };
+            $('#local-video-cancel').onclick = () => { localRenderControl.cancelled = true; clearInterval(localRenderControl.timer); if (localRenderControl.recorder?.state === 'paused') localRenderControl.recorder.resume(); if (localRenderControl.recorder && localRenderControl.recorder.state !== 'inactive') localRenderControl.recorder.stop(); };
             const previousRender = JSON.parse(localStorage.getItem('nv-render-active') || 'null');
             if (previousRender?.status === 'completed') $('#local-video-progress').textContent = `Letzter lokaler Render: ${previousRender.title} · ${Math.round((previousRender.bytes || 0) / 1024)} KB`;
             document.querySelectorAll('[data-production-form]').forEach(productionForm => {
