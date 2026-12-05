@@ -10,6 +10,7 @@ const { generateLocalContent } = require('./local-generation.cjs');
 const { executeCodeTask } = require('./codeAgent.cjs');
 const { normalizeVenture, normalizeRevenue, calculateShare, nextStage } = require('./ventureOperator.cjs');
 const { agentCatalog, agentGroups } = require('./agentCatalog.cjs');
+const localGpuWorker = require('./localGpuWorker.cjs');
 const Stripe = require('stripe');
 const { getStripeProducts } = require('../src/stripeCatalog.cjs');
 
@@ -2853,6 +2854,25 @@ app.get('/api/studio', requireUser, async (req, res, next) => {
         };
         res.json({ agents, agentRuns: agentRuns.map(run => ({ ...run, result: run.resultJson ? JSON.parse(run.resultJson) : null })), roleCatalog, roleGroups: agentGroups, productions: productions.map(item => ({ ...item, output: item.outputJson ? JSON.parse(item.outputJson) : null })), activity: activity.slice(0, 100), providers, policy });
     } catch (error) { next(error); }
+});
+
+app.get('/api/studio/local-gpu', requireUser, async (_req, res) => {
+    res.json(await localGpuWorker.health());
+});
+
+app.post('/api/studio/local-gpu/render', requireUser, async (req, res, next) => {
+    try {
+        const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+        const language = req.body?.language === 'en' ? 'en' : 'de';
+        if (text.length < 3 || text.length > 4000) return res.status(400).json({ error: 'Text für neuronales Rendering ist ungültig.' });
+        const result = await localGpuWorker.createRender({ text, language, disclosure: true, avatarMode: 'synthetic' });
+        res.status(202).json({ job: result });
+    } catch (error) { if (error.statusCode) return res.status(error.statusCode).json({ error: error.message }); next(error); }
+});
+
+app.get('/api/studio/local-gpu/render/:jobId', requireUser, async (req, res, next) => {
+    try { res.json({ job: await localGpuWorker.getRender(req.params.jobId) }); }
+    catch (error) { if (error.statusCode) return res.status(error.statusCode).json({ error: error.message }); next(error); }
 });
 
 function guideChapterFor(question) {
