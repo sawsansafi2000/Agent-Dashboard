@@ -29,6 +29,8 @@ const premiumMonthlyTokenLimit = Number(process.env.PORTAL_PREMIUM_MONTHLY_TOKEN
 const codeAgentFreeMonthlyLimit = Number(process.env.PORTAL_CODE_AGENT_FREE_MONTHLY_LIMIT || 20);
 const codeAgentPremiumMonthlyLimit = Number(process.env.PORTAL_CODE_AGENT_PREMIUM_MONTHLY_LIMIT || 200);
 const errorRetentionDays = Number(process.env.PORTAL_ERROR_RETENTION_DAYS || 90);
+const socialMediaMaxBytesPerUser = Number(process.env.SOCIAL_MEDIA_MAX_BYTES_PER_USER || 2 * 1024 * 1024 * 1024);
+const socialMediaRetentionDays = Number(process.env.SOCIAL_MEDIA_RETENTION_DAYS || 30);
 const llmMaxCompletionTokens = 1200;
 const socialDraftCompletionTokens = 1200;
 const industryProfiles = {
@@ -1320,6 +1322,8 @@ app.post('/api/social/media/upload', requireUser, express.raw({ type: ['video/mp
         const rights = String(req.get('x-media-rights-confirmed') || '') === 'true';
         if (!rights) return res.status(403).json({ error: 'Rechte an der Mediendatei müssen ausdrücklich bestätigt werden.' });
         if (!Buffer.isBuffer(req.body) || req.body.length < 1024) return res.status(400).json({ error: 'Eine gültige Videodatei ist erforderlich.' });
+        const usage = await get(`SELECT COALESCE(SUM(bytes), 0) AS bytes FROM portal_social_media WHERE user_id = ?`, req.portalUser.id);
+        if (Number(usage?.bytes || 0) + req.body.length > socialMediaMaxBytesPerUser) return res.status(413).json({ error: 'Das persönliche Medienkontingent ist erreicht. Lösche alte Medien oder kontaktiere den Support.' });
         const id = crypto.randomUUID();
         const extension = req.is('video/webm') ? '.webm' : req.is('video/quicktime') ? '.mov' : '.mp4';
         const userDirectory = path.join(socialMediaRoot, String(req.portalUser.id));
@@ -3179,7 +3183,7 @@ app.get('/api/social/overview', requireUser, async (req, res, next) => {
     try {
         const accounts = await all(`SELECT id, platform, provider_account_id AS providerAccountId, label, status, expires_at AS expiresAt, created_at AS createdAt FROM portal_social_accounts WHERE user_id = ? ORDER BY platform`, req.portalUser.id);
         const media = await all(`SELECT id, filename, media_type AS mediaType, bytes, created_at AS createdAt FROM portal_social_media WHERE user_id = ? ORDER BY created_at DESC LIMIT 50`, req.portalUser.id);
-        const clips = await all(`SELECT id, media_id AS mediaId, format, start_seconds AS startSeconds, duration_seconds AS durationSeconds, status, error, bytes, created_at AS createdAt FROM portal_social_clips WHERE user_id = ? ORDER BY created_at DESC LIMIT 50`, req.portalUser.id);
+        const clips = await all(`SELECT id, media_id AS mediaId, format, start_seconds AS startSeconds, duration_seconds AS durationSeconds, status, progress, error, bytes, created_at AS createdAt FROM portal_social_clips WHERE user_id = ? ORDER BY created_at DESC LIMIT 50`, req.portalUser.id);
         const posts = await all(`SELECT p.id, p.account_id AS accountId, a.platform, a.label AS accountLabel, p.clip_id AS clipId, p.title, p.content, p.status, p.scheduled_at AS scheduledAt, p.provider_url AS providerUrl, p.error, p.created_at AS createdAt FROM portal_social_posts p JOIN portal_social_accounts a ON a.id = p.account_id WHERE p.user_id = ? ORDER BY p.created_at DESC LIMIT 100`, req.portalUser.id);
         res.json({ accounts, media, clips, posts, providers: [...socialAutomation.platforms].map(platform => ({ platform, label: socialAutomation.providerConfiguration(platform)?.label, configured: Boolean(socialAutomation.providerConfiguration(platform)?.configured) })) });
     } catch (error) { next(error); }
@@ -3233,7 +3237,7 @@ app.post('/api/social/clips/plan', requireUser, async (req, res, next) => {
         const created = [];
         for (const segment of segments) {
             const id = crypto.randomUUID();
-            await run(`INSERT INTO portal_social_clips(id, user_id, media_id, public_token, format, start_seconds, duration_seconds, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)`, id, req.portalUser.id, media.id, crypto.randomBytes(32).toString('hex'), format, segment.start, segment.duration, Date.now(), Date.now());
+            await run(`INSERT INTO portal_social_clips(id, user_id, media_id, public_token, public_token_expires_at, format, start_seconds, duration_seconds, status, progress, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?)`, id, req.portalUser.id, media.id, crypto.randomBytes(32).toString('hex'), Date.now() + 2 * 60 * 60 * 1000, format, segment.start, segment.duration, Date.now(), Date.now());
             created.push(id);
         }
         res.status(202).json({ clipIds: created, queued: created.length });
@@ -3251,12 +3255,12 @@ async function processSocialClipQueue() {
     try {
         const jobs = await all(`SELECT c.*, m.file_path AS source_path FROM portal_social_clips c JOIN portal_social_media m ON m.id = c.media_id WHERE c.status = 'queued' ORDER BY c.created_at LIMIT 3`);
         for (const job of jobs) {
-            await run(`UPDATE portal_social_clips SET status = 'processing', updated_at = ? WHERE id = ?`, Date.now(), job.id);
+            await run(`UPDATE portal_social_clips SET status = 'processing', progress = 10, updated_at = ? WHERE id = ?`, Date.now(), job.id);
             const output = path.join(socialMediaRoot, String(job.user_id), 'clips', `${job.id}.mp4`);
             try {
                 await socialAutomation.renderClip(job.source_path, output, { start: job.start_seconds, duration: job.duration_seconds }, job.format);
                 const stat = await fs.promises.stat(output);
-                await run(`UPDATE portal_social_clips SET status = 'ready', file_path = ?, bytes = ?, error = NULL, updated_at = ? WHERE id = ?`, output, stat.size, Date.now(), job.id);
+                await run(`UPDATE portal_social_clips SET status = 'ready', progress = 100, file_path = ?, bytes = ?, error = NULL, updated_at = ? WHERE id = ?`, output, stat.size, Date.now(), job.id);
                 await auditAccountEvent(job.user_id, 'social_clip.rendered', { clipId: job.id, bytes: stat.size });
             } catch (error) {
                 await run(`UPDATE portal_social_clips SET status = 'failed', error = ?, updated_at = ? WHERE id = ?`, error.message.slice(0, 1000), Date.now(), job.id);
@@ -3264,6 +3268,32 @@ async function processSocialClipQueue() {
         }
     } finally { clipQueueRunning = false; }
 }
+
+app.post('/api/social/clips/:id/retry', requireUser, async (req, res, next) => {
+    try {
+        const result = await run(`UPDATE portal_social_clips SET status = 'queued', progress = 0, error = NULL, updated_at = ? WHERE id = ? AND user_id = ? AND status = 'failed'`, Date.now(), req.params.id, req.portalUser.id);
+        if (!result.changes) return res.status(409).json({ error: 'Nur fehlgeschlagene Clips können erneut gestartet werden.' });
+        setImmediate(processSocialClipQueue); res.status(202).json({ status: 'queued' });
+    } catch (error) { next(error); }
+});
+
+app.delete('/api/social/clips/:id', requireUser, async (req, res, next) => {
+    try {
+        const clip = await get(`SELECT file_path FROM portal_social_clips WHERE id = ? AND user_id = ? AND status IN ('queued','failed','ready')`, req.params.id, req.portalUser.id);
+        if (!clip) return res.status(409).json({ error: 'Aktiver Clip kann nicht gelöscht werden.' });
+        if (clip.file_path) await fs.promises.rm(clip.file_path, { force: true });
+        await run(`DELETE FROM portal_social_clips WHERE id = ? AND user_id = ?`, req.params.id, req.portalUser.id);
+        res.status(204).end();
+    } catch (error) { next(error); }
+});
+
+app.post('/api/social/posts/:id/cancel', requireUser, async (req, res, next) => {
+    try {
+        const result = await run(`UPDATE portal_social_posts SET status = 'cancelled', updated_at = ? WHERE id = ? AND user_id = ? AND status IN ('draft','approved')`, Date.now(), Number(req.params.id), req.portalUser.id);
+        if (!result.changes) return res.status(409).json({ error: 'Beitrag kann nicht mehr abgebrochen werden.' });
+        res.json({ status: 'cancelled' });
+    } catch (error) { next(error); }
+});
 
 app.get('/api/social/clips/:id/download', requireUser, async (req, res, next) => {
     try {
@@ -3275,7 +3305,7 @@ app.get('/api/social/clips/:id/download', requireUser, async (req, res, next) =>
 
 app.get('/social-media/clips/:id/:token', async (req, res, next) => {
     try {
-        const clip = await get(`SELECT * FROM portal_social_clips WHERE id = ? AND public_token = ? AND status = 'ready'`, req.params.id, req.params.token);
+        const clip = await get(`SELECT * FROM portal_social_clips WHERE id = ? AND public_token = ? AND public_token_expires_at > ? AND status = 'ready'`, req.params.id, req.params.token, Date.now());
         if (!clip) return res.status(404).end();
         res.set('Cache-Control', 'private, max-age=300');
         res.type('video/mp4').sendFile(clip.file_path);
@@ -3764,6 +3794,8 @@ const schema = `
         media_id TEXT NOT NULL REFERENCES portal_social_media(id) ON DELETE CASCADE,
         file_path TEXT,
         public_token TEXT,
+        public_token_expires_at INTEGER,
+        progress INTEGER NOT NULL DEFAULT 0,
         format TEXT NOT NULL,
         start_seconds REAL NOT NULL,
         duration_seconds REAL NOT NULL,
@@ -3815,6 +3847,8 @@ db.exec(schema, error => {
             const versions = new Set(applied.map(row => row.version));
             const columnsToEnsure = [
                 ['portal_users', 'email_verified_at', 'INTEGER'],
+                ['portal_social_clips', 'public_token_expires_at', 'INTEGER'],
+                ['portal_social_clips', 'progress', 'INTEGER NOT NULL DEFAULT 0'],
                 ['portal_sessions', 'created_at', 'INTEGER'],
                 ['portal_sessions', 'ip_address', 'TEXT'],
                 ['portal_sessions', 'user_agent', 'TEXT'],
@@ -3895,6 +3929,10 @@ db.exec(schema, error => {
             if (!versions.has(16)) {
                 await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', 16, Date.now());
             }
+            if (!versions.has(17)) {
+                await tx.run(`UPDATE portal_social_clips SET public_token_expires_at = COALESCE(public_token_expires_at, ?), progress = CASE status WHEN 'ready' THEN 100 WHEN 'processing' THEN 10 ELSE 0 END WHERE public_token_expires_at IS NULL`, Date.now() + 2 * 60 * 60 * 1000);
+                await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', 17, Date.now());
+            }
         });
         await cleanupExpiredData();
     })().then(() => {
@@ -3923,4 +3961,15 @@ async function cleanupExpiredData() {
     await run('DELETE FROM portal_user_tokens WHERE expires_at <= ?', now);
     await run('DELETE FROM portal_rate_limits WHERE window_started_at < ?', now - 24 * 60 * 60 * 1000);
     await run('DELETE FROM portal_error_events WHERE created_at < ?', now - errorRetentionDays * 24 * 60 * 60 * 1000);
+    await run(`DELETE FROM portal_social_oauth_states WHERE expires_at <= ?`, now);
+    const expiredMedia = await all(`SELECT id, file_path FROM portal_social_media WHERE created_at < ? AND id NOT IN (SELECT media_id FROM portal_social_clips WHERE media_id IS NOT NULL)`, now - socialMediaRetentionDays * 24 * 60 * 60 * 1000);
+    for (const media of expiredMedia) {
+        await fs.promises.rm(media.file_path, { force: true });
+        await run(`DELETE FROM portal_social_media WHERE id = ?`, media.id);
+    }
+    const expiredClips = await all(`SELECT id, file_path FROM portal_social_clips WHERE created_at < ?`, now - socialMediaRetentionDays * 24 * 60 * 60 * 1000);
+    for (const clip of expiredClips) {
+        if (clip.file_path) await fs.promises.rm(clip.file_path, { force: true });
+        await run(`DELETE FROM portal_social_clips WHERE id = ?`, clip.id);
+    }
 }
