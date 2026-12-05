@@ -100,7 +100,8 @@ async function exchangeCode(platform, redirectUri, code, verifier) {
         return { accessToken: result.access_token, refreshToken: result.refresh_token || null, expiresAt: Date.now() + Number(result.expires_in || 3600) * 1000, providerAccountId: channel.items?.[0]?.id || null, label: channel.items?.[0]?.snippet?.title || 'YouTube-Kanal' };
     }
     const result = await requestJson('https://api.twitter.com/2/oauth2/token', { method: 'POST', headers: { authorization: `Basic ${Buffer.from(`${process.env.X_CLIENT_ID}:${process.env.X_CLIENT_SECRET}`).toString('base64')}`, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: redirectUri, code_verifier: verifier }) });
-    return { accessToken: result.access_token, refreshToken: result.refresh_token || null, expiresAt: Date.now() + Number(result.expires_in || 7200) * 1000, providerAccountId: null, label: 'X-Konto' };
+    const profile = await requestJson('https://api.twitter.com/2/users/me?user.fields=id,username,name', { headers: { authorization: `Bearer ${result.access_token}` } });
+    return { accessToken: result.access_token, refreshToken: result.refresh_token || null, expiresAt: Date.now() + Number(result.expires_in || 7200) * 1000, providerAccountId: profile.data?.id || null, label: profile.data?.username ? `@${profile.data.username}` : 'X-Konto' };
 }
 
 async function refreshTokens(account) {

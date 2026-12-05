@@ -3183,9 +3183,10 @@ app.get('/api/social/overview', requireUser, async (req, res, next) => {
     try {
         const accounts = await all(`SELECT id, platform, provider_account_id AS providerAccountId, label, status, expires_at AS expiresAt, created_at AS createdAt FROM portal_social_accounts WHERE user_id = ? ORDER BY platform`, req.portalUser.id);
         const media = await all(`SELECT id, filename, media_type AS mediaType, bytes, created_at AS createdAt FROM portal_social_media WHERE user_id = ? ORDER BY created_at DESC LIMIT 50`, req.portalUser.id);
+        const mediaUsage = await get(`SELECT COALESCE(SUM(bytes), 0) AS bytes FROM portal_social_media WHERE user_id = ?`, req.portalUser.id);
         const clips = await all(`SELECT id, media_id AS mediaId, format, start_seconds AS startSeconds, duration_seconds AS durationSeconds, status, progress, error, bytes, created_at AS createdAt FROM portal_social_clips WHERE user_id = ? ORDER BY created_at DESC LIMIT 50`, req.portalUser.id);
         const posts = await all(`SELECT p.id, p.account_id AS accountId, a.platform, a.label AS accountLabel, p.clip_id AS clipId, p.title, p.content, p.status, p.scheduled_at AS scheduledAt, p.provider_url AS providerUrl, p.error, p.created_at AS createdAt FROM portal_social_posts p JOIN portal_social_accounts a ON a.id = p.account_id WHERE p.user_id = ? ORDER BY p.created_at DESC LIMIT 100`, req.portalUser.id);
-        res.json({ accounts, media, clips, posts, providers: [...socialAutomation.platforms].map(platform => ({ platform, label: socialAutomation.providerConfiguration(platform)?.label, configured: Boolean(socialAutomation.providerConfiguration(platform)?.configured) })) });
+        res.json({ accounts, media, mediaUsage: { bytes: Number(mediaUsage?.bytes || 0), limitBytes: socialMediaMaxBytesPerUser, retentionDays: socialMediaRetentionDays }, clips, posts, providers: [...socialAutomation.platforms].map(platform => ({ platform, label: socialAutomation.providerConfiguration(platform)?.label, configured: Boolean(socialAutomation.providerConfiguration(platform)?.configured) })) });
     } catch (error) { next(error); }
 });
 
@@ -3208,8 +3209,9 @@ app.get('/api/social/oauth/:platform/callback', async (req, res) => {
         if (!attempt || attempt.platform !== req.params.platform || !req.query.code) throw new Error('OAuth-Anfrage ist ungültig oder abgelaufen.');
         await run('DELETE FROM portal_social_oauth_states WHERE state = ?', state);
         const tokens = await socialAutomation.exchangeCode(attempt.platform, attempt.redirect_uri, String(req.query.code), attempt.code_verifier);
-        const account = await get(`SELECT id FROM portal_social_accounts WHERE user_id = ? AND platform = ?`, attempt.user_id, attempt.platform);
-        if (account) await run(`UPDATE portal_social_accounts SET provider_account_id = ?, label = ?, token_ciphertext = ?, expires_at = ?, status = 'active', updated_at = ? WHERE id = ?`, tokens.providerAccountId, tokens.label, socialAutomation.encryptTokens(tokens), tokens.expiresAt, Date.now(), account.id);
+        if (!tokens.providerAccountId) throw new Error('Der Anbieter lieferte keine eindeutige Konto-ID.');
+        const account = await get(`SELECT id FROM portal_social_accounts WHERE user_id = ? AND platform = ? AND provider_account_id = ?`, attempt.user_id, attempt.platform, tokens.providerAccountId);
+        if (account) await run(`UPDATE portal_social_accounts SET label = ?, token_ciphertext = ?, expires_at = ?, status = 'active', updated_at = ? WHERE id = ?`, tokens.label, socialAutomation.encryptTokens(tokens), tokens.expiresAt, Date.now(), account.id);
         else await run(`INSERT INTO portal_social_accounts(user_id, platform, provider_account_id, label, token_ciphertext, expires_at, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)`, attempt.user_id, attempt.platform, tokens.providerAccountId, tokens.label, socialAutomation.encryptTokens(tokens), tokens.expiresAt, Date.now(), Date.now());
         await auditAccountEvent(attempt.user_id, 'social.connected', { platform: attempt.platform });
         res.redirect('/dashboard?module=social&oauth=connected');
@@ -3775,7 +3777,7 @@ const schema = `
         status TEXT NOT NULL CHECK(status IN ('active','blocked','revoked')),
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL,
-        UNIQUE(user_id, platform)
+        UNIQUE(user_id, platform, provider_account_id)
     );
     CREATE TABLE IF NOT EXISTS portal_social_media (
         id TEXT PRIMARY KEY,
@@ -3932,6 +3934,49 @@ db.exec(schema, error => {
             if (!versions.has(17)) {
                 await tx.run(`UPDATE portal_social_clips SET public_token_expires_at = COALESCE(public_token_expires_at, ?), progress = CASE status WHEN 'ready' THEN 100 WHEN 'processing' THEN 10 ELSE 0 END WHERE public_token_expires_at IS NULL`, Date.now() + 2 * 60 * 60 * 1000);
                 await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', 17, Date.now());
+            }
+            if (!versions.has(18)) {
+                const tableDefinition = await tx.get(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'portal_social_accounts'`);
+                if (tableDefinition?.sql?.includes('UNIQUE(user_id, platform)')) {
+                    await tx.run(`CREATE TABLE portal_social_accounts_v18 (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+                        platform TEXT NOT NULL,
+                        provider_account_id TEXT,
+                        label TEXT NOT NULL,
+                        token_ciphertext TEXT NOT NULL,
+                        expires_at INTEGER,
+                        status TEXT NOT NULL CHECK(status IN ('active','blocked','revoked')),
+                        created_at INTEGER NOT NULL,
+                        updated_at INTEGER NOT NULL,
+                        UNIQUE(user_id, platform, provider_account_id)
+                    )`);
+                    await tx.run(`INSERT INTO portal_social_accounts_v18(id, user_id, platform, provider_account_id, label, token_ciphertext, expires_at, status, created_at, updated_at) SELECT id, user_id, platform, provider_account_id, label, token_ciphertext, expires_at, status, created_at, updated_at FROM portal_social_accounts`);
+                    await tx.run(`CREATE TABLE portal_social_posts_v18 (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+                        account_id INTEGER NOT NULL REFERENCES portal_social_accounts_v18(id) ON DELETE CASCADE,
+                        clip_id TEXT REFERENCES portal_social_clips(id) ON DELETE SET NULL,
+                        title TEXT,
+                        content TEXT NOT NULL,
+                        status TEXT NOT NULL CHECK(status IN ('draft','approved','publishing','published','failed','cancelled')),
+                        scheduled_at INTEGER,
+                        provider_post_id TEXT,
+                        provider_url TEXT,
+                        error TEXT,
+                        approved_at INTEGER,
+                        published_at INTEGER,
+                        created_at INTEGER NOT NULL,
+                        updated_at INTEGER NOT NULL
+                    )`);
+                    await tx.run(`INSERT INTO portal_social_posts_v18 SELECT * FROM portal_social_posts`);
+                    await tx.run(`DROP TABLE portal_social_posts`);
+                    await tx.run(`DROP TABLE portal_social_accounts`);
+                    await tx.run(`ALTER TABLE portal_social_accounts_v18 RENAME TO portal_social_accounts`);
+                    await tx.run(`ALTER TABLE portal_social_posts_v18 RENAME TO portal_social_posts`);
+                    await tx.run(`CREATE INDEX portal_social_posts_owner ON portal_social_posts(user_id, created_at DESC)`);
+                }
+                await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', 18, Date.now());
             }
         });
         await cleanupExpiredData();
