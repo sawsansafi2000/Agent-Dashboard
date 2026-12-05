@@ -243,6 +243,7 @@
                         <button data-studio-module="avatars" type="button">Avatare & Videoanrufe</button>
                         <button data-studio-module="media" type="button">Videos & Social Media</button>
                         <button data-studio-module="academy" type="button">Kurse & Schulungen</button>
+                        <button data-studio-module="workspace" type="button">Agenten-Workspace</button>
                         <button data-studio-module="code" type="button">Code-Agent · 0 €</button>
                         <button data-studio-module="integrations" type="button">Integrationen</button>
                         <button data-studio-module="guide" type="button">KI-Navigator & Erklärvideo</button>
@@ -403,6 +404,14 @@
                 </form>
                 <div id="venture-totals"></div><div id="venture-list"></div>
                 <div class="disclaimer">Umsatzdaten müssen extern belegt werden. Das System weist Einnahmen aus, garantiert aber keine Umsätze.</div>
+            </section>
+            <section class="card studio-module" data-module="workspace" hidden>
+                <div class="studio-toolbar"><div><div class="eyebrow">Autonomer Einrichtungs- und Code-Agent</div><h2>Projekt arbeiten und Plattformen einrichten</h2></div><button class="secondary" id="workspace-refresh" type="button">Aktualisieren</button></div>
+                <div class="studio-metrics"><article class="studio-metric"><span>1. Projekt wählen</span><strong>Workspace</strong><small>Dateien sicher bearbeiten und prüfen</small></article><article class="studio-metric"><span>2. Agent führen</span><strong>Schrittweise</strong><small>nächster erlaubter Schritt statt versteckter Aktionen</small></article><article class="studio-metric"><span>3. Nutzer bestätigt</span><strong>Login & MFA</strong><small>Passwörter bleiben ausschließlich beim Nutzer</small></article></div>
+                <article class="card"><h3>Projekt anlegen</h3><form id="workspace-project-form"><label>Projektname<input id="workspace-project-name" minlength="3" maxlength="80" required placeholder="Meine Website oder Automatisierung"></label><label>Sprache<select id="workspace-project-language"><option value="javascript">JavaScript</option><option value="typescript">TypeScript</option><option value="python">Python</option><option value="html">HTML</option><option value="css">CSS</option><option value="sql">SQL</option><option value="other">Andere</option></select></label><label>Beschreibung<textarea id="workspace-project-description" maxlength="1000" placeholder="Was soll der Agent erreichen?"></textarea></label><button type="submit">Projekt erstellen</button></form><div id="workspace-project-list" class="production-grid"></div></article>
+                <article class="card" id="workspace-editor-card" hidden><div class="studio-toolbar"><div><h3 id="workspace-project-title">Projekt</h3><p id="workspace-capability-note"></p></div><button class="secondary" id="workspace-validate" type="button">Sicher prüfen</button></div><div style="display:grid;grid-template-columns:minmax(160px,260px) 1fr;gap:16px"><div><label>Suche<input id="workspace-search" placeholder="Dateiinhalt suchen"></label><div id="workspace-file-list" class="integration-list"></div></div><div><label>Dateipfad<input id="workspace-file-path" placeholder="src/index.js"></label><textarea id="workspace-editor" rows="20" spellcheck="false" style="font-family:ui-monospace,monospace" placeholder="Datei öffnen oder einen neuen Pfad eingeben."></textarea><div class="guide-controls"><button id="workspace-save" type="button">Datei speichern</button><button class="secondary" id="workspace-new" type="button">Neue Datei</button><button class="secondary" id="workspace-delete" type="button">Datei löschen</button></div></div></div><pre id="workspace-validation" class="notice" style="white-space:pre-wrap"></pre></article>
+                <article class="card"><h3>Plattformen mit Nutzeranmeldung einrichten</h3><p>Der Agent übernimmt die Dokumentation und prüft die Verbindung. Du öffnest und bestätigst Login, MFA, CAPTCHA und Berechtigungen selbst im eigenen Browser. Passwörter oder Session-Cookies werden niemals an NaturVitale gesendet.</p><form id="workspace-browser-form"><label>Plattform<select id="workspace-browser-platform"><option value="tiktok">TikTok</option><option value="youtube">YouTube</option><option value="instagram">Instagram</option><option value="facebook">Facebook</option><option value="x">X</option></select></label><label>Ziel<textarea id="workspace-browser-goal" minlength="5" maxlength="500" required placeholder="Zum Beispiel: Konto verbinden und Veröffentlichung einrichten."></textarea></label><button type="submit">Setup-Agent starten</button></form><div id="workspace-browser-tasks" class="production-grid"></div></article>
+                <div class="disclaimer">Sichere Grenze: Dieses Workspace kann Dateien und statische Prüfungen im eigenen Nutzerprojekt ausführen. Es startet kein beliebiges Terminal, kein Produktions-Deployment und steuert keine fremde Webseite. Für eine sichtbare Browsersteuerung nutzt der Nutzer eine lokale Browsererweiterung und bestätigt Login, MFA, CAPTCHA und Rechte selbst.</div>
             </section>
             <section class="card code-agent studio-module" data-module="code" hidden>
                 <h2>Code-Agent · 0 €</h2>
@@ -1213,6 +1222,42 @@
             $('#guide-transcript').innerHTML = history.map(item => `<div class="guide-message ${item.role === 'user' ? 'user' : ''}"><strong>${item.role === 'user' ? 'Du' : 'NV Guide'}</strong><br>${escapeHtml(item.message)}</div>`).join('') || '<p>Noch kein Gespräch. Starte mit einer Frage.</p>';
             $('#guide-transcript').scrollTop = $('#guide-transcript').scrollHeight;
         }
+        let workspaceProject = null;
+        let workspaceFileRevision;
+        async function refreshUserProjects() {
+            const data = await api('/api/workspace/projects');
+            $('#workspace-capability-note').textContent = data.capabilities.terminal ? 'Terminal aktiv' : 'Sicherer Modus: Editor, Suche und statische Prüfung; Terminal und Produktionsdeployment bleiben gesperrt.';
+            $('#workspace-project-list').innerHTML = data.projects.map(project => `<article><span class="eyebrow">${escapeHtml(project.language)}</span><h3>${escapeHtml(project.name)}</h3><p>${escapeHtml(project.description || '')}</p><button class="secondary" type="button" data-workspace-project="${project.id}" data-workspace-name="${encodeURIComponent(project.name)}">Öffnen</button></article>`).join('') || '<p>Noch kein Projekt. Erstelle oben dein erstes sicheres Workspace.</p>';
+            document.querySelectorAll('[data-workspace-project]').forEach(button => button.onclick = () => openUserProject(button.dataset.workspaceProject, decodeURIComponent(button.dataset.workspaceName || 'Projekt')));
+        }
+        async function openUserProject(projectId, name) {
+            workspaceProject = projectId; workspaceFileRevision = undefined; $('#workspace-editor-card').hidden = false; $('#workspace-project-title').textContent = name;
+            const data = await api(`/api/workspace/projects/${projectId}/files`);
+            $('#workspace-file-list').innerHTML = data.files.map(file => file.type === 'file' ? `<button class="secondary" style="display:block;width:100%;margin-bottom:6px;text-align:left" type="button" data-workspace-file="${encodeURIComponent(file.path)}">${escapeHtml(file.path)}</button>` : `<small>${escapeHtml(file.path)}/</small>`).join('') || '<p>Projekt leer.</p>';
+            document.querySelectorAll('[data-workspace-file]').forEach(button => button.onclick = () => openUserFile(decodeURIComponent(button.dataset.workspaceFile)));
+            const readme = data.files.find(file => file.path === 'README.md'); if (readme) await openUserFile('README.md');
+        }
+        async function openUserFile(path) {
+            if (!workspaceProject) return; const data = await api(`/api/workspace/projects/${workspaceProject}/file?path=${encodeURIComponent(path)}`);
+            $('#workspace-file-path').value = data.file.path; $('#workspace-editor').value = data.file.content; workspaceFileRevision = data.file.revision; $('#workspace-validation').textContent = `Geöffnet: ${data.file.path}`;
+        }
+        async function refreshBrowserTasks() {
+            const data = await api('/api/workspace/browser/tasks');
+            $('#workspace-browser-tasks').innerHTML = data.tasks.map(task => `<article><span class="eyebrow">${escapeHtml(task.platform)} · ${escapeHtml(task.status)}</span><h3>${escapeHtml(task.goal)}</h3><ol>${task.steps.map(step => `<li>${escapeHtml(step.label)} · ${escapeHtml(step.status)}</li>`).join('')}</ol>${task.status === 'waiting_user' ? `<a class="button secondary" href="/api/social/oauth/${task.platform}/start">Offizielle ${escapeHtml(task.platform)}-Anmeldung öffnen</a><button class="secondary" type="button" data-browser-step="${task.currentStep}" data-browser-task="${task.id}">Diesen Schritt bestätigen</button>` : ''}</article>`).join('') || '<p>Noch kein Einrichtungsauftrag.</p>';
+            document.querySelectorAll('[data-browser-step]').forEach(button => button.onclick = async () => { await api(`/api/workspace/browser/tasks/${button.dataset.browserTask}/advance`, { method: 'POST', body: JSON.stringify({ step: button.dataset.browserStep }) }); await refreshBrowserTasks(); });
+        }
+        function setupUserWorkspace() {
+            $('#workspace-refresh').onclick = async () => { await refreshUserProjects(); await refreshBrowserTasks(); };
+            $('#workspace-project-form').onsubmit = async event => { event.preventDefault(); try { const result = await api('/api/workspace/projects', { method: 'POST', body: JSON.stringify({ name: $('#workspace-project-name').value, language: $('#workspace-project-language').value, description: $('#workspace-project-description').value }) }); await refreshUserProjects(); await openUserProject(result.project.id, result.project.name); event.currentTarget.reset(); } catch (error) { $('#workspace-validation').textContent = error.message; } };
+            $('#workspace-save').onclick = async () => { if (!workspaceProject) return; try { const result = await api(`/api/workspace/projects/${workspaceProject}/file`, { method: 'PUT', body: JSON.stringify({ path: $('#workspace-file-path').value, content: $('#workspace-editor').value, revision: workspaceFileRevision }) }); workspaceFileRevision = result.file.revision; $('#workspace-validation').textContent = `Gespeichert: ${result.file.path}`; await openUserProject(workspaceProject, $('#workspace-project-title').textContent); } catch (error) { $('#workspace-validation').textContent = error.message; } };
+            $('#workspace-new').onclick = () => { workspaceFileRevision = undefined; $('#workspace-file-path').value = ''; $('#workspace-editor').value = ''; $('#workspace-validation').textContent = 'Neuen Dateipfad und Inhalt eingeben, dann speichern.'; $('#workspace-file-path').focus(); };
+            $('#workspace-delete').onclick = async () => { if (!workspaceProject || !$('#workspace-file-path').value || !confirm('Datei endgültig löschen?')) return; try { await api(`/api/workspace/projects/${workspaceProject}/file?path=${encodeURIComponent($('#workspace-file-path').value)}`, { method: 'DELETE' }); workspaceFileRevision = undefined; $('#workspace-editor').value = ''; await openUserProject(workspaceProject, $('#workspace-project-title').textContent); } catch (error) { $('#workspace-validation').textContent = error.message; } };
+            $('#workspace-validate').onclick = async () => { if (!workspaceProject) return; try { const result = await api(`/api/workspace/projects/${workspaceProject}/validate`, { method: 'POST' }); $('#workspace-validation').textContent = `${result.status.toUpperCase()} · ${result.files} Dateien · ${result.bytes} Zeichen\n${result.diagnostics.map(item => `${item.severity}: ${item.path} – ${item.message}`).join('\n') || 'Keine statischen Probleme erkannt.'}\n${result.note}`; } catch (error) { $('#workspace-validation').textContent = error.message; } };
+            $('#workspace-search').onchange = async () => { if (!workspaceProject || !$('#workspace-search').value) return; try { const result = await api(`/api/workspace/projects/${workspaceProject}/search?q=${encodeURIComponent($('#workspace-search').value)}`); $('#workspace-validation').textContent = result.results.map(item => `${item.path}:${item.line} ${item.text}`).join('\n') || 'Keine Treffer.'; } catch (error) { $('#workspace-validation').textContent = error.message; } };
+            $('#workspace-browser-form').onsubmit = async event => { event.preventDefault(); try { await api('/api/workspace/browser/tasks', { method: 'POST', body: JSON.stringify({ platform: $('#workspace-browser-platform').value, goal: $('#workspace-browser-goal').value }) }); event.currentTarget.reset(); await refreshBrowserTasks(); } catch (error) { $('#workspace-validation').textContent = error.message; } };
+            Promise.all([refreshUserProjects(), refreshBrowserTasks()]).catch(error => { $('#workspace-validation').textContent = error.message; });
+        }
+
         let socialWorkspace = { accounts: [], clips: [], posts: [], providers: [] };
         async function refreshSocialWorkspace() {
             const data = await api('/api/social/overview');
@@ -1583,6 +1628,7 @@
             await refreshStudio();
             setupGuide();
             setupSocialAutomation();
+            setupUserWorkspace();
             $('#bootstrap-workforce').onclick = async () => {
                 const button = $('#bootstrap-workforce'); button.disabled = true;
                 try { const result = await api('/api/studio/agents/bootstrap', { method: 'POST' }); $('#workforce-notice').textContent = `${result.created} neue Rollen angelegt; ${result.total} geprüfte Kernrollen verfügbar.`; $('#workforce-notice').className = 'notice ok'; await refreshStudio(); }

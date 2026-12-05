@@ -14,6 +14,7 @@ const localGpuWorker = require('./localGpuWorker.cjs');
 const Stripe = require('stripe');
 const { getStripeProducts } = require('../src/stripeCatalog.cjs');
 const socialAutomation = require('./socialAutomation.cjs');
+const userWorkspace = require('./userWorkspace.cjs');
 
 const scrypt = promisify(crypto.scrypt);
 const app = express();
@@ -1315,7 +1316,9 @@ app.use(loadUser);
 app.use('/api', rateLimit('api-ip', apiRateLimit, 15 * 60 * 1000, clientIp));
 
 const socialMediaRoot = path.join(path.dirname(databasePath), 'social-media');
+const userWorkspaceRoot = path.join(path.dirname(databasePath), 'user-workspaces');
 fs.mkdirSync(socialMediaRoot, { recursive: true });
+fs.mkdirSync(userWorkspaceRoot, { recursive: true, mode: 0o700 });
 
 app.post('/api/social/media/upload', requireUser, express.raw({ type: ['video/mp4', 'video/webm', 'video/quicktime'], limit: '150mb' }), async (req, res, next) => {
     try {
@@ -3394,6 +3397,69 @@ app.post('/api/social/run', requireUser, async (_req, res, next) => {
     catch (error) { next(error); }
 });
 
+const workspaceFileTypes = /\.(?:js|mjs|cjs|ts|tsx|jsx|json|md|html|css|yml|yaml|toml|txt|sql|py)$/i;
+function requireProject(req, res, next) {
+    get(`SELECT * FROM portal_user_projects WHERE id = ? AND user_id = ? AND status = 'active'`, req.params.projectId, req.portalUser.id)
+        .then(project => { if (!project) return res.status(404).json({ error: 'Projekt wurde nicht gefunden.' }); req.workspaceProject = project; req.workspaceRoot = userWorkspace.projectRoot(userWorkspaceRoot, req.portalUser.id, project.id); next(); })
+        .catch(next);
+}
+
+app.get('/api/workspace/projects', requireUser, async (req, res, next) => {
+    try { const projects = await all(`SELECT id, name, description, language, status, created_at AS createdAt, updated_at AS updatedAt FROM portal_user_projects WHERE user_id = ? ORDER BY updated_at DESC`, req.portalUser.id); res.json({ projects, capabilities: { editor: true, search: true, safeValidation: true, terminal: false, deployment: false } }); } catch (error) { next(error); }
+});
+app.post('/api/workspace/projects', requireUser, async (req, res, next) => {
+    try {
+        const name = String(req.body?.name || '').trim(); const language = String(req.body?.language || 'javascript');
+        if (name.length < 3 || name.length > 80) return res.status(400).json({ error: 'Projektname muss 3 bis 80 Zeichen lang sein.' });
+        if (!['javascript','typescript','python','html','css','sql','other'].includes(language)) return res.status(400).json({ error: 'Unbekannte Projektsprache.' });
+        const count = await get(`SELECT COUNT(*) AS count FROM portal_user_projects WHERE user_id = ? AND status = 'active'`, req.portalUser.id);
+        if ((count?.count || 0) >= 20) return res.status(409).json({ error: 'Maximal 20 aktive Projekte je Konto.' });
+        const id = crypto.randomUUID(); const description = String(req.body?.description || '').slice(0, 1000); const now = Date.now();
+        await run(`INSERT INTO portal_user_projects(id,user_id,name,description,language,status,created_at,updated_at) VALUES (?,?,?,?,?,'active',?,?)`, id, req.portalUser.id, name, description, language, now, now);
+        const root = userWorkspace.projectRoot(userWorkspaceRoot, req.portalUser.id, id); await fs.promises.mkdir(root, { recursive: true, mode: 0o700 });
+        await userWorkspace.write(root, 'README.md', `# ${name}\n\n${description || 'Dieses Projekt wird vom NaturVitale Agenten verwaltet.'}\n`);
+        await auditAccountEvent(req.portalUser.id, 'workspace.project.created', { projectId: id, language }, req);
+        res.status(201).json({ project: { id, name, description, language } });
+    } catch (error) { next(error); }
+});
+app.get('/api/workspace/projects/:projectId/files', requireUser, requireProject, async (req, res, next) => { try { res.json({ files: await userWorkspace.list(req.workspaceRoot) }); } catch (error) { next(error); } });
+app.get('/api/workspace/projects/:projectId/file', requireUser, requireProject, async (req, res, next) => { try { res.json({ file: await userWorkspace.read(req.workspaceRoot, String(req.query.path || '')) }); } catch (error) { next(error); } });
+app.put('/api/workspace/projects/:projectId/file', requireUser, requireProject, async (req, res, next) => { try { if (!workspaceFileTypes.test(String(req.body?.path || ''))) return res.status(403).json({ error: 'Dieser Dateityp ist gesperrt.' }); const file = await userWorkspace.write(req.workspaceRoot, String(req.body?.path || ''), String(req.body?.content || ''), req.body?.revision); await run(`UPDATE portal_user_projects SET updated_at = ? WHERE id = ?`, Date.now(), req.workspaceProject.id); await auditAccountEvent(req.portalUser.id, 'workspace.file.saved', { projectId: req.workspaceProject.id, path: file.path }, req); res.json({ file }); } catch (error) { next(error); } });
+app.delete('/api/workspace/projects/:projectId/file', requireUser, requireProject, async (req, res, next) => { try { res.json({ file: await userWorkspace.remove(req.workspaceRoot, String(req.query.path || '')) }); } catch (error) { next(error); } });
+app.get('/api/workspace/projects/:projectId/search', requireUser, requireProject, async (req, res, next) => { try { res.json({ results: await userWorkspace.search(req.workspaceRoot, String(req.query.q || '')) }); } catch (error) { next(error); } });
+app.post('/api/workspace/projects/:projectId/validate', requireUser, requireProject, async (req, res, next) => {
+    try {
+        const files = await userWorkspace.list(req.workspaceRoot); const sourceFiles = files.filter(item => item.type === 'file');
+        const diagnostics = []; let bytes = 0;
+        for (const file of sourceFiles) { const data = await userWorkspace.read(req.workspaceRoot, file.path); bytes += data.content.length; if (/TODO|FIXME|console\.log\(/.test(data.content)) diagnostics.push({ path: file.path, severity: 'warning', message: 'Offener TODO-, FIXME- oder Konsolenausgabefund.' }); if (/api[_-]?key\s*[:=]\s*["'][^"']+["']/i.test(data.content)) diagnostics.push({ path: file.path, severity: 'error', message: 'Möglicher eingebetteter API-Schlüssel.' }); }
+        res.json({ status: diagnostics.some(item => item.severity === 'error') ? 'blocked' : diagnostics.length ? 'warning' : 'ready', files: sourceFiles.length, bytes, diagnostics, note: 'Sichere statische Prüfung. Beliebige Shell-Ausführung ist für Nutzerprojekte absichtlich nicht verfügbar.' });
+    } catch (error) { next(error); }
+});
+app.get('/api/workspace/browser/tasks', requireUser, async (req, res, next) => { try { const tasks = await all(`SELECT id, platform, goal, current_step AS currentStep, status, steps_json AS stepsJson, created_at AS createdAt, updated_at AS updatedAt FROM portal_user_browser_tasks WHERE user_id = ? ORDER BY updated_at DESC LIMIT 50`, req.portalUser.id); res.json({ tasks: tasks.map(task => ({ ...task, steps: JSON.parse(task.stepsJson || '[]'), stepsJson: undefined })) }); } catch (error) { next(error); } });
+app.post('/api/workspace/browser/tasks', requireUser, async (req, res, next) => {
+    try {
+        const platform = String(req.body?.platform || ''); if (!socialAutomation.platforms.has(platform)) return res.status(400).json({ error: 'Unbekannte Plattform.' });
+        const goal = String(req.body?.goal || '').trim(); if (goal.length < 5 || goal.length > 500) return res.status(400).json({ error: 'Ziel muss 5 bis 500 Zeichen lang sein.' });
+        const steps = [
+            { key: 'login', label: `${platform}-Seite im Nutzerbrowser öffnen`, status: 'waiting_user' },
+            { key: 'consent', label: 'Anmeldung, MFA, CAPTCHA und Einwilligung durch Nutzer', status: 'waiting_user' },
+            { key: 'oauth', label: 'Offiziellen NaturVitale-OAuth-Ablauf ausführen', status: 'waiting_user' },
+            { key: 'verify', label: 'Verbundene API im Dashboard prüfen', status: 'waiting_user' },
+        ];
+        const id = crypto.randomUUID(); const now = Date.now(); await run(`INSERT INTO portal_user_browser_tasks(id,user_id,platform,goal,current_step,status,steps_json,created_at,updated_at) VALUES (?,?,?,?,'login','waiting_user',?,?,?)`, id, req.portalUser.id, platform, goal, JSON.stringify(steps), now, now);
+        res.status(201).json({ task: { id, platform, goal, status: 'waiting_user', currentStep: 'login', steps } });
+    } catch (error) { next(error); }
+});
+app.post('/api/workspace/browser/tasks/:taskId/advance', requireUser, async (req, res, next) => {
+    try {
+        const task = await get(`SELECT * FROM portal_user_browser_tasks WHERE id = ? AND user_id = ?`, req.params.taskId, req.portalUser.id); if (!task) return res.status(404).json({ error: 'Aufgabe nicht gefunden.' });
+        const step = String(req.body?.step || ''); const steps = JSON.parse(task.steps_json || '[]'); const index = steps.findIndex(item => item.key === step); if (index < 0) return res.status(400).json({ error: 'Unbekannter Schritt.' });
+        steps[index].status = 'completed'; const nextStep = steps[index + 1]; const status = nextStep ? 'waiting_user' : 'completed';
+        await run(`UPDATE portal_user_browser_tasks SET current_step = ?, status = ?, steps_json = ?, updated_at = ? WHERE id = ?`, nextStep?.key || 'completed', status, JSON.stringify(steps), Date.now(), task.id);
+        res.json({ status, currentStep: nextStep?.key || 'completed', steps });
+    } catch (error) { next(error); }
+});
+
 app.get('/dashboard', (req, res) => {
     if (!req.portalUser) {
         res.redirect(302, '/login');
@@ -3439,7 +3505,8 @@ app.use('/assets', express.static(path.join(__dirname, 'assets'), { fallthrough:
 
 app.use((error, req, res, _next) => {
     logPortalError(error, req, req.portalUser?.id || null);
-    res.status(500).json({ error: 'Ein interner Fehler ist aufgetreten.' });
+    const status = Number.isInteger(error.statusCode) ? error.statusCode : 500;
+    res.status(status).json({ error: status < 500 ? error.message : 'Ein interner Fehler ist aufgetreten.' });
 });
 
 const schema = `
@@ -3838,6 +3905,29 @@ const schema = `
         updated_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS portal_social_posts_owner ON portal_social_posts(user_id, created_at DESC);
+    CREATE TABLE IF NOT EXISTS portal_user_projects (
+        id TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        description TEXT,
+        language TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('active','archived')),
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS portal_user_projects_owner ON portal_user_projects(user_id, updated_at DESC);
+    CREATE TABLE IF NOT EXISTS portal_user_browser_tasks (
+        id TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        platform TEXT NOT NULL,
+        goal TEXT NOT NULL,
+        current_step TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('waiting_user','in_progress','completed','cancelled','failed')),
+        steps_json TEXT NOT NULL DEFAULT '[]',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS portal_user_browser_tasks_owner ON portal_user_browser_tasks(user_id, updated_at DESC);
     CREATE TABLE IF NOT EXISTS portal_account_audit (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
@@ -3989,6 +4079,9 @@ db.exec(schema, error => {
                     await tx.run(`CREATE INDEX portal_social_posts_owner ON portal_social_posts(user_id, created_at DESC)`);
                 }
                 await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', 18, Date.now());
+            }
+            if (!versions.has(19)) {
+                await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', 19, Date.now());
             }
         });
         await cleanupExpiredData();
