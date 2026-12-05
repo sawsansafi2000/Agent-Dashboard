@@ -195,7 +195,7 @@ test('public portal generates local templates and fulfills paid workflow access 
     try {
         await waitForHealth();
         const migration = await getDatabaseRow(databasePath, 'SELECT MAX(version) AS version FROM portal_schema_migrations');
-        assert.equal(migration.version, 15);
+        assert.equal(migration.version, 16);
         const home = await fetch(baseUrl);
         assert.equal(home.status, 200);
         assert.match(await home.text(), /Konto erstellen/);
@@ -209,7 +209,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(publicStatus.status, 200);
         const publicStatusData = await publicStatus.json();
         assert.equal(publicStatusData.status, 'operational');
-        assert.equal(publicStatusData.schemaVersion, 15);
+        assert.equal(publicStatusData.schemaVersion, 16);
         assert.equal(publicStatusData.capabilities.portal, true);
         const support = await fetch(`${baseUrl}/api/support`, {
             method: 'POST',
@@ -280,6 +280,12 @@ test('public portal generates local templates and fulfills paid workflow access 
         const dashboardHtml = await dashboard.text();
         assert.match(dashboardHtml, /Workflow-Vorlagen/);
         assert.match(dashboardHtml, /Unified Agent Dashboard/);
+        assert.match(dashboardHtml, /social-media-upload-form/);
+        assert.match(dashboardHtml, /social-post-form/);
+        assert.match(dashboardHtml, /social-provider-list/);
+        assert.match(dashboardHtml, /social-clip-segments/);
+        assert.match(dashboardHtml, /social-clip-auto/);
+        assert.match(dashboardHtml, /social-generate-post/);
         assert.match(dashboardHtml, /data-studio-module="ventures"/);
         assert.match(dashboardHtml, /data-studio-module="code"/);
         assert.match(dashboardHtml, /data-studio-module="guide"/);
@@ -317,6 +323,19 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.match(dashboardHtml, /guide-lip-canvas/);
         assert.match(dashboardHtml, /data-renderer="3d"/);
         assert.match(dashboardHtml, /Neuronales Gesicht neu starten/);
+        const socialUploadWithoutRights = await fetch(`${baseUrl}/api/social/media/upload`, { method: 'POST', headers: { cookie: firstCookie, origin: baseUrl, 'content-type': 'video/mp4' }, body: Buffer.alloc(2048) });
+        assert.equal(socialUploadWithoutRights.status, 403);
+        const socialUpload = await fetch(`${baseUrl}/api/social/media/upload`, { method: 'POST', headers: { cookie: firstCookie, origin: baseUrl, 'content-type': 'video/mp4', 'x-media-rights-confirmed': 'true', 'x-media-filename': 'owned-video.mp4' }, body: Buffer.alloc(2048) });
+        assert.equal(socialUpload.status, 201);
+        const socialMedia = (await socialUpload.json()).media;
+        const clipPlan = await fetch(`${baseUrl}/api/social/clips/plan`, { method: 'POST', headers: { cookie: firstCookie, origin: baseUrl, 'content-type': 'application/json' }, body: JSON.stringify({ mediaId: socialMedia.id, format: '9:16', segments: '00:00 - 00:10\n00:20 - 00:30' }) });
+        assert.equal(clipPlan.status, 202);
+        assert.equal((await clipPlan.json()).queued, 2);
+        const socialOverview = await fetch(`${baseUrl}/api/social/overview`, { headers: { cookie: firstCookie } });
+        assert.equal(socialOverview.status, 200);
+        const socialData = await socialOverview.json();
+        assert.equal(socialData.clips.length, 2);
+        assert.equal(socialData.providers.length, 5);
         assert.match(dashboardHtml, /guide-neural-face/);
         assert.match(dashboardHtml, /nv-neural-face-model\.json/);
         assert.match(dashboardHtml, /initNvWebGpu/);

@@ -60,6 +60,17 @@ services:
       NV_GPU_WORKER_TOKEN: ${NV_GPU_WORKER_TOKEN:-}
       NV_GPU_AVATAR_MODEL: ${NV_GPU_AVATAR_MODEL:-}
       NV_GPU_WORKER_TIMEOUT_MS: ${NV_GPU_WORKER_TIMEOUT_MS:-30000}
+      SOCIAL_PUBLISHING_ENABLED: ${SOCIAL_PUBLISHING_ENABLED:-false}
+      SOCIAL_OAUTH_REDIRECT_BASE_URL: ${SOCIAL_OAUTH_REDIRECT_BASE_URL:-https://${DOMAIN:-naturvitale.tech}}
+      SOCIAL_TOKEN_ENCRYPTION_KEY: ${SOCIAL_TOKEN_ENCRYPTION_KEY:-}
+      META_APP_ID: ${META_APP_ID:-}
+      META_APP_SECRET: ${META_APP_SECRET:-}
+      TIKTOK_CLIENT_KEY: ${TIKTOK_CLIENT_KEY:-}
+      TIKTOK_CLIENT_SECRET: ${TIKTOK_CLIENT_SECRET:-}
+      YOUTUBE_CLIENT_ID: ${YOUTUBE_CLIENT_ID:-}
+      YOUTUBE_CLIENT_SECRET: ${YOUTUBE_CLIENT_SECRET:-}
+      X_CLIENT_ID: ${X_CLIENT_ID:-}
+      X_CLIENT_SECRET: ${X_CLIENT_SECRET:-}
       PORTAL_EGRESS_PROXY_URL: http://portal-egress-proxy:3128
       HTTPS_PROXY: http://portal-egress-proxy:3128
       HTTP_PROXY: http://portal-egress-proxy:3128
@@ -99,7 +110,7 @@ services:
     security_opt: ["no-new-privileges:true"]
     environment:
       EGRESS_PROXY_PORT: "3128"
-      EGRESS_PROXY_ALLOWED_HOSTS: api.stripe.com,api.brevo.com
+      EGRESS_PROXY_ALLOWED_HOSTS: api.stripe.com,api.brevo.com,graph.facebook.com,www.facebook.com,open.tiktokapis.com,www.tiktok.com,oauth2.googleapis.com,accounts.google.com,www.googleapis.com,api.twitter.com,twitter.com,upload.twitter.com
     networks:
       - portal-egress
       - portal-internal
