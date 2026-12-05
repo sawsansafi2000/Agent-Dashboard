@@ -291,6 +291,7 @@
                 <article class="card"><h2>Kurse, Schulungen und Wissensserien</h2><p>Curricula, Module, Übungen, Quiz und Workshop-Skripte als Produktionsauftrag anlegen.</p><form data-production-form="course"><input name="title" required minlength="3" maxlength="160" placeholder="Kurstitel"><textarea name="brief" required minlength="10" maxlength="4000" placeholder="Zielgruppe, Lernergebnis, Module, Übungen, Dauer und gewünschte Nachweise."></textarea><button type="submit">Kursproduktion planen</button><div class="notice" data-production-notice></div></form></article><div id="academy-productions" class="production-grid"></div>
             </section>
             <section class="studio-module" data-module="integrations" hidden>
+                <article class="card"><h2>Eigener GPU-Worker</h2><p>Fotorealistische neuronale Gesichtssynthese ohne HeyGen oder andere Credits. Der Produktionsserver nutzt ausschließlich deinen NVIDIA-GPU-Rechner.</p><div id="local-gpu-status" class="notice"></div><button id="local-gpu-check" type="button">Eigenen GPU-Worker prüfen</button><div class="disclaimer">Erforderlich: eigener PC/Server mit NVIDIA-GPU, Worker-URL, langlebiges Worker-Token und ein lokal installiertes fotorealistisches synthetisches Avatar-Modell. Keine reale Person wird ohne dokumentierte Freigabe verwendet.</div></article>
                 <article class="card"><h2>Integrationen und externe Fähigkeiten</h2><p>Der Status unterscheidet vorhandene Funktionen von Anschlusspunkten, die technische Identifikation, Vertrag, API oder Anbieter benötigen.</p><div id="integration-list" class="integration-list"></div></article>
             </section>
             <section class="studio-module" data-module="guide" hidden>
@@ -1360,6 +1361,12 @@
                 catch (error) { $('#workforce-notice').textContent = error.message; $('#workforce-notice').className = 'notice'; }
                 finally { button.disabled = false; }
             };
+            $('#local-gpu-check').onclick = async () => {
+                const status = await api('/api/studio/local-gpu');
+                $('#local-gpu-status').className = status.healthy ? 'notice ok' : 'notice';
+                $('#local-gpu-status').textContent = status.healthy ? `Eigenes GPU-Modell erreichbar: ${status.model} · ${status.gpu}` : status.configured ? `GPU-Worker nicht erreichbar: ${status.reason}` : 'Worker-URL, Token und Modellname wurden noch nicht serverseitig eingetragen.';
+            };
+            $('#local-gpu-check').click();
             $('#activity-refresh').onclick = refreshStudio;
             $('#agent-form').onsubmit = async event => {
                 event.preventDefault();
