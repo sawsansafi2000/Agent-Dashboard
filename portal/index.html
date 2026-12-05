@@ -369,6 +369,8 @@
                     <button class="secondary" id="sessions-refresh" type="button">Sitzungen aktualisieren</button>
                 </div>
                 <div id="account-sessions" class="production-grid" aria-live="polite"></div>
+                <h3>Sicherheitsprotokoll</h3>
+                <div id="account-audit" class="production-grid" aria-live="polite"></div>
                 <form id="change-password-form">
                     <label for="current-password">Aktuelles Passwort</label>
                     <input id="current-password" type="password" autocomplete="current-password" required>
@@ -1681,8 +1683,15 @@
                     document.querySelectorAll('[data-revoke-session]').forEach(button => button.onclick = async () => { await api(`/api/account/sessions/${button.dataset.revokeSession}`, { method: 'DELETE' }); await refreshAccountSessions(); });
                 } catch (error) { $('#account-sessions').textContent = error.message; }
             };
-            $('#sessions-refresh').onclick = refreshAccountSessions;
+            const refreshAccountAudit = async () => {
+                try {
+                    const result = await api('/api/account/audit');
+                    $('#account-audit').innerHTML = result.events.slice(0, 20).map(event => `<article><span class="eyebrow">Sicherheitsereignis</span><h3>${escapeHtml(event.eventType)}</h3><p>${new Date(event.createdAt).toLocaleString('de-DE')} · IP ${escapeHtml(event.ipAddress || 'nicht gespeichert')}</p></article>`).join('') || '<p>Noch keine Sicherheitsereignisse.</p>';
+                } catch (error) { $('#account-audit').textContent = error.message; }
+            };
+            $('#sessions-refresh').onclick = async () => { await refreshAccountSessions(); await refreshAccountAudit(); };
             await refreshAccountSessions();
+            await refreshAccountAudit();
             $('#account-export').onclick = async () => {
                 try {
                     const exported = await api('/api/account/export');
@@ -1702,6 +1711,7 @@
                     $('#account-notice').textContent = `${result.revokedSessions} andere Sitzung(en) abgemeldet.`;
                     $('#account-notice').className = 'notice ok';
                     await refreshAccountSessions();
+                    await refreshAccountAudit();
                 } catch (error) {
                     $('#account-notice').textContent = error.message;
                     $('#account-notice').className = 'notice';
@@ -1720,6 +1730,8 @@
                     $('#password-notice').textContent = result.message;
                     $('#password-notice').className = 'notice ok';
                     $('#change-password-form').reset();
+                    await refreshAccountSessions();
+                    await refreshAccountAudit();
                 } catch (error) {
                     $('#password-notice').textContent = error.message;
                     $('#password-notice').className = 'notice';
