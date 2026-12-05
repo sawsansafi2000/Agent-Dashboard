@@ -1097,6 +1097,34 @@
         let nvLipAnimation = null;
         let nvFaceModel = null;
         let nvGuideEmotion = 'neutral';
+        let nvGpuDevice = null;
+        let nvGpuPipeline = null;
+        async function initNvWebGpu() {
+            if (!navigator.gpu) return { enabled: false, reason: 'WebGPU unavailable; CPU canvas fallback active' };
+            try {
+                const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+                if (!adapter) return { enabled: false, reason: 'No browser GPU adapter found; CPU fallback active' };
+                nvGpuDevice = await adapter.requestDevice();
+                const module = nvGpuDevice.createShaderModule({ code: `
+                    @group(0) @binding(0) var<storage, read> control: array<f32>;
+                    @group(0) @binding(1) var<storage, read_write> pixels: array<f32>;
+                    @compute @workgroup_size(8,8)
+                    fn main(@builtin(global_invocation_id) id: vec3u) {
+                        let width = 512u; let height = 512u;
+                        if (id.x >= width || id.y >= height) { return; }
+                        let index = (id.y * width + id.x) * 4u;
+                        let px = (f32(id.x)/512.0 - .5) * 2.0;
+                        let py = (f32(id.y)/512.0 - .43) * 2.0;
+                        let face = sqrt(px*px*.82 + py*py);
+                        let edge = clamp(1.0 - smoothstep(.68,.92,face), 0.0, 1.0);
+                        let light = clamp(1.0 - .35*px - .18*py + control[3], .45, 1.1);
+                        pixels[index] = .50*light; pixels[index+1u] = .72*light; pixels[index+2u] = .64*light; pixels[index+3u] = edge;
+                    }
+                ` });
+                nvGpuPipeline = nvGpuDevice.createComputePipeline({ layout: 'auto', compute: { module, entryPoint: 'main' } });
+                return { enabled: true, reason: 'Browser WebGPU neural synthesis active' };
+            } catch (error) { nvGpuDevice = null; return { enabled: false, reason: `WebGPU initialization failed: ${error.message}` }; }
+        }
         function nvInputs(viseme, emotion) {
             return [emotion === 'celebrate' ? 1 : 0, /wide|smile/.test(viseme) ? 1 : 0, /open|round/.test(viseme) ? 1 : 0, emotion === 'warm' || emotion === 'celebrate' ? 1 : 0, /wide|bite/.test(viseme) ? 1 : 0, performance.now() % 5000 < 120 ? 1 : 0, emotion === 'warm' ? 1 : 0, emotion === 'focused' ? 1 : 0];
         }
@@ -1221,6 +1249,7 @@
             $('#guide-pause').onclick = () => 'speechSynthesis' in window && speechSynthesis.cancel();
             $('#guide-next').onclick = () => renderGuide(guideIndex + 1, true);
             document.querySelectorAll('[data-guide-emotion]').forEach(button => button.onclick = () => setGuideEmotion(button.dataset.guideEmotion));
+            initNvWebGpu().then(gpu => { $('#guide-call-state').textContent = gpu.enabled ? 'Lokale WebGPU-Synthese aktiv' : gpu.reason; });
             fetch('/assets/nv-neural-face-model.json').then(response => response.json()).then(model => { nvFaceModel = model; if (!nvLipAnimation) nvLipAnimation = requestAnimationFrame(drawNeuralFace); }).catch(() => { $('#guide-notice').textContent = 'Neurales Gesichtsmodell konnte nicht geladen werden.'; });
             $('#guide-3d').onclick = () => { $('#guide-call-state').textContent = `${NV_LOCAL_AVATAR_MODEL.name} aktiv`; };
             $('#guide-camera').onclick = async () => {

@@ -267,6 +267,8 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.match(dashboardHtml, /Neuronales Gesicht neu starten/);
         assert.match(dashboardHtml, /guide-neural-face/);
         assert.match(dashboardHtml, /nv-neural-face-model\.json/);
+        assert.match(dashboardHtml, /initNvWebGpu/);
+        assert.match(dashboardHtml, /navigator\.gpu/);
         assert.match(dashboardHtml, /data-guide-emotion="celebrate"/);
         assert.match(dashboardHtml, /onboundary/);
         const unauthenticatedDashboard = await fetch(`${baseUrl}/dashboard`, { redirect: 'manual' });
