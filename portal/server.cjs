@@ -3186,7 +3186,19 @@ app.get('/api/social/overview', requireUser, async (req, res, next) => {
         const mediaUsage = await get(`SELECT COALESCE(SUM(bytes), 0) AS bytes FROM portal_social_media WHERE user_id = ?`, req.portalUser.id);
         const clips = await all(`SELECT id, media_id AS mediaId, format, start_seconds AS startSeconds, duration_seconds AS durationSeconds, status, progress, error, bytes, created_at AS createdAt FROM portal_social_clips WHERE user_id = ? ORDER BY created_at DESC LIMIT 50`, req.portalUser.id);
         const posts = await all(`SELECT p.id, p.account_id AS accountId, a.platform, a.label AS accountLabel, p.clip_id AS clipId, p.title, p.content, p.status, p.scheduled_at AS scheduledAt, p.provider_url AS providerUrl, p.error, p.created_at AS createdAt FROM portal_social_posts p JOIN portal_social_accounts a ON a.id = p.account_id WHERE p.user_id = ? ORDER BY p.created_at DESC LIMIT 100`, req.portalUser.id);
-        res.json({ accounts, media, mediaUsage: { bytes: Number(mediaUsage?.bytes || 0), limitBytes: socialMediaMaxBytesPerUser, retentionDays: socialMediaRetentionDays }, clips, posts, providers: [...socialAutomation.platforms].map(platform => ({ platform, label: socialAutomation.providerConfiguration(platform)?.label, configured: Boolean(socialAutomation.providerConfiguration(platform)?.configured) })) });
+        const health = [];
+        for (const account of accounts) {
+            try {
+                const fullAccount = await get(`SELECT * FROM portal_social_accounts WHERE id = ? AND user_id = ?`, account.id, req.portalUser.id);
+                const checked = await socialAutomation.checkAccount(fullAccount);
+                await run(`UPDATE portal_social_accounts SET token_ciphertext = ?, expires_at = ?, label = ?, status = 'active', updated_at = ? WHERE id = ?`, socialAutomation.encryptTokens(checked.tokens), checked.tokens.expiresAt || fullAccount.expires_at, checked.label || fullAccount.label, Date.now(), account.id);
+                health.push({ accountId: account.id, platform: account.platform, healthy: true, label: checked.label });
+            } catch (error) {
+                await run(`UPDATE portal_social_accounts SET status = 'blocked', updated_at = ? WHERE id = ?`, Date.now(), account.id);
+                account.status = 'blocked'; health.push({ accountId: account.id, platform: account.platform, healthy: false, error: error.message.slice(0, 500) });
+            }
+        }
+        res.json({ accounts, accountHealth: health, media, mediaUsage: { bytes: Number(mediaUsage?.bytes || 0), limitBytes: socialMediaMaxBytesPerUser, retentionDays: socialMediaRetentionDays }, clips, posts, providers: [...socialAutomation.platforms].map(platform => ({ platform, label: socialAutomation.providerConfiguration(platform)?.label, configured: Boolean(socialAutomation.providerConfiguration(platform)?.configured) })) });
     } catch (error) { next(error); }
 });
 
