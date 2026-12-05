@@ -139,6 +139,13 @@ function all(sql, ...params) {
     });
 }
 
+async function auditAccountEvent(userId, eventType, metadata = {}, req = null) {
+    await run(
+        `INSERT INTO portal_account_audit(user_id, event_type, metadata_json, ip_address, created_at) VALUES (?, ?, ?, ?, ?)`,
+        userId, eventType, JSON.stringify(metadata).slice(0, 4000), req ? clientIp(req) : null, Date.now(),
+    );
+}
+
 function connectionRun(connection, sql, ...params) {
     return new Promise((resolve, reject) => {
         connection.run(sql, params, function onRun(error) {
@@ -385,6 +392,7 @@ async function createSession(userId, req, res) {
     const expiresAt = Date.now() + sessionLifetimeMs;
     await run('INSERT INTO portal_sessions(token_hash, user_id, expires_at, created_at, ip_address, user_agent) VALUES (?, ?, ?, ?, ?, ?)',
         hashToken(token), userId, expiresAt, Date.now(), clientIp(req), String(req.get('user-agent') || '').slice(0, 300));
+    await auditAccountEvent(userId, 'session.created', { expiresAt }, req);
     res.cookie('nv_portal_session', token, {
         httpOnly: true,
         secure: process.env.NODE_ENV === 'production',
@@ -1574,6 +1582,7 @@ app.post('/api/auth/change-password', requireUser, rateLimit('password-change-ip
                 req.portalUser.id, hashToken(currentSession),
             );
         });
+        await auditAccountEvent(req.portalUser.id, 'password.changed', { revokedOtherSessions: true }, req);
         res.json({ message: 'Passwort geändert. Andere Sitzungen wurden abgemeldet.' });
     } catch (error) {
         next(error);
@@ -1591,10 +1600,21 @@ app.post('/api/auth/logout-other-sessions', requireUser, async (req, res, next) 
             'DELETE FROM portal_sessions WHERE user_id = ? AND token_hash != ?',
             req.portalUser.id, hashToken(token),
         );
+        await auditAccountEvent(req.portalUser.id, 'sessions.revoked', { count: result.changes }, req);
         res.json({ revokedSessions: result.changes });
     } catch (error) {
         next(error);
     }
+});
+
+app.get('/api/account/audit', requireUser, async (req, res, next) => {
+    try {
+        const events = await all(
+            `SELECT event_type AS eventType, metadata_json AS metadataJson, ip_address AS ipAddress, created_at AS createdAt
+             FROM portal_account_audit WHERE user_id = ? ORDER BY id DESC LIMIT 100`, req.portalUser.id,
+        );
+        res.json({ events: events.map(event => ({ ...event, metadata: JSON.parse(event.metadataJson || '{}'), metadataJson: undefined, ipAddress: event.ipAddress ? event.ipAddress.replace(/(\d+\.\d+\.)(\d+)\.(\d+)/, '$1x.x') : null })) });
+    } catch (error) { next(error); }
 });
 
 app.get('/api/account/sessions', requireUser, async (req, res, next) => {
@@ -1624,6 +1644,7 @@ app.delete('/api/account/sessions/:sessionId', requireUser, async (req, res, nex
         if (currentHash.startsWith(req.params.sessionId)) return res.status(409).json({ error: 'Die aktuelle Sitzung kann hier nicht abgemeldet werden.' });
         const result = await run('DELETE FROM portal_sessions WHERE user_id = ? AND token_hash LIKE ?', req.portalUser.id, `${req.params.sessionId}%`);
         if (!result.changes) return res.status(404).json({ error: 'Sitzung wurde nicht gefunden.' });
+        await auditAccountEvent(req.portalUser.id, 'session.revoked', { sessionId: req.params.sessionId }, req);
         res.status(204).end();
     } catch (error) { next(error); }
 });
@@ -3504,6 +3525,15 @@ const schema = `
         created_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS portal_support_requests_status ON portal_support_requests(status, created_at DESC);
+    CREATE TABLE IF NOT EXISTS portal_account_audit (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        event_type TEXT NOT NULL,
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        ip_address TEXT,
+        created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS portal_account_audit_owner ON portal_account_audit(user_id, id DESC);
     CREATE TABLE IF NOT EXISTS portal_schema_migrations (
         version INTEGER PRIMARY KEY,
         applied_at INTEGER NOT NULL
@@ -3591,6 +3621,9 @@ db.exec(schema, error => {
             if (!versions.has(14)) {
                 await tx.run('UPDATE portal_sessions SET created_at = COALESCE(created_at, ?)', Date.now());
                 await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', 14, Date.now());
+            }
+            if (!versions.has(15)) {
+                await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', 15, Date.now());
             }
         });
         await cleanupExpiredData();

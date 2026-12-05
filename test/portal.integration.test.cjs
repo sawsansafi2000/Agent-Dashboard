@@ -195,7 +195,7 @@ test('public portal generates local templates and fulfills paid workflow access 
     try {
         await waitForHealth();
         const migration = await getDatabaseRow(databasePath, 'SELECT MAX(version) AS version FROM portal_schema_migrations');
-        assert.equal(migration.version, 14);
+        assert.equal(migration.version, 15);
         const home = await fetch(baseUrl);
         assert.equal(home.status, 200);
         assert.match(await home.text(), /Konto erstellen/);
@@ -209,7 +209,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(publicStatus.status, 200);
         const publicStatusData = await publicStatus.json();
         assert.equal(publicStatusData.status, 'operational');
-        assert.equal(publicStatusData.schemaVersion, 14);
+        assert.equal(publicStatusData.schemaVersion, 15);
         assert.equal(publicStatusData.capabilities.portal, true);
         const support = await fetch(`${baseUrl}/api/support`, {
             method: 'POST',
@@ -271,6 +271,9 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.match(sessions[0].id, /^[a-f0-9]{16}$/);
         const currentSessionRevoke = await fetch(`${baseUrl}/api/account/sessions/${sessions[0].id}`, { method: 'DELETE', headers: { cookie: firstCookie, origin: baseUrl } });
         assert.equal(currentSessionRevoke.status, 409);
+        const auditResponse = await fetch(`${baseUrl}/api/account/audit`, { headers: { cookie: firstCookie } });
+        assert.equal(auditResponse.status, 200);
+        assert.equal((await auditResponse.json()).events[0].eventType, 'session.created');
 
         const dashboard = await fetch(`${baseUrl}/dashboard`, { headers: { cookie: firstCookie } });
         assert.equal(dashboard.status, 200);
@@ -295,6 +298,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.match(dashboardHtml, /local-video-cancel/);
         assert.match(dashboardHtml, /local-video-preview/);
         assert.match(dashboardHtml, /account-sessions/);
+        assert.match(dashboardHtml, /account-audit/);
         assert.match(dashboardHtml, /data-revoke-session/);
         assert.match(dashboardHtml, /sessions-refresh/);
         assert.match(dashboardHtml, /local-video-audio/);
