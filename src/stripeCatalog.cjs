@@ -30,8 +30,8 @@ function getStripeProducts() {
         if (description !== undefined && (typeof description !== 'string' || description.length > 300)) {
             throw new Error(`Die Beschreibung für ${id} darf höchstens 300 Zeichen enthalten.`);
         }
-        if (!Number.isInteger(unitAmountCents) || unitAmountCents < 9900 || unitAmountCents > 3000000) {
-            throw new Error(`Der Preis für ${id} muss zwischen 99 € und 30.000 € liegen (in Cent).`);
+        if (!Number.isInteger(unitAmountCents) || unitAmountCents < 499 || unitAmountCents > 3000000) {
+            throw new Error(`Der Preis für ${id} muss zwischen 4,99 € und 30.000 € liegen (in Cent).`);
         }
         if (recurringInterval !== undefined && !['month', 'year'].includes(recurringInterval)) {
             throw new Error(`Das Abrechnungsintervall für ${id} muss month oder year sein.`);

@@ -39,3 +39,13 @@ Der aktive Guardrail `INFRASTRUCTURE_READY` sperrt Runner-Ausführung zentral, s
 - Vor Investitionen sind Kundeninterviews, Zahlungsbereitschaft, Unit Economics, Datenschutz und marktbezogene Compliance nachzuweisen.
 - Das Kill-Switch-Gerüst ist nicht in den Produktionsloop integriert und enthält widersprüchliche, teilweise nicht kompilierbare Altimplementierungen. Es darf nicht als aktiver Not-Aus betrachtet werden.
 - Die interne App ist ein separates, unvollständiges Gerüst und derzeit keine verlässliche Datenquelle für das Operations-Dashboard.
+
+## Revenue- und Growth-Operating-Foundation
+
+- Pricing wird als Konfiguration/Szenario geführt (Starter 4,99 EUR, Pro ca. 19–29 EUR, Business ca. 99 EUR, optional mit Jahresrabatten), nicht als Umsatzversprechen.
+- Funnel-Analytics erfassen First-Party-Events (`landing_visit`, `registration`, `checkout_started`, `activation`, `first_verified_revenue`) lokal und auswertbar über `/api/funnel/*`.
+- Referral-/Affiliate-Anteile werden nur auf **extern verifizierte, spezifisch attribuierte** Umsätze berechnet. Progressive, rollenbasierte Erfolgsanteile (typisch 20–30 %) sind konfigurierbar.
+- Owner-Policy und Tenant-Policy sind getrennt:
+  - Owner-Policy kann in einem freigegebenen Rahmen autonome Marketing-Ausführung erlauben (Kanäle, Budgets, Consent, Allowlist, Emergency Stop).
+  - Tenant-Policy bleibt separat (manual/approval/autonomous) ohne privilegierten Owner-Bypass.
+- Selbstoptimierung läuft nur über Proposal → Test → Approval → Apply (`/api/growth/optimization/proposals*`), nicht als unbeaufsichtigte Code-Selbstmodifikation.

@@ -586,3 +586,15 @@ Anschließend Status und Health Check prüfen. Den Zustand nicht gleichzeitig lo
 ## 8. Was beim ausgeschalteten Laptop gilt
 
 Nach erfolgreichem Docker-, Render- oder Fly-Deployment läuft das System auf dem externen Host weiter, auch wenn der Laptop ausgeschaltet ist. PM2 erfüllt dies ebenfalls, wenn PM2 auf dem externen Server installiert und als `systemd`-Dienst eingerichtet wurde. Die lokale VS-Code-Sitzung selbst läuft nicht in der Cloud weiter; autonom weiterlaufen kann nur die im Repository implementierte Server- und Agenten-Runtime.
+## Revenue/Growth feature flags and operational prerequisites
+
+- `STRIPE_PRODUCT_CATALOG` should include explicitly versioned products; the 4,99-EUR monthly Starter plan is only shown as catalog-backed when such a recurring product exists.
+- Optional scenario overrides:
+  - `REVENUE_PLAN_TIERS_JSON`
+  - `SUCCESS_FEE_MODEL_JSON`
+- Autonomous owner-scope marketing requires an active owner policy with:
+  - emergency stop disabled
+  - consent + spam guard enabled
+  - channel allowlist and budget/payment caps set
+- Normal tenant autonomy mode remains independent and must not inherit owner privileges.
+- Growth self-optimization uses controlled Proposal/Test/Approval/Apply APIs and should be integrated into existing release controls before production promotion.
