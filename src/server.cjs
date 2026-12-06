@@ -70,55 +70,56 @@ if (DASHBOARD_PROXY_TOKEN && !/^[a-f0-9]{64}$/i.test(DASHBOARD_PROXY_TOKEN)) {
     throw new Error('DASHBOARD_PROXY_TOKEN muss aus genau 64 hexadezimalen Zeichen bestehen.');
 }
 
+function hashValue(input) {
+    return createHash('sha256').update(String(input || ''), 'utf8').digest('hex');
+}
+
+function sanitizeMetadata(input) {
+    if (!input || typeof input !== 'object') return {};
+    const entries = Object.entries(input).slice(0, 20).map(([key, value]) => {
+        const safeKey = String(key).trim().slice(0, 80);
+        let safeValue = null;
+        if (typeof value === 'string') safeValue = value.slice(0, 500);
+        else if (typeof value === 'number' || typeof value === 'boolean') safeValue = value;
+        else if (Array.isArray(value)) safeValue = value.slice(0, 30).map(item => String(item).slice(0, 120));
+        else if (value && typeof value === 'object') safeValue = Object.fromEntries(Object.entries(value).slice(0, 20).map(([nestedKey, nestedValue]) => [String(nestedKey).slice(0, 80), Array.isArray(nestedValue) ? nestedValue.slice(0, 30).map(item => String(item).slice(0, 120)) : typeof nestedValue === 'string' ? nestedValue.slice(0, 500) : typeof nestedValue === 'number' || typeof nestedValue === 'boolean' ? nestedValue : null]));
+        return [safeKey, safeValue];
+    }).filter(([key]) => Boolean(key));
+    return Object.fromEntries(entries);
+}
+
+function referralFeePercentForRole(role) {
+    const model = configuredSuccessFeeModel();
+    const normalizedRole = typeof role === 'string' ? role.trim().toLowerCase() : '';
+    const configured = Number(model.roleOverrides[normalizedRole]);
+    if (Number.isFinite(configured)) return configured;
+    return model.defaultPercent;
+}
+
+function trackFunnelEvent({ eventName, sessionId, userId = null, metadata = {} }, callback) {
+    if (!isValidFunnelEvent(eventName)) {
+        callback(new Error(`Unbekanntes Funnel-Event: ${eventName}`));
+        return;
+    }
+    const safeSessionId = typeof sessionId === 'string' ? sessionId.trim().slice(0, 120) : '';
+    if (!safeSessionId) {
+        callback(new Error('sessionId ist erforderlich.'));
+        return;
+    }
+    db.run(
+        `INSERT INTO funnel_events (event_name, session_id, user_id, metadata_json)
+         VALUES (?, ?, ?, ?)`,
+        [eventName, safeSessionId, userId, JSON.stringify(sanitizeMetadata(metadata))],
+        callback,
+    );
+}
+
 function getStripeConfiguration() {
     const issues = [];
     if (!/^sk_(test|live)_[A-Za-z0-9]+$/.test(process.env.STRIPE_SECRET_KEY || '')) {
         issues.push('STRIPE_SECRET_KEY fehlt oder hat kein gültiges Stripe-Secret-Key-Format.');
     }
 
-    function hashValue(input) {
-        return createHash('sha256').update(String(input || ''), 'utf8').digest('hex');
-    }
-
-    function sanitizeMetadata(input) {
-        if (!input || typeof input !== 'object') return {};
-        const entries = Object.entries(input).slice(0, 20).map(([key, value]) => {
-            const safeKey = String(key).trim().slice(0, 80);
-            const safeValue = typeof value === 'string'
-                ? value.slice(0, 240)
-                : typeof value === 'number' || typeof value === 'boolean'
-                    ? value
-                    : null;
-            return [safeKey, safeValue];
-        }).filter(([key]) => Boolean(key));
-        return Object.fromEntries(entries);
-    }
-
-    function referralFeePercentForRole(role) {
-        const model = configuredSuccessFeeModel();
-        const normalizedRole = typeof role === 'string' ? role.trim().toLowerCase() : '';
-        const configured = Number(model.roleOverrides[normalizedRole]);
-        if (Number.isFinite(configured)) return configured;
-        return model.defaultPercent;
-    }
-
-    function trackFunnelEvent({ eventName, sessionId, userId = null, metadata = {} }, callback) {
-        if (!isValidFunnelEvent(eventName)) {
-            callback(new Error(`Unbekanntes Funnel-Event: ${eventName}`));
-            return;
-        }
-        const safeSessionId = typeof sessionId === 'string' ? sessionId.trim().slice(0, 120) : '';
-        if (!safeSessionId) {
-            callback(new Error('sessionId ist erforderlich.'));
-            return;
-        }
-        db.run(
-            `INSERT INTO funnel_events (event_name, session_id, user_id, metadata_json)
-             VALUES (?, ?, ?, ?)`,
-            [eventName, safeSessionId, userId, JSON.stringify(sanitizeMetadata(metadata))],
-            callback
-        );
-    }
     if (!/^whsec_[A-Za-z0-9]+$/.test(process.env.STRIPE_WEBHOOK_SECRET || '')) {
         issues.push('STRIPE_WEBHOOK_SECRET fehlt oder hat kein gültiges Stripe-Signaturformat.');
     }
