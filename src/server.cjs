@@ -126,8 +126,8 @@ function getStripeConfiguration() {
 
     let products = [];
     try {
-        products = getStripeProducts().filter((product) => !product.recurringInterval);
-        if (!products.length) {
+        products = getStripeProducts();
+        if (!products.some(product => !product.recurringInterval)) {
             issues.push('STRIPE_PRODUCT_CATALOG enthält noch kein einmaliges Dashboard-Angebot.');
         }
     } catch (error) {

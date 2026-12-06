@@ -818,7 +818,9 @@ test('public portal generates local templates and fulfills paid workflow access 
 
         const catalog = await fetch(`${baseUrl}/api/products`);
         assert.equal(catalog.status, 200);
-        assert.equal((await catalog.json()).checkoutReady, true);
+        const catalogData = await catalog.json();
+        assert.equal(catalogData.checkoutReady, true);
+        assert.equal(catalogData.products.some(product => product.id === 'premium_monthly'), true);
 
         const eventPayload = JSON.stringify({
             id: 'evt_portal_paid_1',
