@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('path');
 const { spawn } = require('node:child_process');
-const { createHash, randomUUID, timingSafeEqual } = require('node:crypto');
+const { createCipheriv, createHash, randomBytes, randomUUID, timingSafeEqual } = require('node:crypto');
 const sqlite3 = require('sqlite3').verbose();
 const kernel = require('./agent-kernel.cjs');
 const { submitDeveloperTask } = require('./developerAgent.cjs');
@@ -60,6 +60,9 @@ const TASK_API_URL = `http://127.0.0.1:${TASK_API_PORT}`;
 const MAX_DISPATCH_RETRY_MS = 5 * 60 * 1000;
 const DISPATCH_RETRY_INTERVAL_MS = 10 * 1000;
 const MAX_BUSINESS_DNA_BYTES = 48_000;
+const BUSINESS_OS_PHASE4_MIGRATION_VERSION = 24;
+const INTEGRATION_PROVIDERS = ['generic_webhook', 'stripe', 'crm', 'outbound_email'];
+const SENSITIVE_OUTBOUND_ACTIONS = new Set(['contract', 'payment', 'publishing', 'email_send']);
 let runnerProcess = null;
 let runnerRestartTimer = null;
 let runnerRestartCount = 0;
@@ -724,7 +727,10 @@ db.serialize(() => {
                                 (policy_scope, tenant_id, mode, require_post_approval, emergency_stop, allow_external_contact, consent_required, spam_guard_enabled, allowlist_json, blocked_terms_json, daily_budget_cents, monthly_budget_cents, payment_cap_cents, metadata_json)
                              SELECT 'tenant', 'default', 'manual', 1, 0, 0, 1, 1, '[]', '["spam","cold outreach"]', 0, 0, 0, '{"source":"default"}'
                              WHERE NOT EXISTS (SELECT 1 FROM autonomy_policies WHERE policy_scope = 'tenant' AND tenant_id = 'default')`,
-                            (tenantSeedError) => tenantSeedError ? reject(tenantSeedError) : resolve()
+                            (tenantSeedError) => {
+                                if (tenantSeedError) return reject(tenantSeedError);
+                                applyBusinessOsPhase4Migration().then(resolve).catch(reject);
+                            }
                         );
                     }
                 );
@@ -880,6 +886,377 @@ function dbAll(sql, values = []) {
     });
 }
 
+function isSqliteConstraintError(error) {
+    return Boolean(error && typeof error === 'object'
+        && (error.code === 'SQLITE_CONSTRAINT' || String(error.message || '').includes('UNIQUE constraint failed')));
+}
+
+function integrationEncryptionKey() {
+    const raw = String(process.env.BUSINESS_OS_SECRET_KEY || process.env.PORTAL_BACKUP_KEY || '').trim();
+    if (!raw) return null;
+    if (/^[a-f0-9]{64}$/i.test(raw)) return Buffer.from(raw, 'hex');
+    const asBase64 = Buffer.from(raw, 'base64');
+    if (asBase64.length === 32 && asBase64.toString('base64').replace(/=+$/g, '') === raw.replace(/=+$/g, '')) {
+        return asBase64;
+    }
+    return createHash('sha256').update(raw, 'utf8').digest();
+}
+
+function encryptIntegrationSecret(secretValue) {
+    const key = integrationEncryptionKey();
+    if (!key || key.length !== 32) {
+        throw new Error('BUSINESS_OS_SECRET_KEY oder PORTAL_BACKUP_KEY muss für Integration-Secrets konfiguriert sein.');
+    }
+    const iv = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', key, iv);
+    const ciphertext = Buffer.concat([cipher.update(secretValue, 'utf8'), cipher.final()]);
+    const authTag = cipher.getAuthTag();
+    return {
+        ciphertext: Buffer.concat([ciphertext, authTag]).toString('base64'),
+        nonce: iv.toString('base64'),
+    };
+}
+
+function normalizeBusinessOsUserId(input) {
+    const userId = typeof input === 'string' ? input.trim().toLowerCase() : '';
+    if (!/^[a-z0-9][a-z0-9._-]{1,79}$/.test(userId)) {
+        return null;
+    }
+    return userId;
+}
+
+function normalizeIntegrationProvider(input) {
+    const provider = typeof input === 'string' ? input.trim().toLowerCase() : '';
+    return INTEGRATION_PROVIDERS.includes(provider) ? provider : null;
+}
+
+function normalizeIntegrationConfig(input) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
+    const payload = sanitizeMetadata(input);
+    const serialized = JSON.stringify(payload);
+    if (Buffer.byteLength(serialized, 'utf8') > 12_000) {
+        throw new Error('config ist zu groß.');
+    }
+    return payload;
+}
+
+function redactIntegrationConfig(input) {
+    const config = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+    return Object.fromEntries(Object.entries(config).map(([key, value]) => {
+        if (/secret|token|password|webhookkey|api[_-]?key/i.test(key)) {
+            return [key, value ? '***' : null];
+        }
+        return [key, value];
+    }));
+}
+
+function normalizeIntegrationSecretInput(input) {
+    if (input == null || input === '') return null;
+    if (typeof input === 'string') {
+        const value = input.trim();
+        if (!value) return null;
+        if (Buffer.byteLength(value, 'utf8') > 12_000) throw new Error('secret ist zu groß.');
+        return value;
+    }
+    if (typeof input === 'object' && !Array.isArray(input)) {
+        const value = JSON.stringify(sanitizeMetadata(input));
+        if (Buffer.byteLength(value, 'utf8') > 12_000) throw new Error('secret ist zu groß.');
+        return value;
+    }
+    throw new Error('secret muss ein String oder JSON-Objekt sein.');
+}
+
+function parseJsonObjectOrEmpty(input) {
+    const parsed = parseJsonOrDefault(input, {});
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+}
+
+function mapIntegrationConnection(row) {
+    return {
+        id: row.id,
+        tenantId: row.tenant_id,
+        userId: row.user_id,
+        provider: row.provider,
+        status: row.status,
+        config: redactIntegrationConfig(parseJsonObjectOrEmpty(row.config_json)),
+        secretConfigured: Boolean(row.secret_ciphertext),
+        secretMasked: row.secret_ciphertext ? '***' : null,
+        lastError: row.last_error,
+        lastSuccessAt: row.last_success_at,
+        createdBy: row.created_by,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+    };
+}
+
+function integrationEventFromPayload(provider, payloadInput) {
+    const payload = payloadInput && typeof payloadInput === 'object' ? payloadInput : {};
+    const eventType = typeof payload.eventType === 'string'
+        ? payload.eventType.trim()
+        : typeof payload.type === 'string'
+            ? payload.type.trim()
+            : `${provider}.event`;
+    const sourceEventId = typeof payload.sourceEventId === 'string'
+        ? payload.sourceEventId.trim()
+        : typeof payload.id === 'string'
+            ? payload.id.trim()
+            : '';
+    const missionId = Number(payload.missionId ?? payload.mission_id ?? payload.metadata?.missionId);
+    const outcome = payload.outcome && typeof payload.outcome === 'object' && !Array.isArray(payload.outcome) ? payload.outcome : {};
+    const revenue = payload.revenue && typeof payload.revenue === 'object' && !Array.isArray(payload.revenue) ? payload.revenue : {};
+
+    if (provider === 'stripe') {
+        const session = payload?.data?.object || {};
+        const stripeType = typeof payload.type === 'string' ? payload.type : eventType;
+        const paid = session.payment_status === 'paid';
+        return {
+            eventType: stripeType,
+            sourceEventId: sourceEventId || (typeof payload.id === 'string' ? payload.id.trim() : ''),
+            verified: paid && ['checkout.session.completed', 'checkout.session.async_payment_succeeded'].includes(stripeType),
+            missionId: Number(session?.metadata?.missionId || missionId),
+            summary: paid
+                ? `Stripe-Checkout ${session.id || ''} bezahlt (${Number(session.amount_total || 0)} ${String(session.currency || 'eur').toUpperCase()}).`
+                : `Stripe-Event ${stripeType} ohne bestätigte Zahlung.`,
+            outcomeType: paid ? 'revenue_signal' : 'neutral',
+            metricName: paid ? 'stripe_paid_checkout' : 'stripe_event',
+            metricValue: paid ? 1 : 0,
+            amountCents: Number(session.amount_total || 0),
+            currency: String(session.currency || 'eur').toLowerCase(),
+            revenueReference: typeof session.id === 'string' ? session.id : null,
+            customerEmail: session.customer_details?.email || session.customer_email || null,
+        };
+    }
+
+    if (provider === 'crm') {
+        const crmStage = String(payload.stage || payload.status || '').toLowerCase();
+        const verified = payload.verified === true || crmStage === 'won' || crmStage === 'qualified';
+        return {
+            eventType,
+            sourceEventId,
+            verified,
+            missionId,
+            summary: typeof payload.summary === 'string' && payload.summary.trim()
+                ? payload.summary.trim().slice(0, 1000)
+                : `CRM-Event ${eventType} (${crmStage || 'n/a'}) verarbeitet.`,
+            outcomeType: crmStage === 'won' ? 'experiment_win' : crmStage === 'lost' ? 'experiment_loss' : 'neutral',
+            metricName: typeof outcome.metricName === 'string' ? outcome.metricName : 'crm_event',
+            metricValue: Number.isFinite(Number(outcome.metricValue)) ? Number(outcome.metricValue) : (verified ? 1 : 0),
+            amountCents: Number.isSafeInteger(Number(revenue.amountCents)) ? Number(revenue.amountCents) : 0,
+            currency: typeof revenue.currency === 'string' ? revenue.currency.toLowerCase() : 'eur',
+            revenueReference: typeof revenue.reference === 'string' ? revenue.reference.slice(0, 160) : null,
+            customerEmail: typeof payload.customerEmail === 'string' ? payload.customerEmail.slice(0, 160) : null,
+        };
+    }
+
+    if (provider === 'outbound_email') {
+        const delivery = String(payload.deliveryStatus || payload.status || '').toLowerCase();
+        return {
+            eventType,
+            sourceEventId,
+            verified: payload.verified === true || delivery === 'delivered',
+            missionId,
+            summary: typeof payload.summary === 'string' && payload.summary.trim()
+                ? payload.summary.trim().slice(0, 1000)
+                : `Outbound-E-Mail-Event ${eventType} (${delivery || 'n/a'}) verarbeitet.`,
+            outcomeType: delivery === 'delivered' ? 'experiment_win' : 'neutral',
+            metricName: 'outbound_email_delivery',
+            metricValue: delivery === 'delivered' ? 1 : 0,
+            amountCents: 0,
+            currency: 'eur',
+            revenueReference: null,
+            customerEmail: typeof payload.to === 'string' ? payload.to.slice(0, 160) : null,
+        };
+    }
+
+    return {
+        eventType,
+        sourceEventId,
+        verified: payload.verified === true,
+        missionId,
+        summary: typeof payload.summary === 'string' && payload.summary.trim()
+            ? payload.summary.trim().slice(0, 1000)
+            : `Webhook-Event ${eventType} verarbeitet.`,
+        outcomeType: typeof outcome.type === 'string' ? outcome.type : 'neutral',
+        metricName: typeof outcome.metricName === 'string' ? outcome.metricName : 'generic_event',
+        metricValue: Number.isFinite(Number(outcome.metricValue)) ? Number(outcome.metricValue) : (payload.verified === true ? 1 : 0),
+        amountCents: Number.isSafeInteger(Number(revenue.amountCents)) ? Number(revenue.amountCents) : 0,
+        currency: typeof revenue.currency === 'string' ? revenue.currency.toLowerCase() : 'eur',
+        revenueReference: typeof revenue.reference === 'string' ? revenue.reference.slice(0, 160) : null,
+        customerEmail: typeof payload.customerEmail === 'string' ? payload.customerEmail.slice(0, 160) : null,
+    };
+}
+
+function eventDedupeKey(provider, sourceEventId, payload) {
+    if (sourceEventId) return `${provider}:${sourceEventId}`;
+    return `${provider}:${hashValue(JSON.stringify(payload || {}))}`;
+}
+
+function defaultBusinessOsUserPolicy(tenantId, userId) {
+    return {
+        tenantId,
+        userId,
+        requireExplicitConsent: true,
+        requireSensitiveApproval: true,
+        allowOutboundEmail: false,
+        allowContractActions: false,
+        allowPaymentActions: false,
+        allowPublishingActions: false,
+        updatedBy: 'system-default',
+        updatedAt: null,
+    };
+}
+
+function mapBusinessOsUserPolicy(row, tenantId, userId) {
+    if (!row) return defaultBusinessOsUserPolicy(tenantId, userId);
+    return {
+        tenantId: row.tenant_id,
+        userId: row.user_id,
+        requireExplicitConsent: Boolean(row.require_explicit_consent),
+        requireSensitiveApproval: Boolean(row.require_sensitive_approval),
+        allowOutboundEmail: Boolean(row.allow_outbound_email),
+        allowContractActions: Boolean(row.allow_contract_actions),
+        allowPaymentActions: Boolean(row.allow_payment_actions),
+        allowPublishingActions: Boolean(row.allow_publishing_actions),
+        updatedBy: row.updated_by,
+        updatedAt: row.updated_at,
+    };
+}
+
+async function getBusinessOsUserPolicy(tenantId, userId) {
+    const row = await dbGet(
+        `SELECT *
+         FROM business_os_user_policies
+         WHERE tenant_id = ? AND user_id = ?`,
+        [tenantId, userId],
+    );
+    return mapBusinessOsUserPolicy(row, tenantId, userId);
+}
+
+async function applyBusinessOsPhase4Migration() {
+    await dbRun(`CREATE TABLE IF NOT EXISTS business_os_migrations (
+        version INTEGER PRIMARY KEY,
+        description TEXT NOT NULL,
+        applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )`);
+    const existing = await dbGet('SELECT version FROM business_os_migrations WHERE version = ?', [BUSINESS_OS_PHASE4_MIGRATION_VERSION]);
+    if (existing) return;
+
+    await dbRun('BEGIN IMMEDIATE');
+    try {
+        await dbRun(`CREATE TABLE IF NOT EXISTS integration_connections (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            tenant_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            provider TEXT NOT NULL CHECK (provider IN ('generic_webhook', 'stripe', 'crm', 'outbound_email')),
+            status TEXT NOT NULL DEFAULT 'inactive' CHECK (status IN ('inactive', 'active', 'error', 'disabled')),
+            config_json TEXT NOT NULL DEFAULT '{}',
+            secret_ciphertext TEXT,
+            secret_nonce TEXT,
+            last_error TEXT,
+            last_success_at DATETIME,
+            created_by TEXT NOT NULL DEFAULT 'system',
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE (tenant_id, user_id, provider)
+        )`);
+        await dbRun('CREATE INDEX IF NOT EXISTS integration_connections_scope ON integration_connections(tenant_id, user_id, provider)');
+
+        await dbRun(`CREATE TABLE IF NOT EXISTS integration_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            connection_id INTEGER NOT NULL,
+            tenant_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            provider TEXT NOT NULL CHECK (provider IN ('generic_webhook', 'stripe', 'crm', 'outbound_email')),
+            source_event_id TEXT,
+            dedupe_key TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            direction TEXT NOT NULL DEFAULT 'inbound' CHECK (direction IN ('inbound', 'outbound')),
+            payload_json TEXT NOT NULL DEFAULT '{}',
+            payload_hash TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'received'
+                CHECK (status IN ('received', 'processed', 'ignored', 'duplicate', 'failed', 'blocked')),
+            process_attempts INTEGER NOT NULL DEFAULT 0,
+            processing_note TEXT,
+            converted_evidence_id INTEGER,
+            converted_outcome_id INTEGER,
+            converted_revenue_id INTEGER,
+            received_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            processed_at DATETIME,
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (connection_id) REFERENCES integration_connections(id),
+            UNIQUE (tenant_id, dedupe_key)
+        )`);
+        await dbRun('CREATE INDEX IF NOT EXISTS integration_events_scope ON integration_events(tenant_id, user_id, provider, received_at DESC)');
+        await dbRun('CREATE INDEX IF NOT EXISTS integration_events_status ON integration_events(status, received_at DESC)');
+
+        await dbRun(`CREATE TABLE IF NOT EXISTS business_experiment_outcomes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            tenant_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            mission_id INTEGER,
+            business_dna_version_id INTEGER,
+            integration_event_id INTEGER NOT NULL,
+            outcome_type TEXT NOT NULL CHECK (outcome_type IN ('experiment_win', 'experiment_loss', 'neutral', 'revenue_signal')),
+            metric_name TEXT NOT NULL,
+            metric_value REAL NOT NULL DEFAULT 0,
+            amount_cents INTEGER NOT NULL DEFAULT 0,
+            currency TEXT NOT NULL DEFAULT 'eur',
+            summary TEXT NOT NULL,
+            verified_external INTEGER NOT NULL DEFAULT 0 CHECK (verified_external IN (0, 1)),
+            created_by TEXT NOT NULL DEFAULT 'integration-hub',
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (mission_id) REFERENCES governed_missions(id),
+            FOREIGN KEY (business_dna_version_id) REFERENCES business_dna_versions(id),
+            FOREIGN KEY (integration_event_id) REFERENCES integration_events(id)
+        )`);
+        await dbRun('CREATE INDEX IF NOT EXISTS business_experiment_outcomes_scope ON business_experiment_outcomes(tenant_id, user_id, created_at DESC)');
+
+        await dbRun(`CREATE TABLE IF NOT EXISTS business_revenue_attributions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            tenant_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            integration_event_id INTEGER NOT NULL,
+            mission_id INTEGER,
+            business_dna_version_id INTEGER,
+            source_reference TEXT,
+            amount_cents INTEGER NOT NULL,
+            currency TEXT NOT NULL DEFAULT 'eur',
+            customer_email TEXT,
+            verification_status TEXT NOT NULL DEFAULT 'verified' CHECK (verification_status IN ('verified', 'pending', 'rejected')),
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (integration_event_id) REFERENCES integration_events(id),
+            FOREIGN KEY (mission_id) REFERENCES governed_missions(id),
+            FOREIGN KEY (business_dna_version_id) REFERENCES business_dna_versions(id)
+        )`);
+        await dbRun('CREATE INDEX IF NOT EXISTS business_revenue_attribution_scope ON business_revenue_attributions(tenant_id, user_id, created_at DESC)');
+
+        await dbRun(`CREATE TABLE IF NOT EXISTS business_os_user_policies (
+            tenant_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            require_explicit_consent INTEGER NOT NULL DEFAULT 1 CHECK (require_explicit_consent IN (0, 1)),
+            require_sensitive_approval INTEGER NOT NULL DEFAULT 1 CHECK (require_sensitive_approval IN (0, 1)),
+            allow_outbound_email INTEGER NOT NULL DEFAULT 0 CHECK (allow_outbound_email IN (0, 1)),
+            allow_contract_actions INTEGER NOT NULL DEFAULT 0 CHECK (allow_contract_actions IN (0, 1)),
+            allow_payment_actions INTEGER NOT NULL DEFAULT 0 CHECK (allow_payment_actions IN (0, 1)),
+            allow_publishing_actions INTEGER NOT NULL DEFAULT 0 CHECK (allow_publishing_actions IN (0, 1)),
+            updated_by TEXT NOT NULL DEFAULT 'system',
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (tenant_id, user_id)
+        )`);
+
+        await dbRun(
+            'INSERT INTO business_os_migrations (version, description) VALUES (?, ?)',
+            [BUSINESS_OS_PHASE4_MIGRATION_VERSION, 'Business OS Phase 4: controlled integration hub and outcome-driven operations'],
+        );
+        await dbRun('COMMIT');
+    } catch (error) {
+        await dbRun('ROLLBACK').catch(() => {});
+        throw error;
+    }
+}
+
 function normalizeTenantId(input) {
     const tenantId = typeof input === 'string' ? input.trim().toLowerCase() : '';
     if (!/^[a-z0-9][a-z0-9_-]{1,79}$/.test(tenantId)) {
@@ -935,6 +1312,214 @@ function mapGovernedMission(row) {
     };
 }
 
+async function processIntegrationEventRecord(eventId) {
+    const event = await dbGet(
+        `SELECT id, connection_id, tenant_id, user_id, provider, event_type, payload_json, source_event_id
+         FROM integration_events
+         WHERE id = ?`,
+        [eventId],
+    );
+    if (!event) throw new Error('Integration-Event wurde nicht gefunden.');
+    const payload = parseJsonObjectOrEmpty(event.payload_json);
+    const normalized = integrationEventFromPayload(event.provider, payload);
+    const attempts = await dbRun(
+        `UPDATE integration_events
+         SET process_attempts = process_attempts + 1,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = ?`,
+        [event.id],
+    );
+    if (attempts.changes !== 1) throw new Error('Integration-Event konnte nicht reserviert werden.');
+
+    if (!normalized.verified) {
+        await dbRun(
+            `UPDATE integration_events
+             SET status = 'ignored',
+                 processing_note = ?,
+                 processed_at = CURRENT_TIMESTAMP,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = ?`,
+            ['Event ist nicht extern verifiziert und wird nur protokolliert.', event.id],
+        );
+        return { status: 'ignored', note: 'Event nicht extern verifiziert.' };
+    }
+
+    let evidenceId = null;
+    let outcomeId = null;
+    let revenueId = null;
+
+    if (Number.isSafeInteger(normalized.missionId) && normalized.missionId > 0) {
+        const mission = await dbGet(
+            `SELECT id, tenant_id, business_dna_version_id
+             FROM governed_missions
+             WHERE id = ? AND tenant_id = ?`,
+            [normalized.missionId, event.tenant_id],
+        );
+        if (mission) {
+            const evidenceResult = await dbRun(
+                `INSERT INTO mission_evidence_records
+                    (mission_id, tenant_id, evidence_type, summary, payload_json, created_by)
+                 VALUES (?, ?, ?, ?, ?, 'integration-hub')`,
+                [
+                    mission.id,
+                    mission.tenant_id,
+                    `external-${event.provider}`,
+                    normalized.summary.slice(0, 1000),
+                    JSON.stringify(sanitizeMetadata(payload)),
+                ],
+            );
+            evidenceId = evidenceResult.lastID;
+            await dbRun(
+                `UPDATE governed_missions
+                 SET status = 'awaiting_completion_approval',
+                     next_action_type = 'approve_completion',
+                     next_action_status = 'pending',
+                     updated_at = CURRENT_TIMESTAMP
+                 WHERE id = ?
+                   AND status IN ('awaiting_evidence', 'awaiting_completion_approval')`,
+                [mission.id],
+            );
+        }
+    }
+
+    const latestDna = await dbGet(
+        `SELECT id
+         FROM business_dna_versions
+         WHERE tenant_id = ?
+         ORDER BY version_number DESC
+         LIMIT 1`,
+        [event.tenant_id],
+    );
+    const outcomeResult = await dbRun(
+        `INSERT INTO business_experiment_outcomes
+            (tenant_id, user_id, mission_id, business_dna_version_id, integration_event_id, outcome_type, metric_name, metric_value, amount_cents, currency, summary, verified_external)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+        [
+            event.tenant_id,
+            event.user_id,
+            Number.isSafeInteger(normalized.missionId) && normalized.missionId > 0 ? normalized.missionId : null,
+            latestDna?.id || null,
+            event.id,
+            normalized.outcomeType,
+            normalized.metricName.slice(0, 160),
+            Number(normalized.metricValue || 0),
+            Number(normalized.amountCents || 0),
+            String(normalized.currency || 'eur').slice(0, 12).toLowerCase(),
+            normalized.summary.slice(0, 1000),
+        ],
+    );
+    outcomeId = outcomeResult.lastID;
+
+    if (Number(normalized.amountCents || 0) > 0) {
+        const revenueResult = await dbRun(
+            `INSERT INTO business_revenue_attributions
+                (tenant_id, user_id, integration_event_id, mission_id, business_dna_version_id, source_reference, amount_cents, currency, customer_email, verification_status)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'verified')`,
+            [
+                event.tenant_id,
+                event.user_id,
+                event.id,
+                Number.isSafeInteger(normalized.missionId) && normalized.missionId > 0 ? normalized.missionId : null,
+                latestDna?.id || null,
+                normalized.revenueReference,
+                Number(normalized.amountCents),
+                String(normalized.currency || 'eur').slice(0, 12).toLowerCase(),
+                normalized.customerEmail,
+            ],
+        );
+        revenueId = revenueResult.lastID;
+    }
+
+    await dbRun(
+        `UPDATE integration_events
+         SET status = 'processed',
+             processing_note = ?,
+             converted_evidence_id = ?,
+             converted_outcome_id = ?,
+             converted_revenue_id = ?,
+             processed_at = CURRENT_TIMESTAMP,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = ?`,
+        [
+            'Verifiziertes Event wurde in Evidence/Outcome/Revenue überführt.',
+            evidenceId,
+            outcomeId,
+            revenueId,
+            event.id,
+        ],
+    );
+    await dbRun(
+        `UPDATE integration_connections
+         SET status = 'active',
+             last_error = NULL,
+             last_success_at = CURRENT_TIMESTAMP,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = ?`,
+        [event.connection_id],
+    );
+
+    return {
+        status: 'processed',
+        evidenceId,
+        outcomeId,
+        revenueAttributionId: revenueId,
+    };
+}
+
+async function createIntegrationEvent({
+    connection,
+    tenantId,
+    userId,
+    provider,
+    sourceEventId,
+    eventType,
+    direction = 'inbound',
+    payload,
+}) {
+    const dedupeKey = eventDedupeKey(provider, sourceEventId, payload);
+    const payloadJson = JSON.stringify(sanitizeMetadata(payload || {}));
+    const payloadHash = hashValue(payloadJson);
+    try {
+        const insert = await dbRun(
+            `INSERT INTO integration_events
+                (connection_id, tenant_id, user_id, provider, source_event_id, dedupe_key, event_type, direction, payload_json, payload_hash, status)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'received')`,
+            [
+                connection.id,
+                tenantId,
+                userId,
+                provider,
+                sourceEventId || null,
+                dedupeKey,
+                eventType.slice(0, 160),
+                direction,
+                payloadJson,
+                payloadHash,
+            ],
+        );
+        return { id: insert.lastID, duplicate: false };
+    } catch (error) {
+        if (!isSqliteConstraintError(error)) throw error;
+        const existing = await dbGet(
+            `SELECT id, status, processing_note
+             FROM integration_events
+             WHERE tenant_id = ? AND dedupe_key = ?`,
+            [tenantId, dedupeKey],
+        );
+        if (!existing) throw error;
+        await dbRun(
+            `UPDATE integration_events
+             SET status = 'duplicate',
+                 processing_note = ?,
+                 processed_at = COALESCE(processed_at, CURRENT_TIMESTAMP),
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = ?`,
+            ['Event-Duplikat erkannt; keine erneute Verarbeitung.', existing.id],
+        );
+        return { id: existing.id, duplicate: true, status: 'duplicate' };
+    }
+}
+
 function businessOsAuditMap() {
     return [
         {
@@ -987,9 +1572,9 @@ function businessOsAuditMap() {
         },
         {
             capability: 'Integration Hub',
-            status: 'partial',
-            existing: ['src/server.cjs#Stripe', 'portal/socialAutomation.cjs', 'src/server.cjs#marketing dispatch'],
-            gap: 'Integrationen sind vorhanden, aber nicht pro DNA-Version/tenant orchestriert.',
+            status: 'present',
+            existing: ['integration_connections', 'integration_events', 'business_os_user_policies'],
+            gap: 'Provider-spezifische bidirektionale Aktionen bleiben aus Sicherheitsgründen manuell freizugeben.',
         },
     ];
 }
@@ -2464,6 +3049,370 @@ app.get('/api/business-os/audit-map', (_req, res) => {
             });
         } catch (error) {
             await dbRun('ROLLBACK').catch(() => {});
+            res.status(500).json({ success: false, error: error.message });
+        }
+    });
+
+    app.get('/api/business-os/tenants/:tenantId/users/:userId/policies/integrations', async (req, res) => {
+        try {
+            const tenantId = normalizeTenantId(req.params.tenantId);
+            const userId = normalizeBusinessOsUserId(req.params.userId);
+            if (!tenantId || !userId) return res.status(400).json({ success: false, error: 'tenantId oder userId ist ungültig.' });
+            const policy = await getBusinessOsUserPolicy(tenantId, userId);
+            res.json({ success: true, policy });
+        } catch (error) {
+            res.status(500).json({ success: false, error: error.message });
+        }
+    });
+
+    app.put('/api/business-os/tenants/:tenantId/users/:userId/policies/integrations', async (req, res) => {
+        if (!isDashboardAuthenticated(req)) {
+            return res.status(403).json({ success: false, error: 'Policy-Änderungen sind nur im authentifizierten Admin-Bereich verfügbar.' });
+        }
+        try {
+            const tenantId = normalizeTenantId(req.params.tenantId);
+            const userId = normalizeBusinessOsUserId(req.params.userId);
+            if (!tenantId || !userId) return res.status(400).json({ success: false, error: 'tenantId oder userId ist ungültig.' });
+            const updatedBy = (req.dashboardActor || DASHBOARD_USERNAME || 'admin').slice(0, 120);
+            await dbRun(
+                `INSERT INTO business_os_user_policies
+                    (tenant_id, user_id, require_explicit_consent, require_sensitive_approval, allow_outbound_email, allow_contract_actions, allow_payment_actions, allow_publishing_actions, updated_by, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                 ON CONFLICT(tenant_id, user_id)
+                 DO UPDATE SET
+                    require_explicit_consent = excluded.require_explicit_consent,
+                    require_sensitive_approval = excluded.require_sensitive_approval,
+                    allow_outbound_email = excluded.allow_outbound_email,
+                    allow_contract_actions = excluded.allow_contract_actions,
+                    allow_payment_actions = excluded.allow_payment_actions,
+                    allow_publishing_actions = excluded.allow_publishing_actions,
+                    updated_by = excluded.updated_by,
+                    updated_at = CURRENT_TIMESTAMP`,
+                [
+                    tenantId,
+                    userId,
+                    req.body?.requireExplicitConsent === false ? 0 : 1,
+                    req.body?.requireSensitiveApproval === false ? 0 : 1,
+                    req.body?.allowOutboundEmail === true ? 1 : 0,
+                    req.body?.allowContractActions === true ? 1 : 0,
+                    req.body?.allowPaymentActions === true ? 1 : 0,
+                    req.body?.allowPublishingActions === true ? 1 : 0,
+                    updatedBy,
+                ],
+            );
+            const policy = await getBusinessOsUserPolicy(tenantId, userId);
+            res.status(201).json({ success: true, policy });
+        } catch (error) {
+            res.status(500).json({ success: false, error: error.message });
+        }
+    });
+
+    app.get('/api/business-os/tenants/:tenantId/users/:userId/integrations/connections', async (req, res) => {
+        try {
+            const tenantId = normalizeTenantId(req.params.tenantId);
+            const userId = normalizeBusinessOsUserId(req.params.userId);
+            if (!tenantId || !userId) return res.status(400).json({ success: false, error: 'tenantId oder userId ist ungültig.' });
+            const rows = await dbAll(
+                `SELECT *
+                 FROM integration_connections
+                 WHERE tenant_id = ? AND user_id = ?
+                 ORDER BY provider ASC`,
+                [tenantId, userId],
+            );
+            res.json({
+                success: true,
+                migrationVersion: BUSINESS_OS_PHASE4_MIGRATION_VERSION,
+                schemaMigrationVersion: BUSINESS_OS_PHASE4_MIGRATION_VERSION,
+                connections: rows.map(mapIntegrationConnection),
+            });
+        } catch (error) {
+            res.status(500).json({ success: false, error: error.message });
+        }
+    });
+
+    app.post('/api/business-os/tenants/:tenantId/users/:userId/integrations/connections', async (req, res) => {
+        try {
+            const tenantId = normalizeTenantId(req.params.tenantId);
+            const userId = normalizeBusinessOsUserId(req.params.userId);
+            if (!tenantId || !userId) return res.status(400).json({ success: false, error: 'tenantId oder userId ist ungültig.' });
+            const provider = normalizeIntegrationProvider(req.body?.provider);
+            if (!provider) return res.status(400).json({ success: false, error: `provider muss einer der Werte ${INTEGRATION_PROVIDERS.join(', ')} sein.` });
+            const status = ['inactive', 'active', 'error', 'disabled'].includes(req.body?.status) ? req.body.status : 'inactive';
+            const config = normalizeIntegrationConfig(req.body?.config || {});
+            if (typeof config.webhookKey === 'string' && config.webhookKey.trim()) {
+                config.webhookKeyHash = hashValue(config.webhookKey.trim());
+                delete config.webhookKey;
+            }
+            const secretInput = normalizeIntegrationSecretInput(req.body?.secret);
+            const encrypted = secretInput ? encryptIntegrationSecret(secretInput) : null;
+            const createdBy = (req.dashboardActor || req.body?.createdBy || 'system').toString().slice(0, 120);
+            await dbRun(
+                `INSERT INTO integration_connections
+                    (tenant_id, user_id, provider, status, config_json, secret_ciphertext, secret_nonce, created_by, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                 ON CONFLICT(tenant_id, user_id, provider)
+                 DO UPDATE SET
+                    status = excluded.status,
+                    config_json = excluded.config_json,
+                    secret_ciphertext = COALESCE(excluded.secret_ciphertext, integration_connections.secret_ciphertext),
+                    secret_nonce = COALESCE(excluded.secret_nonce, integration_connections.secret_nonce),
+                    created_by = excluded.created_by,
+                    updated_at = CURRENT_TIMESTAMP`,
+                [
+                    tenantId,
+                    userId,
+                    provider,
+                    status,
+                    JSON.stringify(config),
+                    encrypted?.ciphertext || null,
+                    encrypted?.nonce || null,
+                    createdBy,
+                ],
+            );
+            const row = await dbGet(
+                `SELECT *
+                 FROM integration_connections
+                 WHERE tenant_id = ? AND user_id = ? AND provider = ?`,
+                [tenantId, userId, provider],
+            );
+            res.status(201).json({ success: true, connection: mapIntegrationConnection(row) });
+        } catch (error) {
+            res.status(500).json({ success: false, error: error.message });
+        }
+    });
+
+    app.post('/api/business-os/tenants/:tenantId/users/:userId/integrations/events', async (req, res) => {
+        try {
+            const tenantId = normalizeTenantId(req.params.tenantId);
+            const userId = normalizeBusinessOsUserId(req.params.userId);
+            if (!tenantId || !userId) return res.status(400).json({ success: false, error: 'tenantId oder userId ist ungültig.' });
+            const provider = normalizeIntegrationProvider(req.body?.provider);
+            if (!provider) return res.status(400).json({ success: false, error: 'provider ist ungültig.' });
+            const connection = await dbGet(
+                `SELECT *
+                 FROM integration_connections
+                 WHERE tenant_id = ? AND user_id = ? AND provider = ?`,
+                [tenantId, userId, provider],
+            );
+            if (!connection) return res.status(404).json({ success: false, error: 'Integration-Connection wurde nicht gefunden.' });
+            if (connection.status === 'disabled') return res.status(409).json({ success: false, error: 'Integration ist deaktiviert.' });
+            const payload = req.body?.payload && typeof req.body.payload === 'object' && !Array.isArray(req.body.payload)
+                ? req.body.payload
+                : {};
+            const normalized = integrationEventFromPayload(provider, payload);
+            const created = await createIntegrationEvent({
+                connection,
+                tenantId,
+                userId,
+                provider,
+                sourceEventId: normalized.sourceEventId,
+                eventType: normalized.eventType,
+                payload,
+            });
+            if (created.duplicate) {
+                return res.status(202).json({
+                    success: true,
+                    duplicate: true,
+                    eventId: created.id,
+                    status: 'duplicate',
+                    message: 'Event wurde bereits verarbeitet.',
+                });
+            }
+            const processed = await processIntegrationEventRecord(created.id);
+            res.status(201).json({ success: true, duplicate: false, eventId: created.id, ...processed });
+        } catch (error) {
+            if (Number(error?.statusCode) >= 400) {
+                return res.status(Number(error.statusCode)).json({ success: false, error: error.message });
+            }
+            res.status(500).json({ success: false, error: error.message });
+        }
+    });
+
+    app.post('/api/business-os/integrations/webhooks/:provider/:tenantId/:userId', async (req, res) => {
+        try {
+            const provider = normalizeIntegrationProvider(req.params.provider);
+            const tenantId = normalizeTenantId(req.params.tenantId);
+            const userId = normalizeBusinessOsUserId(req.params.userId);
+            if (!provider || !tenantId || !userId) return res.status(400).json({ success: false, error: 'provider, tenantId oder userId ist ungültig.' });
+            const connection = await dbGet(
+                `SELECT *
+                 FROM integration_connections
+                 WHERE tenant_id = ? AND user_id = ? AND provider = ?`,
+                [tenantId, userId, provider],
+            );
+            if (!connection) return res.status(404).json({ success: false, error: 'Webhook-Connection wurde nicht gefunden.' });
+            if (connection.status !== 'active') return res.status(409).json({ success: false, error: 'Webhook-Connection ist nicht aktiv.' });
+            const config = parseJsonObjectOrEmpty(connection.config_json);
+            const suppliedWebhookKey = String(req.get('x-business-os-webhook-key') || '').trim();
+            if (config.webhookKeyHash && hashValue(suppliedWebhookKey) !== String(config.webhookKeyHash)) {
+                return res.status(403).json({ success: false, error: 'Webhook-Key ist ungültig.' });
+            }
+            const payload = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+            const normalized = integrationEventFromPayload(provider, payload);
+            const created = await createIntegrationEvent({
+                connection,
+                tenantId,
+                userId,
+                provider,
+                sourceEventId: normalized.sourceEventId,
+                eventType: normalized.eventType,
+                payload,
+            });
+            if (created.duplicate) {
+                return res.status(202).json({ success: true, duplicate: true, eventId: created.id, status: 'duplicate' });
+            }
+            const processed = await processIntegrationEventRecord(created.id);
+            res.status(201).json({ success: true, duplicate: false, eventId: created.id, ...processed });
+        } catch (error) {
+            res.status(500).json({ success: false, error: error.message });
+        }
+    });
+
+    app.get('/api/business-os/tenants/:tenantId/integrations/health', async (req, res) => {
+        try {
+            const tenantId = normalizeTenantId(req.params.tenantId);
+            if (!tenantId) return res.status(400).json({ success: false, error: 'tenantId ist ungültig.' });
+            const connectionRows = await dbAll(
+                `SELECT provider, status, COUNT(*) AS count
+                 FROM integration_connections
+                 WHERE tenant_id = ?
+                 GROUP BY provider, status`,
+                [tenantId],
+            );
+            const eventRows = await dbAll(
+                `SELECT status, direction, COUNT(*) AS count
+                 FROM integration_events
+                 WHERE tenant_id = ?
+                   AND received_at >= datetime('now', '-7 day')
+                 GROUP BY status, direction`,
+                [tenantId],
+            );
+            const revenue = await dbGet(
+                `SELECT COALESCE(SUM(amount_cents), 0) AS revenue_cents,
+                        COUNT(*) AS attribution_count
+                 FROM business_revenue_attributions
+                 WHERE tenant_id = ?`,
+                [tenantId],
+            );
+            const outcomes = await dbGet(
+                `SELECT COUNT(*) AS outcome_count
+                 FROM business_experiment_outcomes
+                 WHERE tenant_id = ?`,
+                [tenantId],
+            );
+            const evidence = await dbGet(
+                `SELECT COUNT(*) AS evidence_count
+                 FROM mission_evidence_records
+                 WHERE tenant_id = ? AND evidence_type LIKE 'external-%'`,
+                [tenantId],
+            );
+            const policyDefaults = await dbGet(
+                `SELECT COUNT(*) AS customized_count
+                 FROM business_os_user_policies
+                 WHERE tenant_id = ?`,
+                [tenantId],
+            );
+            res.json({
+                success: true,
+                tenantId,
+                schemaMigrationVersion: BUSINESS_OS_PHASE4_MIGRATION_VERSION,
+                adapters: {
+                    generic_webhook: { supported: true, configured: true },
+                    stripe: { supported: true, configured: Boolean(stripe) && /^whsec_[A-Za-z0-9]+$/.test(process.env.STRIPE_WEBHOOK_SECRET || '') },
+                    crm: { supported: true, configured: Boolean(process.env.CRM_WEBHOOK_SHARED_SECRET || process.env.CRM_API_KEY) },
+                    outbound_email: {
+                        supported: true,
+                        configured: Boolean(process.env.BREVO_API_KEY && process.env.SENDER_EMAIL && process.env.SENDER_NAME),
+                    },
+                },
+                connections: connectionRows,
+                events7d: eventRows,
+                conversions: {
+                    externalEvidenceCount: Number(evidence?.evidence_count || 0),
+                    experimentOutcomeCount: Number(outcomes?.outcome_count || 0),
+                    revenueAttributionCount: Number(revenue?.attribution_count || 0),
+                    revenueCents: Number(revenue?.revenue_cents || 0),
+                },
+                policyDefaults: {
+                    requireExplicitConsent: true,
+                    requireSensitiveApproval: true,
+                    customizedUserPolicies: Number(policyDefaults?.customized_count || 0),
+                },
+            });
+        } catch (error) {
+            res.status(500).json({ success: false, error: error.message });
+        }
+    });
+
+    app.post('/api/business-os/tenants/:tenantId/users/:userId/integrations/outbound-actions', async (req, res) => {
+        try {
+            const tenantId = normalizeTenantId(req.params.tenantId);
+            const userId = normalizeBusinessOsUserId(req.params.userId);
+            if (!tenantId || !userId) return res.status(400).json({ success: false, error: 'tenantId oder userId ist ungültig.' });
+            const provider = normalizeIntegrationProvider(req.body?.provider);
+            const actionType = typeof req.body?.actionType === 'string' ? req.body.actionType.trim().toLowerCase() : '';
+            if (!provider) return res.status(400).json({ success: false, error: 'provider ist ungültig.' });
+            if (!actionType) return res.status(400).json({ success: false, error: 'actionType ist erforderlich.' });
+            const policy = await getBusinessOsUserPolicy(tenantId, userId);
+            if (policy.requireExplicitConsent && req.body?.consentGranted !== true) {
+                return res.status(409).json({ success: false, error: 'Explizite Zustimmung ist erforderlich.' });
+            }
+            const sensitiveAction = SENSITIVE_OUTBOUND_ACTIONS.has(actionType);
+            if (provider === 'outbound_email' && !policy.allowOutboundEmail) {
+                return res.status(409).json({ success: false, error: 'Outbound-E-Mail ist für diesen Benutzer standardmäßig deaktiviert.' });
+            }
+            if (actionType === 'contract' && !policy.allowContractActions) {
+                return res.status(409).json({ success: false, error: 'Vertragsaktionen sind ohne explizite Policy-Freigabe blockiert.' });
+            }
+            if (actionType === 'payment' && !policy.allowPaymentActions) {
+                return res.status(409).json({ success: false, error: 'Zahlungsaktionen sind ohne explizite Policy-Freigabe blockiert.' });
+            }
+            if (actionType === 'publishing' && !policy.allowPublishingActions) {
+                return res.status(409).json({ success: false, error: 'Publishing-Aktionen sind ohne explizite Policy-Freigabe blockiert.' });
+            }
+            if (sensitiveAction && policy.requireSensitiveApproval && !isDashboardAuthenticated(req)) {
+                return res.status(403).json({ success: false, error: 'Sensitive Aktionen erfordern eine authentifizierte Admin-Freigabe.' });
+            }
+            const connection = await dbGet(
+                `SELECT *
+                 FROM integration_connections
+                 WHERE tenant_id = ? AND user_id = ? AND provider = ?`,
+                [tenantId, userId, provider],
+            );
+            if (!connection) return res.status(404).json({ success: false, error: 'Integration-Connection wurde nicht gefunden.' });
+
+            const outboundPayload = {
+                actionType,
+                consentGranted: req.body?.consentGranted === true,
+                approvedBy: req.dashboardActor || req.body?.approvedBy || null,
+                payload: sanitizeMetadata(req.body?.payload || {}),
+            };
+            const created = await createIntegrationEvent({
+                connection,
+                tenantId,
+                userId,
+                provider,
+                sourceEventId: `outbound-${randomUUID()}`,
+                eventType: `outbound.${actionType}`,
+                direction: 'outbound',
+                payload: outboundPayload,
+            });
+            await dbRun(
+                `UPDATE integration_events
+                 SET status = 'blocked',
+                     processing_note = ?,
+                     processed_at = CURRENT_TIMESTAMP,
+                     updated_at = CURRENT_TIMESTAMP
+                 WHERE id = ?`,
+                ['Automatische Ausführung ist deaktiviert; Aktion erfordert manuelle, explizite Durchführung.', created.id],
+            );
+            return res.status(202).json({
+                success: true,
+                eventId: created.id,
+                status: 'blocked',
+                message: 'Aktion wurde protokolliert, aber nicht automatisch ausgeführt.',
+            });
+        } catch (error) {
             res.status(500).json({ success: false, error: error.message });
         }
     });

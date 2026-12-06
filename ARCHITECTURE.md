@@ -80,3 +80,24 @@ Die aktuelle Portal-Phase erweitert den bestehenden Phase-2-Flow ohne Architektu
 - **Outcome-Analytics** aus verifizierten Missionen/Evidence/Outcomes: Completion-Rate, Evidence-Coverage, durchschnittliche Time-to-Completion und verifizierter, DNA-attribuierter Umsatz je Business-DNA-Version.
 - **CRM-/Integrationspfad mit idempotenter Ingestion** für extern verifizierte Outcomes über tenant-gebundene Webhook-Keys; Ereignisse werden als Business-Webhook-Events protokolliert.
 - **Sicherheitsgrenze bleibt aktiv:** keine unbeaufsichtigten sensiblen Aktionen durch Webhook-Ingestion (nur persistente Erfassung/Audit, kein Auto-Payout/Auto-Checkout/Auto-Post).
+
+## Autonomous Business OS: Phase 4 (Controlled Integration Hub & Outcome Operations)
+
+Phase 4 erweitert den Phase-3-Vertikalschnitt ohne Architekturwechsel und führt einen kontrollierten Integrationskern mit Migration **24** ein:
+
+- **Per-User Integration Connections (tenant-isoliert):**
+  - Provider: `generic_webhook`, `stripe`, `crm`, `outbound_email`
+  - Konfigurationsstatus (`inactive|active|error|disabled`) pro Tenant/User/Provider
+  - Secrets werden verschlüsselt gespeichert (AES-GCM) und in API-Antworten konsequent maskiert.
+- **Replay-sichere Event-Ledger-Verarbeitung:**
+  - Jede Ingestion schreibt ein Ledger-Event mit Dedupe-Key und Payload-Hash.
+  - Duplikate werden erkannt und nicht erneut verarbeitet.
+- **Outcome-Konvertierung aus verifizierten externen Ereignissen:**
+  - Verifizierte Events erzeugen Evidence-Einträge, Experiment-Outcomes und Revenue-Attribution.
+  - Nicht verifizierte Events bleiben auditierbar, aber ohne operative Konvertierung.
+- **Integration Health Dashboard (API):**
+  - Adapterbereitschaft, Event-Status (7 Tage), Konvertierungszähler und Revenue-Rollup.
+- **Sensible Outbound-Actions mit Safe Defaults:**
+  - Default: explizite Zustimmung + explizite Admin-Freigabe erforderlich.
+  - Kein unbeaufsichtigtes Contract-/Payment-/Publishing-Verhalten.
+  - Outbound-Actions werden protokolliert, aber nicht autonom ausgeführt.

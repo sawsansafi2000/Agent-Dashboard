@@ -321,7 +321,7 @@
 
             <section id="business-os">
                 <div class="section-heading">
-                    <div><h2>Natur Vitale Autonomous Business OS (Phase 1)</h2><p>Tenant-DNA, sichere Missionen, Evidence und explizite Next-Action-Freigaben</p></div>
+                    <div><h2>Natur Vitale Autonomous Business OS (Phase 4)</h2><p>Tenant-DNA, sichere Missionen, controlled Integration Hub, Outcome-Revenue-Konvertierung und Policy-Gates</p></div>
                     <button class="button ghost" id="business-os-refresh" type="button">Business-OS laden</button>
                 </div>
                 <div class="main-grid">
@@ -344,9 +344,10 @@
                     </article>
                     <article class="card">
                         <div class="card-header">
-                            <div><h3 class="card-title">Audit-Mapping &amp; Missionsstatus</h3><p class="card-description">Capabilities: DNA · Evidence Engine · Governed Autonomy · Demand Validation · Outcome Analytics · Command Center · AI Orchestrator · Agent Teams · Integration Hub</p></div>
+                            <div><h3 class="card-title">Audit-Mapping, Integration-Health &amp; Missionsstatus</h3><p class="card-description">Capabilities: DNA · Evidence Engine · Governed Autonomy · Demand Validation · Outcome Analytics · Command Center · AI Orchestrator · Agent Teams · Integration Hub</p></div>
                         </div>
                         <div class="queue-list" id="business-os-map-list"><div class="empty-state">Audit-Mapping wird geladen …</div></div>
+                        <div class="queue-list" id="business-os-health-list"><div class="empty-state">Integration-Health wird geladen …</div></div>
                         <div class="queue-list" id="business-os-mission-list"><div class="empty-state">Missionsstatus wird geladen …</div></div>
                     </article>
                 </div>
@@ -737,11 +738,13 @@
     async function loadBusinessOs() {
         const tenantId = $('#business-os-tenant').value.trim().toLowerCase();
         const mapList = $('#business-os-map-list');
+        const healthList = $('#business-os-health-list');
         const missionList = $('#business-os-mission-list');
         try {
-            const [audit, missionData] = await Promise.all([
+            const [audit, missionData, health] = await Promise.all([
                 api('/api/business-os/audit-map'),
                 api(`/api/business-os/tenants/${encodeURIComponent(tenantId)}/missions`),
+                api(`/api/business-os/tenants/${encodeURIComponent(tenantId)}/integrations/health`),
             ]);
             const map = Array.isArray(audit.map) ? audit.map : [];
             mapList.innerHTML = map.length ? map.map((item) => `
@@ -750,6 +753,16 @@
                     <p class="queue-content"><strong>Bestehend:</strong> ${escapeHtml((item.existing || []).join(', '))}</p>
                     <p class="queue-content"><strong>Gap:</strong> ${escapeHtml(item.gap || '')}</p>
                 </article>`).join('') : '<div class="empty-state">Kein Audit-Mapping verfügbar.</div>';
+            const conversions = health?.conversions || {};
+            const events7d = Array.isArray(health?.events7d) ? health.events7d : [];
+            const adapters = health?.adapters || {};
+            healthList.innerHTML = `
+                <article class="queue-item">
+                    <div class="queue-meta"><strong>Integration Health</strong><span class="pill neutral">Schema v${escapeHtml(health?.schemaMigrationVersion || 'n/a')}</span></div>
+                    <p class="queue-content"><strong>Konvertierungen:</strong> Evidence ${escapeHtml(conversions.externalEvidenceCount || 0)} · Outcomes ${escapeHtml(conversions.experimentOutcomeCount || 0)} · Revenue ${(Number(conversions.revenueCents || 0) / 100).toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })}</p>
+                    <p class="queue-content"><strong>Adapter:</strong> Generic ${adapters.generic_webhook?.configured ? 'ready' : 'off'} · Stripe ${adapters.stripe?.configured ? 'ready' : 'off'} · CRM ${adapters.crm?.configured ? 'ready' : 'off'} · E-Mail ${adapters.outbound_email?.configured ? 'ready' : 'off'}</p>
+                    <p class="queue-content"><strong>Events (7d):</strong> ${escapeHtml(events7d.map((item) => `${item.status}/${item.direction}: ${item.count}`).join(' · ') || 'keine')}</p>
+                </article>`;
             const missions = Array.isArray(missionData.missions) ? missionData.missions : [];
             missionList.innerHTML = missions.length ? missions.slice(0, 8).map((mission) => `
                 <article class="queue-item">
@@ -761,6 +774,7 @@
             setNotice($('#business-os-notice'), '');
         } catch (error) {
             mapList.innerHTML = '<div class="empty-state">Business-OS-Audit konnte nicht geladen werden.</div>';
+            healthList.innerHTML = '<div class="empty-state">Integration-Health konnte nicht geladen werden.</div>';
             missionList.innerHTML = '<div class="empty-state">Business-OS-Missionen konnten nicht geladen werden.</div>';
             setNotice($('#business-os-notice'), error.message, 'error');
         }
