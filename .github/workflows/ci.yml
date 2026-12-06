@@ -67,6 +67,9 @@ jobs:
             --mount type=bind,src=/opt/agent-dashboard/.env,dst=/host.env,readonly \
             --entrypoint cat nv-agenten:latest /host.env > "$env_file"
           chmod 600 "$env_file"
+          deploy_compose=$(mktemp)
+          trap 'rm -f "$env_file" "$deploy_compose"' EXIT
+          sed "s|      - \\.env|      - $env_file|" /opt/agent-dashboard/compose.yaml > "$deploy_compose"
           docker build -f - -t nv-agenten:latest /opt/agent-dashboard <<'DOCKERFILE'
           FROM nv-agenten:latest
           USER root
@@ -78,7 +81,7 @@ jobs:
           USER node
           DOCKERFILE
           docker compose --project-directory /opt/agent-dashboard --env-file "$env_file" \
-            -f /opt/agent-dashboard/compose.yaml up -d --no-build --force-recreate app portal portal-backup
+            -f "$deploy_compose" up -d --no-build --force-recreate app portal portal-backup
           for attempt in $(seq 1 12); do
             if curl --fail --silent https://naturvitale.tech/live >/dev/null \
               && curl --fail --silent https://naturvitale.tech/ready >/dev/null; then
