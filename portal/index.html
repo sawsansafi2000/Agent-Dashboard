@@ -355,6 +355,30 @@
                 <article class="card"><h3>Autonomie-Auditlog</h3><div id="autonomy-audit-log"></div></article>
                 <article class="card"><h3>Priorisierte nächste Missionen</h3><div id="autonomy-missions"></div></article>
                 <article class="card"><h3>Freigaben für externe Aktionen</h3><div id="autonomy-approvals"></div></article>
+                <article class="card">
+                    <h3>Business DNA · Unternehmensprofil & Ziele</h3>
+                    <form id="autonomy-business-dna-form" class="studio-form-grid">
+                        <label>Tenant-ID<input id="autonomy-business-tenant-id" maxlength="80" placeholder="z. B. tenant-1"></label>
+                        <label>Version-Label<input id="autonomy-business-dna-label" maxlength="120" placeholder="z. B. Q4-Strategie"></label>
+                        <label>Unternehmensprofil<textarea id="autonomy-business-company-profile" maxlength="1200" placeholder="Was ist das Angebot, welche Grenzen gelten?"></textarea></label>
+                        <label>Ziele (eine Zeile pro Ziel)<textarea id="autonomy-business-goals" maxlength="2000" placeholder="Pilot mit 3 Kunden validieren&#10;Wiederholbare Angebotsroutine aufsetzen"></textarea></label>
+                        <button type="submit">DNA-Version speichern</button>
+                    </form>
+                    <div class="notice" id="autonomy-business-notice" role="status" aria-live="polite"></div>
+                </article>
+                <article class="card"><h3>Business DNA · Versionshistorie</h3><div id="autonomy-business-dna-versions"></div></article>
+                <article class="card">
+                    <h3>Governed Mission erstellen</h3>
+                    <form id="autonomy-business-mission-form" class="studio-form-grid">
+                        <label>DNA-Version<select id="autonomy-business-dna-version-id"></select></label>
+                        <label>Missionstitel<input id="autonomy-business-mission-title" maxlength="160" placeholder="z. B. Demand Validation Sprint"></label>
+                        <label>Ziel & Rahmen<textarea id="autonomy-business-mission-objective" maxlength="2000" placeholder="Messbares Ziel, Scope, klare Grenzen."></textarea></label>
+                        <label>Safe Task Command<input id="autonomy-business-safe-task-command" maxlength="4000" placeholder="/local status"></label>
+                        <button type="submit">Mission anlegen</button>
+                    </form>
+                </article>
+                <article class="card"><h3>Governed Mission Flow</h3><div id="autonomy-business-missions"></div></article>
+                <article class="card"><h3>Evidence & Approvals</h3><div id="autonomy-business-evidence"></div><div id="autonomy-business-approval-log"></div></article>
                 <article class="card"><h3>Lernende Vorschläge</h3><div id="autonomy-suggestions"></div></article>
             </section>
             <div class="studio-module" data-module="ideas" hidden>
@@ -1136,6 +1160,14 @@
             suggestions: [],
             missions: [],
             approvals: [],
+            businessOs: {
+                tenantId: '',
+                versions: [],
+                missions: [],
+                selectedMissionId: null,
+                selectedMissionEvidence: [],
+                selectedMissionApprovals: [],
+            },
         };
         const autonomyActionLabels = {
             publishing: 'Publishing',
@@ -1180,6 +1212,58 @@
         function renderAutonomyApprovals(items) {
             if (!items.length) return '<p>Keine ausstehenden externen Freigaben.</p>';
             return items.map(item => `<article class="card"><span class="eyebrow">${escapeHtml(item.status)}</span><h3>${escapeHtml(item.actionType)}</h3><p>${escapeHtml(item.prompt)}</p><div class="guide-controls">${item.status === 'pending' ? `<button type="button" data-autonomy-approval="${item.id}" data-autonomy-decision="approve">Freigeben</button><button class="secondary" type="button" data-autonomy-approval="${item.id}" data-autonomy-decision="reject">Ablehnen</button>` : '<span>Entschieden</span>'}</div></article>`).join('');
+        }
+
+        function renderBusinessDnaVersions(items) {
+            if (!items.length) return '<p>Noch keine DNA-Version vorhanden.</p>';
+            return items.map(item => {
+                const goals = Array.isArray(item.dna?.goals) ? item.dna.goals : [];
+                return `<article class="card"><span class="eyebrow">v${Number(item.versionNumber)} · ${new Date(item.createdAt).toLocaleString('de-DE')}</span><h3>${escapeHtml(item.label)}</h3><p>${escapeHtml(item.dna?.companyProfile || '')}</p>${goals.length ? `<p><strong>Ziele:</strong> ${goals.map(goal => escapeHtml(goal)).join(' · ')}</p>` : ''}</article>`;
+            }).join('');
+        }
+
+        function renderBusinessMissions(items) {
+            if (!items.length) return '<p>Noch keine governed Missions für diesen Tenant.</p>';
+            return items.map(item => {
+                const approvalButtons = item.nextActionStatus === 'pending'
+                    && (item.nextActionType === 'approve_execution' || item.nextActionType === 'approve_completion')
+                    ? `<button type="button" data-business-mission-action="approve" data-business-mission-id="${item.id}">Nächste Aktion freigeben</button>
+                       <button class="secondary" type="button" data-business-mission-action="reject" data-business-mission-id="${item.id}">Ablehnen</button>`
+                    : '';
+                const executeButton = item.status === 'approved_for_execution'
+                    && item.nextActionType === 'approve_execution'
+                    && item.nextActionStatus === 'completed'
+                    ? `<button type="button" data-business-mission-action="execute" data-business-mission-id="${item.id}">Safe Task ausführen</button>`
+                    : '';
+                const evidenceButton = `<button class="secondary" type="button" data-business-mission-action="inspect" data-business-mission-id="${item.id}">Evidence & Approvals</button>`;
+                const evidenceForm = (item.status === 'awaiting_evidence' || item.status === 'awaiting_completion_approval')
+                    ? `<form data-business-evidence-form="${item.id}" class="studio-form-grid">
+                        <label>Evidence-Typ<input data-business-evidence-field="type" maxlength="40" placeholder="proof-note"></label>
+                        <label>Zusammenfassung<textarea data-business-evidence-field="summary" maxlength="1000" placeholder="Welche überprüfbare Evidence liegt vor?"></textarea></label>
+                        <label>Payload (JSON)<textarea data-business-evidence-field="payload" maxlength="4000" placeholder='{"source":"portal","check":"ok"}'></textarea></label>
+                        <button type="submit">Evidence erfassen</button>
+                    </form>`
+                    : '';
+                return `<article class="card">
+                    <span class="eyebrow">#${item.id} · ${escapeHtml(item.status)} · next: ${escapeHtml(item.nextActionType)} (${escapeHtml(item.nextActionStatus)})</span>
+                    <h3>${escapeHtml(item.title)}</h3>
+                    <p>${escapeHtml(item.objective)}</p>
+                    <p><strong>Safe Task:</strong> <code>${escapeHtml(item.safeTaskCommand)}</code></p>
+                    <p><strong>Evidence:</strong> ${Number(item.evidenceCount)} · <strong>Approvals:</strong> ${Number(item.approvalCount)}</p>
+                    <div class="guide-controls">${approvalButtons}${executeButton}${evidenceButton}</div>
+                    ${evidenceForm}
+                </article>`;
+            }).join('');
+        }
+
+        function renderBusinessEvidence(items) {
+            if (!items.length) return '<p>Keine Evidence für die ausgewählte Mission.</p>';
+            return items.map(item => `<p><strong>${new Date(item.createdAt).toLocaleString('de-DE')}</strong> · ${escapeHtml(item.evidenceType)} · ${escapeHtml(item.summary)}</p>`).join('');
+        }
+
+        function renderBusinessApprovalLog(items) {
+            if (!items.length) return '<p>Keine Approval-Historie für die ausgewählte Mission.</p>';
+            return items.map(item => `<p><strong>${new Date(item.createdAt).toLocaleString('de-DE')}</strong> · ${escapeHtml(item.actionType)} · ${escapeHtml(item.decision)}${item.note ? ` · ${escapeHtml(item.note)}` : ''}</p>`).join('');
         }
 
         function renderAutonomyPolicies(items) {
@@ -1243,6 +1327,12 @@
         async function refreshAutonomy() {
             const state = await api('/api/autonomy/state');
             autonomyState = state;
+            autonomyState.businessOs = {
+                selectedMissionId: autonomyState.businessOs?.selectedMissionId || null,
+                selectedMissionEvidence: autonomyState.businessOs?.selectedMissionEvidence || [],
+                selectedMissionApprovals: autonomyState.businessOs?.selectedMissionApprovals || [],
+                ...(state.businessOs || {}),
+            };
             const profile = state.profile?.profile || {};
             $('#autonomy-level').value = state.profile?.autonomyLevel || 'assist';
             $('#autonomy-focus-topic').value = profile.focusTopic || '';
@@ -1259,6 +1349,64 @@
             $('#autonomy-missions').innerHTML = renderAutonomyMissions(state.missions || []);
             $('#autonomy-approvals').innerHTML = renderAutonomyApprovals(state.approvals || []);
             $('#autonomy-suggestions').innerHTML = renderAutonomySuggestions(state.suggestions || []);
+            const tenantId = autonomyState.businessOs?.tenantId || '';
+            if ($('#autonomy-business-tenant-id').value.trim() === '') {
+                $('#autonomy-business-tenant-id').value = tenantId;
+            }
+            $('#autonomy-business-dna-versions').innerHTML = renderBusinessDnaVersions(autonomyState.businessOs?.versions || []);
+            $('#autonomy-business-missions').innerHTML = renderBusinessMissions(autonomyState.businessOs?.missions || []);
+            const dnaSelect = $('#autonomy-business-dna-version-id');
+            const versions = autonomyState.businessOs?.versions || [];
+            const currentValue = dnaSelect.value;
+            dnaSelect.innerHTML = versions.length
+                ? versions.map(item => `<option value="${item.id}">v${Number(item.versionNumber)} · ${escapeHtml(item.label)}</option>`).join('')
+                : '<option value="">Keine DNA-Version</option>';
+            if (versions.length) {
+                dnaSelect.value = versions.some(item => String(item.id) === currentValue) ? currentValue : String(versions[0].id);
+            }
+            $('#autonomy-business-evidence').innerHTML = renderBusinessEvidence(autonomyState.businessOs?.selectedMissionEvidence || []);
+            $('#autonomy-business-approval-log').innerHTML = renderBusinessApprovalLog(autonomyState.businessOs?.selectedMissionApprovals || []);
+        }
+
+        function showBusinessNotice(message, ok = false) {
+            $('#autonomy-business-notice').textContent = message;
+            $('#autonomy-business-notice').className = ok ? 'notice ok' : 'notice';
+        }
+
+        async function refreshBusinessOs(tenantIdInput) {
+            const tenantId = (tenantIdInput || '').trim().toLowerCase();
+            if (!tenantId) throw new Error('Bitte gib eine gültige Tenant-ID ein.');
+            const [versionsPayload, missionsPayload] = await Promise.all([
+                api(`/api/autonomy/business-os/tenants/${encodeURIComponent(tenantId)}/business-dna/versions`),
+                api(`/api/autonomy/business-os/tenants/${encodeURIComponent(tenantId)}/missions`),
+            ]);
+            autonomyState.businessOs = {
+                ...(autonomyState.businessOs || {}),
+                tenantId,
+                versions: versionsPayload.versions || [],
+                missions: missionsPayload.missions || [],
+            };
+            $('#autonomy-business-dna-versions').innerHTML = renderBusinessDnaVersions(autonomyState.businessOs.versions);
+            $('#autonomy-business-missions').innerHTML = renderBusinessMissions(autonomyState.businessOs.missions);
+            const dnaSelect = $('#autonomy-business-dna-version-id');
+            dnaSelect.innerHTML = autonomyState.businessOs.versions.length
+                ? autonomyState.businessOs.versions.map(item => `<option value="${item.id}">v${Number(item.versionNumber)} · ${escapeHtml(item.label)}</option>`).join('')
+                : '<option value="">Keine DNA-Version</option>';
+        }
+
+        async function loadBusinessMissionDetails(missionId) {
+            const [evidencePayload, approvalsPayload] = await Promise.all([
+                api(`/api/autonomy/business-os/missions/${missionId}/evidence`),
+                api(`/api/autonomy/business-os/missions/${missionId}/approvals`),
+            ]);
+            autonomyState.businessOs = {
+                ...(autonomyState.businessOs || {}),
+                selectedMissionId: missionId,
+                selectedMissionEvidence: evidencePayload.evidence || [],
+                selectedMissionApprovals: approvalsPayload.approvals || [],
+            };
+            $('#autonomy-business-evidence').innerHTML = renderBusinessEvidence(autonomyState.businessOs.selectedMissionEvidence);
+            $('#autonomy-business-approval-log').innerHTML = renderBusinessApprovalLog(autonomyState.businessOs.selectedMissionApprovals);
         }
 
         async function requestAutonomySuggestions(contextType, formData) {
@@ -1995,6 +2143,115 @@
                     button.disabled = false;
                 }
             };
+            $('#autonomy-business-dna-form').onsubmit = async event => {
+                event.preventDefault();
+                const tenantId = $('#autonomy-business-tenant-id').value.trim().toLowerCase();
+                const goals = $('#autonomy-business-goals').value.split('\n').map(item => item.trim()).filter(Boolean).slice(0, 20);
+                const payload = {
+                    companyProfile: $('#autonomy-business-company-profile').value.trim(),
+                    goals,
+                    source: 'portal-autonomy',
+                };
+                const label = $('#autonomy-business-dna-label').value.trim();
+                try {
+                    await api(`/api/autonomy/business-os/tenants/${encodeURIComponent(tenantId)}/business-dna/versions`, {
+                        method: 'POST',
+                        body: JSON.stringify({ label, dna: payload }),
+                    });
+                    showBusinessNotice('Business DNA Version gespeichert.', true);
+                    await refreshBusinessOs(tenantId);
+                } catch (error) {
+                    showBusinessNotice(error.message, false);
+                }
+            };
+            $('#autonomy-business-mission-form').onsubmit = async event => {
+                event.preventDefault();
+                const tenantId = $('#autonomy-business-tenant-id').value.trim().toLowerCase();
+                const businessDnaVersionId = Number($('#autonomy-business-dna-version-id').value || 0);
+                try {
+                    await api('/api/autonomy/business-os/missions', {
+                        method: 'POST',
+                        body: JSON.stringify({
+                            tenantId,
+                            businessDnaVersionId,
+                            title: $('#autonomy-business-mission-title').value.trim(),
+                            objective: $('#autonomy-business-mission-objective').value.trim(),
+                            safeTaskCommand: $('#autonomy-business-safe-task-command').value.trim(),
+                        }),
+                    });
+                    showBusinessNotice('Governed Mission erstellt.', true);
+                    await refreshBusinessOs(tenantId);
+                } catch (error) {
+                    showBusinessNotice(error.message, false);
+                }
+            };
+            $('#autonomy-business-missions').onclick = async event => {
+                const button = event.target.closest('[data-business-mission-action]');
+                if (!button) return;
+                const missionId = Number(button.dataset.businessMissionId);
+                const action = button.dataset.businessMissionAction;
+                button.disabled = true;
+                try {
+                    if (action === 'approve' || action === 'reject') {
+                        await api(`/api/autonomy/business-os/missions/${missionId}/approvals`, {
+                            method: 'POST',
+                            body: JSON.stringify({ decision: action === 'approve' ? 'approve' : 'reject' }),
+                        });
+                        showBusinessNotice(`Mission ${action === 'approve' ? 'freigegeben' : 'abgelehnt'}.`, true);
+                        await refreshBusinessOs($('#autonomy-business-tenant-id').value.trim().toLowerCase());
+                    } else if (action === 'execute') {
+                        await api(`/api/autonomy/business-os/missions/${missionId}/execute-safe-task`, { method: 'POST', body: JSON.stringify({}) });
+                        showBusinessNotice('Safe Task ausgeführt. Evidence erforderlich.', true);
+                        await refreshBusinessOs($('#autonomy-business-tenant-id').value.trim().toLowerCase());
+                    } else if (action === 'inspect') {
+                        await loadBusinessMissionDetails(missionId);
+                        showBusinessNotice(`Evidence & Approvals für Mission #${missionId} geladen.`, true);
+                    }
+                } catch (error) {
+                    showBusinessNotice(error.message, false);
+                    button.disabled = false;
+                }
+            };
+            $('#autonomy-business-missions').onsubmit = async event => {
+                const form = event.target.closest('[data-business-evidence-form]');
+                if (!form) return;
+                event.preventDefault();
+                const missionId = Number(form.dataset.businessEvidenceForm);
+                const type = form.querySelector('[data-business-evidence-field="type"]').value.trim();
+                const summary = form.querySelector('[data-business-evidence-field="summary"]').value.trim();
+                const payloadRaw = form.querySelector('[data-business-evidence-field="payload"]').value.trim();
+                let payload = {};
+                if (payloadRaw) {
+                    try {
+                        payload = JSON.parse(payloadRaw);
+                    } catch {
+                        showBusinessNotice('Payload muss valides JSON sein.', false);
+                        return;
+                    }
+                }
+                try {
+                    await api(`/api/autonomy/business-os/missions/${missionId}/evidence`, {
+                        method: 'POST',
+                        body: JSON.stringify({ evidenceType: type, summary, payload }),
+                    });
+                    showBusinessNotice('Evidence gespeichert. Abschlussfreigabe erforderlich.', true);
+                    await refreshBusinessOs($('#autonomy-business-tenant-id').value.trim().toLowerCase());
+                    await loadBusinessMissionDetails(missionId);
+                } catch (error) {
+                    showBusinessNotice(error.message, false);
+                }
+            };
+            $('#autonomy-business-tenant-id').onchange = async () => {
+                try {
+                    await refreshBusinessOs($('#autonomy-business-tenant-id').value);
+                    showBusinessNotice('Tenant-Daten geladen.', true);
+                } catch (error) {
+                    showBusinessNotice(error.message, false);
+                }
+            };
+            if (!$('#autonomy-business-safe-task-command').value) {
+                $('#autonomy-business-safe-task-command').value = '/local status';
+            }
             $('#idea-suggest').onclick = async () => {
                 try {
                     await requestAutonomySuggestions('idea-form', {

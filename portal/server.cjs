@@ -16,6 +16,7 @@ const { getStripeProducts } = require('../src/stripeCatalog.cjs');
 const socialAutomation = require('./socialAutomation.cjs');
 const userWorkspace = require('./userWorkspace.cjs');
 const autonomyEngine = require('./autonomyEngine.cjs');
+const { parseLocalTaskCommand, executeLocalTaskCommand, LocalTaskInputError } = require('../src/localTaskExecutor.cjs');
 
 const scrypt = promisify(crypto.scrypt);
 const app = express();
@@ -78,6 +79,8 @@ const AUTONOMY_HIGH_CONFIDENCE_MIN = 0.85;
 const AUTONOMY_ACTION_TYPES = new Set(autonomyEngine.ACTION_TYPES || ['publishing', 'marketing', 'external_contact', 'payment', 'code_change', 'deployment']);
 const PAYMENT_SCOPE_BLOCKLIST = /\b(payout|auszahlung|bank(\s|-)?transfer|wire|iban|swift)\b/i;
 const AUTONOMY_CONTROL_CHECK_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const MAX_PORTAL_BUSINESS_DNA_BYTES = 48_000;
+const PORTAL_BUSINESS_SAFE_TASK_OPERATIONS = new Set(['status', 'draft', 'list', 'read']);
 const marketBenchmarkUrl = process.env.PORTAL_MARKET_DATA_URL?.trim() || '';
 const marketBenchmarkToken = process.env.PORTAL_MARKET_DATA_TOKEN?.trim() || '';
 const taxProfiles = parseTaxProfiles(process.env.PORTAL_TAX_PROFILES_JSON || '[]');
@@ -930,6 +933,142 @@ function parseJsonArray(value) {
     }
 }
 
+function parseJsonValue(value, fallback = null) {
+    try {
+        return JSON.parse(typeof value === 'string' ? value : 'null');
+    } catch {
+        return fallback;
+    }
+}
+
+function normalizePortalTenantId(value) {
+    const tenantId = typeof value === 'string' ? value.trim().toLowerCase() : '';
+    if (!/^[a-z0-9][a-z0-9_-]{1,79}$/.test(tenantId)) return null;
+    return tenantId;
+}
+
+function defaultPortalBusinessTenantId(userId) {
+    return `tenant-${userId}`;
+}
+
+function normalizePortalBusinessPayload(input) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+    const serialized = JSON.stringify(input);
+    if (Buffer.byteLength(serialized, 'utf8') > MAX_PORTAL_BUSINESS_DNA_BYTES) return null;
+    return input;
+}
+
+function normalizePortalMissionCommand(command) {
+    const safeCommand = typeof command === 'string' ? command.trim() : '';
+    if (!safeCommand || safeCommand.length > 4000) return null;
+    try {
+        const action = parseLocalTaskCommand(safeCommand);
+        if (!PORTAL_BUSINESS_SAFE_TASK_OPERATIONS.has(action.operation)) return null;
+    } catch {
+        return null;
+    }
+    return safeCommand;
+}
+
+function readPortalBusinessWorkspaceRoot() {
+    return process.env.PORTAL_WORKSPACE_ROOT || process.env.AGENT_WORKSPACE_ROOT || path.join(__dirname, '..');
+}
+
+function portalBusinessActor(req) {
+    const fallback = req.portalUser?.email || 'portal-user';
+    return String(fallback).slice(0, 120);
+}
+
+function mapPortalGovernedMission(row) {
+    return {
+        id: row.id,
+        tenantId: row.tenant_id,
+        businessDnaVersionId: row.business_dna_version_id,
+        title: row.title,
+        objective: row.objective,
+        safeTaskCommand: row.safe_task_command,
+        status: row.status,
+        nextActionType: row.next_action_type,
+        nextActionStatus: row.next_action_status,
+        executionResult: row.execution_result_json ? parseJsonValue(row.execution_result_json, row.execution_result_json) : null,
+        executionError: row.execution_error,
+        completedAt: row.completed_at || null,
+        createdBy: row.created_by,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+        evidenceCount: Number(row.evidence_count || 0),
+        approvalCount: Number(row.approval_count || 0),
+        pendingApprovalCount: Number(row.pending_approval_count || 0),
+    };
+}
+
+async function getPortalMissionForUser(userId, missionId) {
+    return get(
+        `SELECT mission.*,
+                (SELECT COUNT(*) FROM portal_mission_evidence_records AS evidence
+                 WHERE evidence.user_id = mission.user_id AND evidence.mission_id = mission.id) AS evidence_count,
+                (SELECT COUNT(*) FROM portal_mission_action_approvals AS approvals
+                 WHERE approvals.user_id = mission.user_id AND approvals.mission_id = mission.id) AS approval_count,
+                (SELECT COUNT(*) FROM portal_mission_action_approvals AS approvals
+                 WHERE approvals.user_id = mission.user_id AND approvals.mission_id = mission.id AND approvals.decision = 'approved') AS approved_count,
+                (SELECT COUNT(*) FROM portal_mission_action_approvals AS approvals
+                 WHERE approvals.user_id = mission.user_id AND approvals.mission_id = mission.id AND approvals.decision = 'rejected') AS rejected_count
+         FROM portal_governed_missions AS mission
+         WHERE mission.id = ? AND mission.user_id = ?`,
+        missionId,
+        userId,
+    );
+}
+
+async function listPortalBusinessDnaVersions(userId, tenantId) {
+    const versions = await all(
+        `SELECT id, tenant_id AS tenantId, version_number AS versionNumber, label, dna_json AS dnaJson,
+                created_by AS createdBy, created_at AS createdAt
+         FROM portal_business_dna_versions
+         WHERE user_id = ? AND tenant_id = ?
+         ORDER BY version_number DESC
+         LIMIT 40`,
+        userId,
+        tenantId,
+    );
+    return versions.map(item => ({
+        id: item.id,
+        tenantId: item.tenantId,
+        versionNumber: item.versionNumber,
+        label: item.label,
+        dna: parseJsonObject(item.dnaJson),
+        createdBy: item.createdBy,
+        createdAt: item.createdAt,
+    }));
+}
+
+async function listPortalGovernedMissions(userId, tenantId) {
+    const missions = await all(
+        `SELECT mission.*,
+                (SELECT COUNT(*) FROM portal_mission_evidence_records AS evidence
+                 WHERE evidence.user_id = mission.user_id AND evidence.mission_id = mission.id) AS evidence_count,
+                (SELECT COUNT(*) FROM portal_mission_action_approvals AS approvals
+                 WHERE approvals.user_id = mission.user_id AND approvals.mission_id = mission.id) AS approval_count,
+                CASE WHEN mission.next_action_status = 'pending' THEN 1 ELSE 0 END AS pending_approval_count
+         FROM portal_governed_missions AS mission
+         WHERE mission.user_id = ? AND mission.tenant_id = ?
+         ORDER BY mission.id DESC
+         LIMIT 100`,
+        userId,
+        tenantId,
+    );
+    return missions.map(mapPortalGovernedMission);
+}
+
+async function buildPortalBusinessOsSnapshot(userId, tenantIdInput) {
+    const tenantId = normalizePortalTenantId(tenantIdInput) || defaultPortalBusinessTenantId(userId);
+    const [versions, missions] = await Promise.all([
+        listPortalBusinessDnaVersions(userId, tenantId),
+        listPortalGovernedMissions(userId, tenantId),
+    ]);
+    return { tenantId, versions, missions };
+}
+
 function normalizeAutonomyActionType(value) {
     const type = String(value || '').trim().toLowerCase();
     return AUTONOMY_ACTION_TYPES.has(type) ? type : null;
@@ -1414,7 +1553,7 @@ async function saveAutonomySuggestions(userId, contextType, suggestions) {
 }
 
 async function buildAutonomyState(userId) {
-    const [profile, suggestions, missions, approvals, policies, emergencyStop, latestCheck, recentAudit] = await Promise.all([
+    const [profile, suggestions, missions, approvals, policies, emergencyStop, latestCheck, recentAudit, businessOs] = await Promise.all([
         getAutonomyProfile(userId),
         all(
             `SELECT id, context_type AS contextType, suggestion_json AS suggestionJson, status, feedback_note AS feedbackNote,
@@ -1448,6 +1587,7 @@ async function buildAutonomyState(userId) {
              LIMIT 80`,
             userId,
         ),
+        buildPortalBusinessOsSnapshot(userId, defaultPortalBusinessTenantId(userId)),
     ]);
     const now = Date.now();
     const pendingApprovals = approvals.filter(item => item.status === 'pending').length;
@@ -1526,6 +1666,7 @@ async function buildAutonomyState(userId) {
             metadata: parseJsonObject(row.metadataJson),
             createdAt: row.createdAt,
         })),
+        businessOs,
     };
 }
 
@@ -2220,6 +2361,442 @@ app.get('/api/autonomy/state', requireUser, async (req, res, next) => {
     try {
         const state = await buildAutonomyState(req.portalUser.id);
         res.json(state);
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.get('/api/autonomy/business-os/tenants/:tenantId/business-dna/versions', requireUser, async (req, res, next) => {
+    const tenantId = normalizePortalTenantId(req.params.tenantId);
+    if (!tenantId) {
+        res.status(400).json({ error: 'tenantId ist ungültig.' });
+        return;
+    }
+    try {
+        const versions = await listPortalBusinessDnaVersions(req.portalUser.id, tenantId);
+        res.json({ tenantId, versions });
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.post('/api/autonomy/business-os/tenants/:tenantId/business-dna/versions', requireUser, async (req, res, next) => {
+    const tenantId = normalizePortalTenantId(req.params.tenantId);
+    if (!tenantId) {
+        res.status(400).json({ error: 'tenantId ist ungültig.' });
+        return;
+    }
+    const label = typeof req.body?.label === 'string' ? req.body.label.trim() : '';
+    if (!label || label.length > 120) {
+        res.status(400).json({ error: 'label muss 1 bis 120 Zeichen lang sein.' });
+        return;
+    }
+    const payload = normalizePortalBusinessPayload(req.body?.dna);
+    if (!payload) {
+        res.status(400).json({ error: `dna muss ein JSON-Objekt bis ${MAX_PORTAL_BUSINESS_DNA_BYTES} Bytes sein.` });
+        return;
+    }
+    try {
+        const createdAt = Date.now();
+        const result = await transaction(async tx => {
+            const latest = await tx.get(
+                `SELECT COALESCE(MAX(version_number), 0) AS maxVersion
+                 FROM portal_business_dna_versions WHERE user_id = ? AND tenant_id = ?`,
+                req.portalUser.id,
+                tenantId,
+            );
+            const versionNumber = Number(latest?.maxVersion || 0) + 1;
+            const inserted = await tx.run(
+                `INSERT INTO portal_business_dna_versions
+                    (user_id, tenant_id, version_number, label, dna_json, created_by, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+                req.portalUser.id,
+                tenantId,
+                versionNumber,
+                label,
+                JSON.stringify(payload),
+                portalBusinessActor(req),
+                createdAt,
+            );
+            return { id: inserted.lastID, versionNumber };
+        });
+        res.status(201).json({
+            businessDnaVersion: {
+                id: result.id,
+                tenantId,
+                versionNumber: result.versionNumber,
+                label,
+                dna: payload,
+                createdBy: portalBusinessActor(req),
+            },
+        });
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.get('/api/autonomy/business-os/tenants/:tenantId/missions', requireUser, async (req, res, next) => {
+    const tenantId = normalizePortalTenantId(req.params.tenantId);
+    if (!tenantId) {
+        res.status(400).json({ error: 'tenantId ist ungültig.' });
+        return;
+    }
+    try {
+        const missions = await listPortalGovernedMissions(req.portalUser.id, tenantId);
+        res.json({ tenantId, missions });
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.post('/api/autonomy/business-os/missions', requireUser, async (req, res, next) => {
+    const tenantId = normalizePortalTenantId(req.body?.tenantId);
+    if (!tenantId) {
+        res.status(400).json({ error: 'tenantId ist ungültig.' });
+        return;
+    }
+    const businessDnaVersionId = Number(req.body?.businessDnaVersionId);
+    if (!Number.isSafeInteger(businessDnaVersionId) || businessDnaVersionId < 1) {
+        res.status(400).json({ error: 'businessDnaVersionId ist ungültig.' });
+        return;
+    }
+    const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+    const objective = typeof req.body?.objective === 'string' ? req.body.objective.trim() : '';
+    const safeTaskCommand = normalizePortalMissionCommand(req.body?.safeTaskCommand);
+    if (!title || title.length > 160) {
+        res.status(400).json({ error: 'title muss 1 bis 160 Zeichen lang sein.' });
+        return;
+    }
+    if (!objective || objective.length < 10 || objective.length > 2000) {
+        res.status(400).json({ error: 'objective muss 10 bis 2000 Zeichen lang sein.' });
+        return;
+    }
+    if (!safeTaskCommand) {
+        res.status(400).json({ error: 'safeTaskCommand muss ein allow-listed deterministischer /local-Befehl sein.' });
+        return;
+    }
+    try {
+        const dnaVersion = await get(
+            `SELECT id
+             FROM portal_business_dna_versions
+             WHERE id = ? AND user_id = ? AND tenant_id = ?`,
+            businessDnaVersionId,
+            req.portalUser.id,
+            tenantId,
+        );
+        if (!dnaVersion) {
+            res.status(404).json({ error: 'Business-DNA-Version wurde nicht gefunden.' });
+            return;
+        }
+        const now = Date.now();
+        const createdBy = portalBusinessActor(req);
+        const inserted = await run(
+            `INSERT INTO portal_governed_missions
+                (user_id, tenant_id, business_dna_version_id, title, objective, safe_task_command,
+                 status, next_action_type, next_action_status, created_by, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, 'pending_approval', 'approve_execution', 'pending', ?, ?, ?)`,
+            req.portalUser.id,
+            tenantId,
+            businessDnaVersionId,
+            title,
+            objective,
+            safeTaskCommand,
+            createdBy,
+            now,
+            now,
+        );
+        const mission = await getPortalMissionForUser(req.portalUser.id, inserted.lastID);
+        res.status(201).json({ mission: mapPortalGovernedMission(mission) });
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.post('/api/autonomy/business-os/missions/:id/approvals', requireUser, async (req, res, next) => {
+    const missionId = Number(req.params.id);
+    const requestedDecision = typeof req.body?.decision === 'string' ? req.body.decision.trim().toLowerCase() : '';
+    if (!Number.isSafeInteger(missionId) || missionId < 1 || !['approve', 'reject'].includes(requestedDecision)) {
+        res.status(400).json({ error: 'Ungültige Freigabeentscheidung.' });
+        return;
+    }
+    const decision = requestedDecision === 'reject' ? 'rejected' : 'approved';
+    const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 500) : '';
+    try {
+        const mission = await getPortalMissionForUser(req.portalUser.id, missionId);
+        if (!mission) {
+            res.status(404).json({ error: 'Mission wurde nicht gefunden.' });
+            return;
+        }
+        if (mission.next_action_status !== 'pending') {
+            res.status(409).json({ error: 'Für diese Mission liegt keine offene Freigabe vor.' });
+            return;
+        }
+        if (decision === 'approved' && mission.next_action_type === 'approve_completion' && Number(mission.evidence_count || 0) < 1) {
+            res.status(409).json({ error: 'Mindestens ein Evidence-Eintrag ist für den Abschluss erforderlich.' });
+            return;
+        }
+        const nextState = decision === 'rejected'
+            ? { status: 'rejected', nextActionType: mission.next_action_type, nextActionStatus: 'rejected', completedAt: false }
+            : mission.next_action_type === 'approve_execution'
+                ? { status: 'approved_for_execution', nextActionType: 'approve_execution', nextActionStatus: 'completed', completedAt: false }
+                : mission.next_action_type === 'approve_completion'
+                    ? { status: 'completed', nextActionType: 'none', nextActionStatus: 'completed', completedAt: true }
+                    : null;
+        if (!nextState) {
+            res.status(409).json({ error: 'Diese Action ist nicht freigabefähig.' });
+            return;
+        }
+        await transaction(async tx => {
+            const updated = await tx.run(
+                `UPDATE portal_governed_missions
+                 SET status = ?,
+                     next_action_type = ?,
+                     next_action_status = ?,
+                     completed_at = CASE WHEN ? THEN ? ELSE completed_at END,
+                     updated_at = ?
+                 WHERE id = ? AND user_id = ? AND next_action_type = ? AND next_action_status = 'pending'`,
+                nextState.status,
+                nextState.nextActionType,
+                nextState.nextActionStatus,
+                nextState.completedAt ? 1 : 0,
+                nextState.completedAt ? Date.now() : null,
+                Date.now(),
+                mission.id,
+                req.portalUser.id,
+                mission.next_action_type,
+            );
+            if (updated.changes !== 1) {
+                const conflict = new Error('Für diese Mission liegt keine offene Freigabe mehr vor.');
+                conflict.statusCode = 409;
+                throw conflict;
+            }
+            await tx.run(
+                `INSERT INTO portal_mission_action_approvals
+                    (user_id, mission_id, tenant_id, action_type, decision, note, actor, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+                req.portalUser.id,
+                mission.id,
+                mission.tenant_id,
+                mission.next_action_type,
+                decision,
+                note,
+                portalBusinessActor(req),
+                Date.now(),
+            );
+        });
+        res.json({ missionId: mission.id, decision, status: nextState.status });
+    } catch (error) {
+        if (error.statusCode) {
+            res.status(error.statusCode).json({ error: error.message });
+            return;
+        }
+        next(error);
+    }
+});
+
+app.post('/api/autonomy/business-os/missions/:id/execute-safe-task', requireUser, async (req, res, next) => {
+    const missionId = Number(req.params.id);
+    if (!Number.isSafeInteger(missionId) || missionId < 1) {
+        res.status(400).json({ error: 'Ungültige Mission-ID.' });
+        return;
+    }
+    try {
+        const mission = await getPortalMissionForUser(req.portalUser.id, missionId);
+        if (!mission) {
+            res.status(404).json({ error: 'Mission wurde nicht gefunden.' });
+            return;
+        }
+        if (mission.status !== 'approved_for_execution' || mission.next_action_type !== 'approve_execution' || mission.next_action_status !== 'completed') {
+            res.status(409).json({ error: 'Mission ist nicht zur sicheren Ausführung freigegeben.' });
+            return;
+        }
+        const command = normalizePortalMissionCommand(mission.safe_task_command);
+        if (!command) {
+            res.status(400).json({ error: 'safeTaskCommand ist nicht zulässig.' });
+            return;
+        }
+        const claimed = await run(
+            `UPDATE portal_governed_missions
+             SET status = 'running', execution_error = NULL, updated_at = ?
+             WHERE id = ? AND user_id = ?
+               AND status = 'approved_for_execution'
+               AND next_action_type = 'approve_execution'
+               AND next_action_status = 'completed'`,
+            Date.now(),
+            mission.id,
+            req.portalUser.id,
+        );
+        if (claimed.changes !== 1) {
+            res.status(409).json({ error: 'Mission wurde bereits gestartet oder ist nicht mehr freigegeben.' });
+            return;
+        }
+        try {
+            const result = await executeLocalTaskCommand(command, readPortalBusinessWorkspaceRoot());
+            await run(
+                `UPDATE portal_governed_missions
+                 SET status = 'awaiting_evidence',
+                     next_action_type = 'record_evidence',
+                     next_action_status = 'pending',
+                     execution_result_json = ?,
+                     execution_error = NULL,
+                     updated_at = ?
+                 WHERE id = ? AND user_id = ?`,
+                JSON.stringify(result),
+                Date.now(),
+                mission.id,
+                req.portalUser.id,
+            );
+            await logAutonomyAudit(req.portalUser.id, 'business_os.mission.executed', {
+                tenantId: mission.tenant_id,
+                missionId: mission.id,
+                safeTaskCommand: command,
+            });
+            res.json({ missionId: mission.id, status: 'awaiting_evidence', result });
+        } catch (executionError) {
+            const message = executionError instanceof Error ? executionError.message : String(executionError);
+            await run(
+                `UPDATE portal_governed_missions
+                 SET status = 'failed', execution_error = ?, updated_at = ?
+                 WHERE id = ? AND user_id = ?`,
+                message,
+                Date.now(),
+                mission.id,
+                req.portalUser.id,
+            );
+            if (executionError instanceof LocalTaskInputError) {
+                res.status(400).json({ error: message });
+                return;
+            }
+            res.status(500).json({ error: message });
+        }
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.post('/api/autonomy/business-os/missions/:id/evidence', requireUser, async (req, res, next) => {
+    const missionId = Number(req.params.id);
+    if (!Number.isSafeInteger(missionId) || missionId < 1) {
+        res.status(400).json({ error: 'Ungültige Mission-ID.' });
+        return;
+    }
+    const evidenceType = typeof req.body?.evidenceType === 'string' ? req.body.evidenceType.trim() : '';
+    const summary = typeof req.body?.summary === 'string' ? req.body.summary.trim() : '';
+    if (!/^[a-z0-9][a-z0-9_-]{1,39}$/i.test(evidenceType)) {
+        res.status(400).json({ error: 'evidenceType ist ungültig.' });
+        return;
+    }
+    if (!summary || summary.length > 1000) {
+        res.status(400).json({ error: 'summary muss 1 bis 1000 Zeichen lang sein.' });
+        return;
+    }
+    const payload = normalizePortalBusinessPayload(req.body?.payload || {});
+    if (!payload) {
+        res.status(400).json({ error: `payload muss ein JSON-Objekt bis ${MAX_PORTAL_BUSINESS_DNA_BYTES} Bytes sein.` });
+        return;
+    }
+    try {
+        const mission = await getPortalMissionForUser(req.portalUser.id, missionId);
+        if (!mission) {
+            res.status(404).json({ error: 'Mission wurde nicht gefunden.' });
+            return;
+        }
+        if (!['awaiting_evidence', 'awaiting_completion_approval'].includes(mission.status)) {
+            res.status(409).json({ error: 'Mission erwartet derzeit keine Evidence-Einträge.' });
+            return;
+        }
+        const now = Date.now();
+        const created = await run(
+            `INSERT INTO portal_mission_evidence_records
+                (user_id, mission_id, tenant_id, evidence_type, summary, payload_json, created_by, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            req.portalUser.id,
+            mission.id,
+            mission.tenant_id,
+            evidenceType,
+            summary,
+            JSON.stringify(payload),
+            portalBusinessActor(req),
+            now,
+        );
+        await run(
+            `UPDATE portal_governed_missions
+             SET status = 'awaiting_completion_approval',
+                 next_action_type = 'approve_completion',
+                 next_action_status = 'pending',
+                 updated_at = ?
+             WHERE id = ? AND user_id = ?`,
+            now,
+            mission.id,
+            req.portalUser.id,
+        );
+        res.status(201).json({ missionId: mission.id, evidenceId: created.lastID, nextActionType: 'approve_completion' });
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.get('/api/autonomy/business-os/missions/:id/evidence', requireUser, async (req, res, next) => {
+    const missionId = Number(req.params.id);
+    if (!Number.isSafeInteger(missionId) || missionId < 1) {
+        res.status(400).json({ error: 'Ungültige Mission-ID.' });
+        return;
+    }
+    try {
+        const mission = await getPortalMissionForUser(req.portalUser.id, missionId);
+        if (!mission) {
+            res.status(404).json({ error: 'Mission wurde nicht gefunden.' });
+            return;
+        }
+        const evidence = await all(
+            `SELECT id, mission_id AS missionId, tenant_id AS tenantId, evidence_type AS evidenceType,
+                    summary, payload_json AS payloadJson, created_by AS createdBy, created_at AS createdAt
+             FROM portal_mission_evidence_records
+             WHERE user_id = ? AND mission_id = ?
+             ORDER BY id DESC`,
+            req.portalUser.id,
+            missionId,
+        );
+        res.json({
+            missionId,
+            evidence: evidence.map(item => ({
+                id: item.id,
+                missionId: item.missionId,
+                tenantId: item.tenantId,
+                evidenceType: item.evidenceType,
+                summary: item.summary,
+                payload: parseJsonObject(item.payloadJson),
+                createdBy: item.createdBy,
+                createdAt: item.createdAt,
+            })),
+        });
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.get('/api/autonomy/business-os/missions/:id/approvals', requireUser, async (req, res, next) => {
+    const missionId = Number(req.params.id);
+    if (!Number.isSafeInteger(missionId) || missionId < 1) {
+        res.status(400).json({ error: 'Ungültige Mission-ID.' });
+        return;
+    }
+    try {
+        const mission = await getPortalMissionForUser(req.portalUser.id, missionId);
+        if (!mission) {
+            res.status(404).json({ error: 'Mission wurde nicht gefunden.' });
+            return;
+        }
+        const approvals = await all(
+            `SELECT id, mission_id AS missionId, tenant_id AS tenantId, action_type AS actionType,
+                    decision, note, actor, created_at AS createdAt
+             FROM portal_mission_action_approvals
+             WHERE user_id = ? AND mission_id = ?
+             ORDER BY id DESC`,
+            req.portalUser.id,
+            missionId,
+        );
+        res.json({ missionId, approvals });
     } catch (error) {
         next(error);
     }
@@ -5204,6 +5781,64 @@ const schema = `
         created_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS portal_autonomy_audit_owner ON portal_autonomy_audit(user_id, created_at DESC);
+    CREATE TABLE IF NOT EXISTS portal_business_dna_versions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        tenant_id TEXT NOT NULL,
+        version_number INTEGER NOT NULL,
+        label TEXT NOT NULL,
+        dna_json TEXT NOT NULL,
+        created_by TEXT NOT NULL DEFAULT 'portal-user',
+        created_at INTEGER NOT NULL,
+        UNIQUE(user_id, tenant_id, version_number)
+    );
+    CREATE INDEX IF NOT EXISTS portal_business_dna_versions_owner ON portal_business_dna_versions(user_id, tenant_id, created_at DESC);
+    CREATE TABLE IF NOT EXISTS portal_governed_missions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        tenant_id TEXT NOT NULL,
+        business_dna_version_id INTEGER NOT NULL REFERENCES portal_business_dna_versions(id) ON DELETE RESTRICT,
+        title TEXT NOT NULL,
+        objective TEXT NOT NULL,
+        safe_task_command TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending_approval'
+            CHECK(status IN ('pending_approval', 'approved_for_execution', 'running', 'awaiting_evidence', 'awaiting_completion_approval', 'completed', 'failed', 'rejected')),
+        next_action_type TEXT NOT NULL DEFAULT 'approve_execution'
+            CHECK(next_action_type IN ('approve_execution', 'record_evidence', 'approve_completion', 'none')),
+        next_action_status TEXT NOT NULL DEFAULT 'pending'
+            CHECK(next_action_status IN ('pending', 'completed', 'rejected', 'not_required')),
+        execution_result_json TEXT,
+        execution_error TEXT,
+        completed_at INTEGER,
+        created_by TEXT NOT NULL DEFAULT 'portal-user',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS portal_governed_missions_owner ON portal_governed_missions(user_id, tenant_id, status, id DESC);
+    CREATE TABLE IF NOT EXISTS portal_mission_evidence_records (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        mission_id INTEGER NOT NULL REFERENCES portal_governed_missions(id) ON DELETE CASCADE,
+        tenant_id TEXT NOT NULL,
+        evidence_type TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        created_by TEXT NOT NULL DEFAULT 'portal-user',
+        created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS portal_mission_evidence_owner ON portal_mission_evidence_records(user_id, mission_id, created_at DESC);
+    CREATE TABLE IF NOT EXISTS portal_mission_action_approvals (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        mission_id INTEGER NOT NULL REFERENCES portal_governed_missions(id) ON DELETE CASCADE,
+        tenant_id TEXT NOT NULL,
+        action_type TEXT NOT NULL,
+        decision TEXT NOT NULL CHECK(decision IN ('approved', 'rejected')),
+        note TEXT NOT NULL DEFAULT '',
+        actor TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS portal_mission_action_approvals_owner ON portal_mission_action_approvals(user_id, mission_id, created_at DESC);
     CREATE TABLE IF NOT EXISTS portal_schema_migrations (
         version INTEGER PRIMARY KEY,
         applied_at INTEGER NOT NULL
@@ -5369,6 +6004,67 @@ db.exec(schema, error => {
                      )`,
                 );
                 await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', 21, Date.now());
+            }
+            if (!versions.has(22)) {
+                await tx.run(`CREATE TABLE IF NOT EXISTS portal_business_dna_versions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+                    tenant_id TEXT NOT NULL,
+                    version_number INTEGER NOT NULL,
+                    label TEXT NOT NULL,
+                    dna_json TEXT NOT NULL,
+                    created_by TEXT NOT NULL DEFAULT 'portal-user',
+                    created_at INTEGER NOT NULL,
+                    UNIQUE(user_id, tenant_id, version_number)
+                )`);
+                await tx.run('CREATE INDEX IF NOT EXISTS portal_business_dna_versions_owner ON portal_business_dna_versions(user_id, tenant_id, created_at DESC)');
+                await tx.run(`CREATE TABLE IF NOT EXISTS portal_governed_missions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+                    tenant_id TEXT NOT NULL,
+                    business_dna_version_id INTEGER NOT NULL REFERENCES portal_business_dna_versions(id) ON DELETE RESTRICT,
+                    title TEXT NOT NULL,
+                    objective TEXT NOT NULL,
+                    safe_task_command TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending_approval'
+                        CHECK(status IN ('pending_approval', 'approved_for_execution', 'running', 'awaiting_evidence', 'awaiting_completion_approval', 'completed', 'failed', 'rejected')),
+                    next_action_type TEXT NOT NULL DEFAULT 'approve_execution'
+                        CHECK(next_action_type IN ('approve_execution', 'record_evidence', 'approve_completion', 'none')),
+                    next_action_status TEXT NOT NULL DEFAULT 'pending'
+                        CHECK(next_action_status IN ('pending', 'completed', 'rejected', 'not_required')),
+                    execution_result_json TEXT,
+                    execution_error TEXT,
+                    completed_at INTEGER,
+                    created_by TEXT NOT NULL DEFAULT 'portal-user',
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                )`);
+                await tx.run('CREATE INDEX IF NOT EXISTS portal_governed_missions_owner ON portal_governed_missions(user_id, tenant_id, status, id DESC)');
+                await tx.run(`CREATE TABLE IF NOT EXISTS portal_mission_evidence_records (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+                    mission_id INTEGER NOT NULL REFERENCES portal_governed_missions(id) ON DELETE CASCADE,
+                    tenant_id TEXT NOT NULL,
+                    evidence_type TEXT NOT NULL,
+                    summary TEXT NOT NULL,
+                    payload_json TEXT NOT NULL DEFAULT '{}',
+                    created_by TEXT NOT NULL DEFAULT 'portal-user',
+                    created_at INTEGER NOT NULL
+                )`);
+                await tx.run('CREATE INDEX IF NOT EXISTS portal_mission_evidence_owner ON portal_mission_evidence_records(user_id, mission_id, created_at DESC)');
+                await tx.run(`CREATE TABLE IF NOT EXISTS portal_mission_action_approvals (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+                    mission_id INTEGER NOT NULL REFERENCES portal_governed_missions(id) ON DELETE CASCADE,
+                    tenant_id TEXT NOT NULL,
+                    action_type TEXT NOT NULL,
+                    decision TEXT NOT NULL CHECK(decision IN ('approved', 'rejected')),
+                    note TEXT NOT NULL DEFAULT '',
+                    actor TEXT NOT NULL,
+                    created_at INTEGER NOT NULL
+                )`);
+                await tx.run('CREATE INDEX IF NOT EXISTS portal_mission_action_approvals_owner ON portal_mission_action_approvals(user_id, mission_id, created_at DESC)');
+                await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', 22, Date.now());
             }
         });
         await cleanupExpiredData();
