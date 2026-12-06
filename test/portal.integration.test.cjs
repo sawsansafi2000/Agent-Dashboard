@@ -150,6 +150,8 @@ test('public portal generates local templates and fulfills paid workflow access 
                 sourceUrl: 'https://tax.example.test/germany',
             }]),
             PORTAL_ERROR_TOKEN: 'portal-internal-test-token-12345678901234567890',
+            INTERNAL_AGENT_API_TOKEN: 'agent-internal-test-token-12345678901234567890',
+            SOCIAL_PUBLISHING_ENABLED: 'true',
             PORTAL_MONTHLY_TOKEN_LIMIT: '1300',
             PORTAL_PREMIUM_MONTHLY_TOKEN_LIMIT: '5000',
             OPENAI_API_KEY: 'test-key',
@@ -202,6 +204,8 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(home.headers.get('x-frame-options'), 'DENY');
         assert.match(home.headers.get('content-security-policy'), /frame-ancestors 'none'/);
         assert.match(home.headers.get('set-cookie'), /nv_portal_csrf=/);
+        const ownerPublishUnauthorized = await fetch(`${baseUrl}/internal/social/owner-publish`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ platform: 'x', content: 'Nicht autorisiert' }) });
+        assert.equal(ownerPublishUnauthorized.status, 403);
         const legal = await fetch(`${baseUrl}/privacy`);
         assert.equal(legal.status, 200);
         const privacyText = await legal.text();

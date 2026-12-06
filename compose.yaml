@@ -60,7 +60,8 @@ services:
       NV_GPU_WORKER_TOKEN: ${NV_GPU_WORKER_TOKEN:-}
       NV_GPU_AVATAR_MODEL: ${NV_GPU_AVATAR_MODEL:-}
       NV_GPU_WORKER_TIMEOUT_MS: ${NV_GPU_WORKER_TIMEOUT_MS:-30000}
-      SOCIAL_PUBLISHING_ENABLED: ${SOCIAL_PUBLISHING_ENABLED:-false}
+      SOCIAL_PUBLISHING_ENABLED: ${SOCIAL_PUBLISHING_ENABLED:-true}
+      INTERNAL_AGENT_API_TOKEN: ${INTERNAL_AGENT_API_TOKEN:-}
       SOCIAL_OAUTH_REDIRECT_BASE_URL: ${SOCIAL_OAUTH_REDIRECT_BASE_URL:-https://${DOMAIN:-naturvitale.tech}}
       SOCIAL_TOKEN_ENCRYPTION_KEY: ${SOCIAL_TOKEN_ENCRYPTION_KEY:-}
       SOCIAL_MEDIA_MAX_BYTES_PER_USER: ${SOCIAL_MEDIA_MAX_BYTES_PER_USER:-2147483648}
@@ -256,6 +257,7 @@ services:
       NODE_ENV: production
       PORT: "3000"
       INTERNAL_AGENT_API_PORT: "3101"
+      INTERNAL_AGENT_API_TOKEN: ${INTERNAL_AGENT_API_TOKEN:-}
       DATABASE_PATH: /app/data/dashboard.sqlite
       RUN_AGENT_WORKER: "true"
       AGENT_AUTOSTART: ${AGENT_AUTOSTART:-false}
@@ -280,6 +282,9 @@ services:
     volumes:
       - agent_data:/app/data
       - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - default
+      - portal-internal
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
       interval: 30s
