@@ -197,7 +197,7 @@ test('public portal generates local templates and fulfills paid workflow access 
     try {
         await waitForHealth();
         const migration = await getDatabaseRow(databasePath, 'SELECT MAX(version) AS version FROM portal_schema_migrations');
-        assert.equal(migration.version, 21);
+        assert.equal(migration.version, 22);
         const home = await fetch(baseUrl);
         assert.equal(home.status, 200);
         assert.match(await home.text(), /Konto erstellen/);
@@ -223,7 +223,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(publicStatus.status, 200);
         const publicStatusData = await publicStatus.json();
         assert.equal(publicStatusData.status, 'operational');
-        assert.equal(publicStatusData.schemaVersion, 21);
+        assert.equal(publicStatusData.schemaVersion, 22);
         assert.equal(publicStatusData.capabilities.portal, true);
         const support = await fetch(`${baseUrl}/api/support`, {
             method: 'POST',
@@ -674,6 +674,116 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(autonomyAfterPoliciesData.executionStatus.emergencyStopEnabled, false);
         assert.ok(autonomyAfterPoliciesData.overnightDigest.totalEvents >= 1);
         assert.ok(Array.isArray(autonomyAfterPoliciesData.auditLog));
+        const businessTenantId = 'tenant-first-company';
+        const createdDnaVersion = await fetch(
+            `${baseUrl}/api/autonomy/business-os/tenants/${businessTenantId}/business-dna/versions`,
+            {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+                body: JSON.stringify({
+                    label: 'Phase-2-Baseline',
+                    dna: {
+                        companyProfile: 'B2B Services mit wiederholbarer Lead-Validierung.',
+                        goals: ['Pilot in 14 Tagen validieren', 'Messbare Angebotsroutine aufsetzen'],
+                    },
+                }),
+            },
+        );
+        assert.equal(createdDnaVersion.status, 201);
+        const dnaVersionPayload = await createdDnaVersion.json();
+        const dnaVersionId = dnaVersionPayload.businessDnaVersion.id;
+        const listedDnaVersions = await fetch(
+            `${baseUrl}/api/autonomy/business-os/tenants/${businessTenantId}/business-dna/versions`,
+            { headers: { cookie: firstCookie } },
+        );
+        assert.equal(listedDnaVersions.status, 200);
+        assert.equal((await listedDnaVersions.json()).versions.length, 1);
+        const writeCommandMission = await fetch(`${baseUrl}/api/autonomy/business-os/missions`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({
+                tenantId: businessTenantId,
+                businessDnaVersionId: dnaVersionId,
+                title: 'Unsichere Mission',
+                objective: 'Versucht nicht erlaubte Dateiänderung.',
+                safeTaskCommand: '/local write agent-output/blocked.txt -- should fail',
+            }),
+        });
+        assert.equal(writeCommandMission.status, 400);
+        const createdBusinessMission = await fetch(`${baseUrl}/api/autonomy/business-os/missions`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({
+                tenantId: businessTenantId,
+                businessDnaVersionId: dnaVersionId,
+                title: 'Deterministische Validierung',
+                objective: 'Führe eine deterministische lokale Statusprüfung ohne externe APIs aus.',
+                safeTaskCommand: '/local status',
+            }),
+        });
+        assert.equal(createdBusinessMission.status, 201);
+        const businessMission = (await createdBusinessMission.json()).mission;
+        const businessMissionId = businessMission.id;
+        const executeBeforeApproval = await fetch(`${baseUrl}/api/autonomy/business-os/missions/${businessMissionId}/execute-safe-task`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({}),
+        });
+        assert.equal(executeBeforeApproval.status, 409);
+        const approveExecution = await fetch(`${baseUrl}/api/autonomy/business-os/missions/${businessMissionId}/approvals`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({ decision: 'approve', note: 'Execution approved in portal test' }),
+        });
+        assert.equal(approveExecution.status, 200);
+        const executeBusinessMission = await fetch(`${baseUrl}/api/autonomy/business-os/missions/${businessMissionId}/execute-safe-task`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({}),
+        });
+        assert.equal(executeBusinessMission.status, 200);
+        const executeBusinessPayload = await executeBusinessMission.json();
+        assert.equal(executeBusinessPayload.status, 'awaiting_evidence');
+        assert.equal(executeBusinessPayload.result.externalModelCalls, false);
+        const completeWithoutEvidence = await fetch(`${baseUrl}/api/autonomy/business-os/missions/${businessMissionId}/approvals`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({ decision: 'approve' }),
+        });
+        assert.equal(completeWithoutEvidence.status, 409);
+        const addEvidence = await fetch(`${baseUrl}/api/autonomy/business-os/missions/${businessMissionId}/evidence`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({
+                evidenceType: 'proof-note',
+                summary: 'Der lokale Statuslauf wurde erfolgreich und nachvollziehbar ausgeführt.',
+                payload: { source: 'portal-integration-test', deterministic: true },
+            }),
+        });
+        assert.equal(addEvidence.status, 201);
+        const listEvidence = await fetch(`${baseUrl}/api/autonomy/business-os/missions/${businessMissionId}/evidence`, {
+            headers: { cookie: firstCookie },
+        });
+        assert.equal(listEvidence.status, 200);
+        assert.equal((await listEvidence.json()).evidence.length, 1);
+        const completeMission = await fetch(`${baseUrl}/api/autonomy/business-os/missions/${businessMissionId}/approvals`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({ decision: 'approve', note: 'Completion approved in portal test' }),
+        });
+        assert.equal(completeMission.status, 200);
+        assert.equal((await completeMission.json()).status, 'completed');
+        const missionFlow = await fetch(`${baseUrl}/api/autonomy/business-os/tenants/${businessTenantId}/missions`, {
+            headers: { cookie: firstCookie },
+        });
+        assert.equal(missionFlow.status, 200);
+        const missionFlowPayload = await missionFlow.json();
+        assert.ok(missionFlowPayload.missions.some(item => item.id === businessMissionId && item.status === 'completed' && item.evidenceCount >= 1));
+        const approvalHistory = await fetch(`${baseUrl}/api/autonomy/business-os/missions/${businessMissionId}/approvals`, {
+            headers: { cookie: firstCookie },
+        });
+        assert.equal(approvalHistory.status, 200);
+        assert.equal((await approvalHistory.json()).approvals.length, 2);
         assert.deepEqual(
             generatedIdea.idea.validationActions.map(action => action.actionText),
             generatedIdea.idea.idea.industryValidationSteps,
@@ -1159,6 +1269,28 @@ test('public portal generates local templates and fulfills paid workflow access 
             body: JSON.stringify({ decision: 'reject' }),
         });
         assert.equal(crossAccountApprovalDecision.status, 404);
+        const crossAccountBusinessDnaRead = await fetch(
+            `${baseUrl}/api/autonomy/business-os/tenants/tenant-first-company/business-dna/versions`,
+            { headers: { cookie: secondCookie } },
+        );
+        assert.equal(crossAccountBusinessDnaRead.status, 200);
+        assert.deepEqual((await crossAccountBusinessDnaRead.json()).versions, []);
+        const crossAccountBusinessMissionRead = await fetch(
+            `${baseUrl}/api/autonomy/business-os/tenants/tenant-first-company/missions`,
+            { headers: { cookie: secondCookie } },
+        );
+        assert.equal(crossAccountBusinessMissionRead.status, 200);
+        assert.deepEqual((await crossAccountBusinessMissionRead.json()).missions, []);
+        const crossAccountBusinessEvidence = await fetch(`${baseUrl}/api/autonomy/business-os/missions/${businessMissionId}/evidence`, {
+            headers: { cookie: secondCookie },
+        });
+        assert.equal(crossAccountBusinessEvidence.status, 404);
+        const crossAccountBusinessApproval = await fetch(`${baseUrl}/api/autonomy/business-os/missions/${businessMissionId}/approvals`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: secondCookie, origin: baseUrl },
+            body: JSON.stringify({ decision: 'reject' }),
+        });
+        assert.equal(crossAccountBusinessApproval.status, 404);
         assert.equal(marketRequests.length, 2);
         const crossAccountSocialApproval = await fetch(
             `${baseUrl}/api/ideas/${generatedIdea.idea.id}/social-drafts/${generatedSocial.drafts[1].id}/approve`,
