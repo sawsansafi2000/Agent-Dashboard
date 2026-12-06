@@ -195,7 +195,7 @@ test('public portal generates local templates and fulfills paid workflow access 
     try {
         await waitForHealth();
         const migration = await getDatabaseRow(databasePath, 'SELECT MAX(version) AS version FROM portal_schema_migrations');
-        assert.equal(migration.version, 19);
+        assert.equal(migration.version, 21);
         const home = await fetch(baseUrl);
         assert.equal(home.status, 200);
         assert.match(await home.text(), /Konto erstellen/);
@@ -219,7 +219,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(publicStatus.status, 200);
         const publicStatusData = await publicStatus.json();
         assert.equal(publicStatusData.status, 'operational');
-        assert.equal(publicStatusData.schemaVersion, 19);
+        assert.equal(publicStatusData.schemaVersion, 21);
         assert.equal(publicStatusData.capabilities.portal, true);
         const support = await fetch(`${baseUrl}/api/support`, {
             method: 'POST',
@@ -301,6 +301,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.match(dashboardHtml, /social-clip-auto/);
         assert.match(dashboardHtml, /social-generate-post/);
         assert.match(dashboardHtml, /data-studio-module="ventures"/);
+        assert.match(dashboardHtml, /data-studio-module="autonomy"/);
         assert.match(dashboardHtml, /data-studio-module="code"/);
         assert.match(dashboardHtml, /data-studio-module="guide"/);
         assert.match(dashboardHtml, /avatar-face/);
@@ -325,6 +326,14 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.match(dashboardHtml, /createMediaStreamDestination/);
         assert.match(dashboardHtml, /audioBitsPerSecond/);
         assert.match(dashboardHtml, /local-video-vtt/);
+        assert.match(dashboardHtml, /autonomy-profile-form/);
+        assert.match(dashboardHtml, /autonomy-run-missions/);
+        assert.match(dashboardHtml, /autonomy-policy-list/);
+        assert.match(dashboardHtml, /autonomy-control-check/);
+        assert.match(dashboardHtml, /autonomy-emergency-stop-form/);
+        assert.match(dashboardHtml, /autonomy-overnight-digest/);
+        assert.match(dashboardHtml, /idea-suggest/);
+        assert.match(dashboardHtml, /workflow-suggest/);
         assert.match(dashboardHtml, /localRenderCapabilities/);
         assert.match(dashboardHtml, /natur-vitale-local-renders/);
         assert.match(dashboardHtml, /local-render-history/);
@@ -507,6 +516,160 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(generatedIdea.idea.idea.commercialCase.industryLabel, 'Gastronomie');
         assert.equal(generatedIdea.idea.idea.industryValidationSteps.length, 3);
         assert.equal(generatedIdea.idea.validationActions.length, 3);
+        const autonomyInitial = await fetch(`${baseUrl}/api/autonomy/state`, { headers: { cookie: firstCookie } });
+        assert.equal(autonomyInitial.status, 200);
+        const autonomyInitialData = await autonomyInitial.json();
+        assert.equal(autonomyInitialData.profile.autonomyLevel, 'assist');
+        const autonomyProfileUpdate = await fetch(`${baseUrl}/api/autonomy/profile`, {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({
+                autonomyLevel: 'autonomous',
+                profile: {
+                    preferredAudience: 'Lokale Dienstleister',
+                    preferredMarket: 'Deutschland',
+                    focusTopic: 'Angebotsautomatisierung',
+                    focusGoal: 'Pilot in 14 Tagen testen',
+                    ventureNiche: 'Service-Operations',
+                },
+            }),
+        });
+        assert.equal(autonomyProfileUpdate.status, 200);
+        const paymentPolicyWithoutPersistedSetup = await fetch(`${baseUrl}/api/autonomy/policies/payment`, {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({
+                enabled: true,
+                scope: 'Nur freigegebene Rechnungszahlungen.',
+                paymentPerActionCapCents: 1000,
+                paymentDailyCapCents: 1500,
+                requireHighConfidence: true,
+                requireChecksPassed: true,
+            }),
+        });
+        assert.equal(paymentPolicyWithoutPersistedSetup.status, 409);
+        const persistedPaymentPolicy = await fetch(`${baseUrl}/api/autonomy/policies/payment`, {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({
+                enabled: false,
+                scope: 'Nur freigegebene Rechnungszahlungen.',
+                paymentPerActionCapCents: 1000,
+                paymentDailyCapCents: 1500,
+                requireHighConfidence: true,
+                requireChecksPassed: true,
+            }),
+        });
+        assert.equal(persistedPaymentPolicy.status, 200);
+        const controlCheck = await fetch(`${baseUrl}/api/autonomy/control-checks/run`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({}),
+        });
+        assert.equal(controlCheck.status, 200);
+        assert.equal((await controlCheck.json()).passed, true);
+        const enablePaymentPolicy = await fetch(`${baseUrl}/api/autonomy/policies/payment`, {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({
+                enabled: true,
+                scope: 'Nur freigegebene Rechnungszahlungen.',
+                paymentPerActionCapCents: 1000,
+                paymentDailyCapCents: 1500,
+                requireHighConfidence: true,
+                requireChecksPassed: true,
+            }),
+        });
+        assert.equal(enablePaymentPolicy.status, 200);
+        const shortPublishingPolicy = await fetch(`${baseUrl}/api/autonomy/policies/publishing`, {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({
+                enabled: true,
+                scope: 'Nur interne Entwürfe mit Freigabegrenze.',
+                expiresAt: new Date(Date.now() + 50).toISOString(),
+                requireHighConfidence: true,
+                requireChecksPassed: true,
+            }),
+        });
+        assert.equal(shortPublishingPolicy.status, 200);
+        await new Promise(resolve => setTimeout(resolve, 75));
+        const ideaSuggestions = await fetch(`${baseUrl}/api/autonomy/suggestions/generate`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({ contextType: 'idea-form', formData: { topic: '', marketCountry: 'Deutschland' } }),
+        });
+        assert.equal(ideaSuggestions.status, 201);
+        const suggestionsPayload = await ideaSuggestions.json();
+        assert.ok(suggestionsPayload.suggestions.length >= 5);
+        assert.equal(suggestionsPayload.suggestions[0].contextType, 'idea-form');
+        const firstSuggestionId = suggestionsPayload.suggestions[0].id;
+        const applySuggestion = await fetch(`${baseUrl}/api/autonomy/suggestions/${firstSuggestionId}/apply`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({}),
+        });
+        assert.equal(applySuggestion.status, 200);
+        const acceptSuggestion = await fetch(`${baseUrl}/api/autonomy/suggestions/${firstSuggestionId}/accept`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({}),
+        });
+        assert.equal(acceptSuggestion.status, 200);
+        const runMissions = await fetch(`${baseUrl}/api/autonomy/missions/run`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({}),
+        });
+        assert.equal(runMissions.status, 201);
+        const missionPayload = await runMissions.json();
+        const pendingApproval = missionPayload.approvals.find(item => item.status === 'pending');
+        assert.ok(pendingApproval);
+        const approveExternal = await fetch(`${baseUrl}/api/autonomy/approvals/${pendingApproval.id}`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({ decision: 'approve' }),
+        });
+        assert.equal(approveExternal.status, 200);
+        const emergencyStopOn = await fetch(`${baseUrl}/api/autonomy/emergency-stop`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({ enabled: true, reason: 'Nachttest' }),
+        });
+        assert.equal(emergencyStopOn.status, 200);
+        const emergencyRun = await fetch(`${baseUrl}/api/autonomy/missions/run`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({}),
+        });
+        assert.equal(emergencyRun.status, 201);
+        const emergencyRunPayload = await emergencyRun.json();
+        assert.ok(emergencyRunPayload.missions.every(item => item.status === 'pending'));
+        const emergencyStopOff = await fetch(`${baseUrl}/api/autonomy/emergency-stop`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({ enabled: false, reason: 'Freigabe erteilt' }),
+        });
+        assert.equal(emergencyStopOff.status, 200);
+        const policyEnforcedRun = await fetch(`${baseUrl}/api/autonomy/missions/run`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({}),
+        });
+        assert.equal(policyEnforcedRun.status, 201);
+        const policyEnforcedPayload = await policyEnforcedRun.json();
+        const paymentPending = policyEnforcedPayload.approvals.find(item => item.actionType === 'payment');
+        assert.ok(paymentPending);
+        assert.equal(paymentPending.payload.reason, 'payment-per-action-cap-exceeded');
+        const publishingPending = policyEnforcedPayload.approvals.find(item => item.actionType === 'publishing');
+        assert.ok(publishingPending);
+        assert.equal(publishingPending.payload.reason, 'policy-missing-or-expired');
+        const autonomyAfterPolicies = await fetch(`${baseUrl}/api/autonomy/state`, { headers: { cookie: firstCookie } });
+        assert.equal(autonomyAfterPolicies.status, 200);
+        const autonomyAfterPoliciesData = await autonomyAfterPolicies.json();
+        assert.equal(autonomyAfterPoliciesData.executionStatus.emergencyStopEnabled, false);
+        assert.ok(autonomyAfterPoliciesData.overnightDigest.totalEvents >= 1);
+        assert.ok(Array.isArray(autonomyAfterPoliciesData.auditLog));
         assert.deepEqual(
             generatedIdea.idea.validationActions.map(action => action.actionText),
             generatedIdea.idea.idea.industryValidationSteps,
@@ -980,6 +1143,18 @@ test('public portal generates local templates and fulfills paid workflow access 
             },
         );
         assert.equal(crossAccountActionUpdate.status, 404);
+        const crossAccountSuggestionApply = await fetch(`${baseUrl}/api/autonomy/suggestions/${firstSuggestionId}/apply`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: secondCookie, origin: baseUrl },
+            body: JSON.stringify({}),
+        });
+        assert.equal(crossAccountSuggestionApply.status, 404);
+        const crossAccountApprovalDecision = await fetch(`${baseUrl}/api/autonomy/approvals/${pendingApproval.id}`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: secondCookie, origin: baseUrl },
+            body: JSON.stringify({ decision: 'reject' }),
+        });
+        assert.equal(crossAccountApprovalDecision.status, 404);
         assert.equal(marketRequests.length, 2);
         const crossAccountSocialApproval = await fetch(
             `${baseUrl}/api/ideas/${generatedIdea.idea.id}/social-drafts/${generatedSocial.drafts[1].id}/approve`,

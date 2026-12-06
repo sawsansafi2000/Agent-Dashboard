@@ -15,6 +15,7 @@ const Stripe = require('stripe');
 const { getStripeProducts } = require('../src/stripeCatalog.cjs');
 const socialAutomation = require('./socialAutomation.cjs');
 const userWorkspace = require('./userWorkspace.cjs');
+const autonomyEngine = require('./autonomyEngine.cjs');
 
 const scrypt = promisify(crypto.scrypt);
 const app = express();
@@ -73,6 +74,10 @@ const socialPlatforms = {
     linkedin: { label: 'LinkedIn', maxLength: 3000 },
     x: { label: 'X', maxLength: 280 },
 };
+const AUTONOMY_HIGH_CONFIDENCE_MIN = 0.85;
+const AUTONOMY_ACTION_TYPES = new Set(autonomyEngine.ACTION_TYPES || ['publishing', 'marketing', 'external_contact', 'payment', 'code_change', 'deployment']);
+const PAYMENT_SCOPE_BLOCKLIST = /\b(payout|auszahlung|bank(\s|-)?transfer|wire|iban|swift)\b/i;
+const AUTONOMY_CONTROL_CHECK_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const marketBenchmarkUrl = process.env.PORTAL_MARKET_DATA_URL?.trim() || '';
 const marketBenchmarkToken = process.env.PORTAL_MARKET_DATA_TOKEN?.trim() || '';
 const taxProfiles = parseTaxProfiles(process.env.PORTAL_TAX_PROFILES_JSON || '[]');
@@ -907,6 +912,809 @@ async function generateLocalOutput(input, generator) {
     return generated.output;
 }
 
+function parseJsonObject(value) {
+    try {
+        const parsed = JSON.parse(typeof value === 'string' ? value : '{}');
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+        return {};
+    }
+}
+
+function parseJsonArray(value) {
+    try {
+        const parsed = JSON.parse(typeof value === 'string' ? value : '[]');
+        return Array.isArray(parsed) ? parsed : [];
+    } catch {
+        return [];
+    }
+}
+
+function normalizeAutonomyActionType(value) {
+    const type = String(value || '').trim().toLowerCase();
+    return AUTONOMY_ACTION_TYPES.has(type) ? type : null;
+}
+
+function parseAutonomyExpiry(value) {
+    if (value === null || value === undefined || value === '') return null;
+    if (typeof value === 'number' && Number.isFinite(value)) return Math.floor(value);
+    if (typeof value === 'string') {
+        const parsed = Date.parse(value);
+        if (Number.isFinite(parsed)) return parsed;
+    }
+    return Number.NaN;
+}
+
+function normalizePolicyScope(scopeValue) {
+    if (typeof scopeValue === 'string') return scopeValue.trim().slice(0, 500);
+    if (scopeValue && typeof scopeValue === 'object' && !Array.isArray(scopeValue)) {
+        return JSON.stringify(scopeValue).slice(0, 500);
+    }
+    return '';
+}
+
+function normalizeStandingPolicy(row) {
+    return {
+        actionType: row.actionType,
+        enabled: Boolean(row.enabled),
+        requireHighConfidence: Boolean(row.requireHighConfidence),
+        requireChecksPassed: Boolean(row.requireChecksPassed),
+        expiresAt: row.expiresAt || null,
+        scope: row.scope || '',
+        paymentPerActionCapCents: row.paymentPerActionCapCents ?? null,
+        paymentDailyCapCents: row.paymentDailyCapCents ?? null,
+        updatedAt: row.updatedAt || null,
+        createdAt: row.createdAt || null,
+    };
+}
+
+async function logAutonomyAudit(userId, eventType, metadata = {}) {
+    const actionType = normalizeAutonomyActionType(metadata.actionType);
+    const amountCents = Number.isSafeInteger(metadata.amountCents) ? metadata.amountCents : null;
+    await run(
+        `INSERT INTO portal_autonomy_audit(user_id, event_type, action_type, amount_cents, metadata_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        userId,
+        String(eventType || '').slice(0, 120),
+        actionType,
+        amountCents,
+        JSON.stringify(metadata).slice(0, 4000),
+        Date.now(),
+    );
+}
+
+async function listStandingPolicies(userId) {
+    const rows = await all(
+        `SELECT action_type AS actionType, enabled, require_high_confidence AS requireHighConfidence,
+                require_checks_passed AS requireChecksPassed, expires_at AS expiresAt, scope,
+                payment_per_action_cap_cents AS paymentPerActionCapCents,
+                payment_daily_cap_cents AS paymentDailyCapCents,
+                updated_at AS updatedAt, created_at AS createdAt
+         FROM portal_autonomy_standing_policies
+         WHERE user_id = ?`,
+        userId,
+    );
+    const map = new Map(rows.map(row => [row.actionType, normalizeStandingPolicy(row)]));
+    const defaults = [];
+    for (const actionType of AUTONOMY_ACTION_TYPES) {
+        defaults.push(map.get(actionType) || {
+            actionType,
+            enabled: false,
+            requireHighConfidence: true,
+            requireChecksPassed: true,
+            expiresAt: null,
+            scope: '',
+            paymentPerActionCapCents: null,
+            paymentDailyCapCents: null,
+            updatedAt: null,
+            createdAt: null,
+        });
+    }
+    return defaults;
+}
+
+async function getEmergencyStopState(userId) {
+    const row = await get(
+        `SELECT emergency_stop_enabled AS enabled, reason, updated_at AS updatedAt
+         FROM portal_autonomy_controls WHERE user_id = ?`,
+        userId,
+    );
+    return {
+        enabled: Boolean(row?.enabled),
+        reason: row?.reason || '',
+        updatedAt: row?.updatedAt || null,
+    };
+}
+
+async function getLatestControlCheck(userId) {
+    const row = await get(
+        `SELECT id, check_type AS checkType, passed, details_json AS detailsJson, created_at AS createdAt
+         FROM portal_autonomy_control_checks
+         WHERE user_id = ?
+         ORDER BY created_at DESC
+         LIMIT 1`,
+        userId,
+    );
+    if (!row) return null;
+    return {
+        id: row.id,
+        checkType: row.checkType,
+        passed: Boolean(row.passed),
+        details: parseJsonObject(row.detailsJson),
+        createdAt: row.createdAt,
+    };
+}
+
+function isControlCheckFreshAndPassed(check, now = Date.now()) {
+    return Boolean(
+        check
+        && check.passed
+        && Number.isFinite(check.createdAt)
+        && (now - check.createdAt) <= AUTONOMY_CONTROL_CHECK_MAX_AGE_MS,
+    );
+}
+
+async function runAutonomyControlCheck(userId) {
+    const now = Date.now();
+    const [profile, emergencyStop] = await Promise.all([
+        getAutonomyProfile(userId),
+        getEmergencyStopState(userId),
+    ]);
+    const checks = [
+        {
+            key: 'autonomy-level',
+            passed: profile?.autonomyLevel === 'autonomous',
+            message: 'Autonomiestufe muss auf "Autonom" stehen.',
+        },
+        {
+            key: 'emergency-stop',
+            passed: !emergencyStop.enabled,
+            message: 'Emergency Stop muss deaktiviert sein.',
+        },
+        {
+            key: 'payment-provider',
+            passed: Boolean(stripe),
+            message: 'Zahlungsprovider ist nicht aktiv.',
+        },
+        {
+            key: 'webhook-secret',
+            passed: /^whsec_[A-Za-z0-9]+$/.test(process.env.STRIPE_WEBHOOK_SECRET || ''),
+            message: 'Stripe Webhook Secret fehlt oder ist ungültig.',
+        },
+    ];
+    const passed = checks.every(item => item.passed);
+    const details = {
+        passedChecks: checks.filter(item => item.passed).map(item => item.key),
+        failedChecks: checks.filter(item => !item.passed).map(item => ({ key: item.key, message: item.message })),
+    };
+    await run(
+        `INSERT INTO portal_autonomy_control_checks(user_id, check_type, passed, details_json, created_at)
+         VALUES (?, 'standing_approval', ?, ?, ?)`,
+        userId,
+        passed ? 1 : 0,
+        JSON.stringify(details),
+        now,
+    );
+    await logAutonomyAudit(userId, 'control_check.run', { passed, details });
+    return { passed, details, checkedAt: now };
+}
+
+async function getDailyApprovedPaymentTotalCents(userId, now = Date.now()) {
+    const dayStart = new Date(now);
+    dayStart.setHours(0, 0, 0, 0);
+    const rows = await all(
+        `SELECT amount_cents AS amountCents
+         FROM portal_autonomy_audit
+         WHERE user_id = ? AND event_type = 'mission.executed' AND action_type = 'payment' AND created_at >= ?`,
+        userId,
+        dayStart.getTime(),
+    );
+    return rows.reduce((sum, row) => sum + Number(row.amountCents || 0), 0);
+}
+
+async function updateStandingPolicy(userId, actionType, body = {}) {
+    const now = Date.now();
+    const normalizedActionType = normalizeAutonomyActionType(actionType);
+    if (!normalizedActionType) {
+        const error = new Error('Ungültiger Aktionstyp für Standing Approval.');
+        error.statusCode = 400;
+        throw error;
+    }
+
+    const existing = await get(
+        `SELECT action_type AS actionType, enabled, require_high_confidence AS requireHighConfidence,
+                require_checks_passed AS requireChecksPassed, expires_at AS expiresAt, scope,
+                payment_per_action_cap_cents AS paymentPerActionCapCents,
+                payment_daily_cap_cents AS paymentDailyCapCents, created_at AS createdAt, updated_at AS updatedAt
+         FROM portal_autonomy_standing_policies
+         WHERE user_id = ? AND action_type = ?`,
+        userId,
+        normalizedActionType,
+    );
+
+    const enabled = typeof body.enabled === 'boolean' ? body.enabled : Boolean(existing?.enabled);
+    const requireHighConfidence = typeof body.requireHighConfidence === 'boolean'
+        ? body.requireHighConfidence
+        : existing ? Boolean(existing.requireHighConfidence) : true;
+    const requireChecksPassed = typeof body.requireChecksPassed === 'boolean'
+        ? body.requireChecksPassed
+        : existing ? Boolean(existing.requireChecksPassed) : true;
+    const expiresAt = Object.prototype.hasOwnProperty.call(body, 'expiresAt')
+        ? parseAutonomyExpiry(body.expiresAt)
+        : (existing?.expiresAt ?? null);
+    if (Number.isNaN(expiresAt)) {
+        const error = new Error('Ablaufdatum ist ungültig.');
+        error.statusCode = 400;
+        throw error;
+    }
+    if (enabled && Number.isFinite(expiresAt) && expiresAt <= now) {
+        const error = new Error('Eine aktive Standing Approval Policy benötigt ein Ablaufdatum in der Zukunft.');
+        error.statusCode = 400;
+        throw error;
+    }
+
+    const scope = Object.prototype.hasOwnProperty.call(body, 'scope')
+        ? normalizePolicyScope(body.scope)
+        : String(existing?.scope || '');
+    if (normalizedActionType === 'payment' && scope && PAYMENT_SCOPE_BLOCKLIST.test(scope)) {
+        const error = new Error('Zahlungsscope darf keine Auszahlungen oder Banküberweisungen enthalten.');
+        error.statusCode = 400;
+        throw error;
+    }
+
+    let paymentPerActionCapCents = existing?.paymentPerActionCapCents ?? null;
+    let paymentDailyCapCents = existing?.paymentDailyCapCents ?? null;
+    if (Object.prototype.hasOwnProperty.call(body, 'paymentPerActionCapCents')) {
+        paymentPerActionCapCents = body.paymentPerActionCapCents === null ? null : Number(body.paymentPerActionCapCents);
+    }
+    if (Object.prototype.hasOwnProperty.call(body, 'paymentDailyCapCents')) {
+        paymentDailyCapCents = body.paymentDailyCapCents === null ? null : Number(body.paymentDailyCapCents);
+    }
+    if (normalizedActionType === 'payment') {
+        if (!Number.isSafeInteger(paymentPerActionCapCents) || paymentPerActionCapCents < 1
+            || !Number.isSafeInteger(paymentDailyCapCents) || paymentDailyCapCents < 1) {
+            const error = new Error('Für Zahlungen müssen Cap pro Aktion und Tagescap als ganze Cent-Werte gesetzt sein.');
+            error.statusCode = 400;
+            throw error;
+        }
+        if (paymentDailyCapCents < paymentPerActionCapCents) {
+            const error = new Error('Das Tagescap muss mindestens so hoch sein wie das Cap pro Aktion.');
+            error.statusCode = 400;
+            throw error;
+        }
+        if (!scope) {
+            const error = new Error('Für Zahlungen ist ein Scope erforderlich.');
+            error.statusCode = 400;
+            throw error;
+        }
+        if (enabled) {
+            if (!existing || !existing.scope || !Number.isSafeInteger(existing.paymentPerActionCapCents) || !Number.isSafeInteger(existing.paymentDailyCapCents)) {
+                const error = new Error('Zahlungen dürfen erst nach zuvor persistierter Policy, Scope und Caps aktiviert werden.');
+                error.statusCode = 409;
+                throw error;
+            }
+            if (existing.scope !== scope
+                || Number(existing.paymentPerActionCapCents) !== paymentPerActionCapCents
+                || Number(existing.paymentDailyCapCents) !== paymentDailyCapCents) {
+                const error = new Error('Beim Aktivieren von Zahlungen dürfen Scope und Caps nicht geändert werden.');
+                error.statusCode = 409;
+                throw error;
+            }
+            const latestCheck = await getLatestControlCheck(userId);
+            if (!isControlCheckFreshAndPassed(latestCheck, now)) {
+                const error = new Error('Zahlungen dürfen nur mit erfolgreichem, aktuellem Control Check aktiviert werden.');
+                error.statusCode = 409;
+                throw error;
+            }
+        }
+    } else {
+        paymentPerActionCapCents = null;
+        paymentDailyCapCents = null;
+    }
+
+    await run(
+        `INSERT INTO portal_autonomy_standing_policies(
+            user_id, action_type, enabled, require_high_confidence, require_checks_passed, expires_at, scope,
+            payment_per_action_cap_cents, payment_daily_cap_cents, created_at, updated_at
+        )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id, action_type) DO UPDATE SET
+            enabled = excluded.enabled,
+            require_high_confidence = excluded.require_high_confidence,
+            require_checks_passed = excluded.require_checks_passed,
+            expires_at = excluded.expires_at,
+            scope = excluded.scope,
+            payment_per_action_cap_cents = excluded.payment_per_action_cap_cents,
+            payment_daily_cap_cents = excluded.payment_daily_cap_cents,
+            updated_at = excluded.updated_at`,
+        userId,
+        normalizedActionType,
+        enabled ? 1 : 0,
+        requireHighConfidence ? 1 : 0,
+        requireChecksPassed ? 1 : 0,
+        expiresAt,
+        scope,
+        paymentPerActionCapCents,
+        paymentDailyCapCents,
+        existing?.createdAt || now,
+        now,
+    );
+    await logAutonomyAudit(userId, 'policy.updated', {
+        actionType: normalizedActionType,
+        enabled,
+        requireHighConfidence,
+        requireChecksPassed,
+        expiresAt,
+        scope,
+        paymentPerActionCapCents,
+        paymentDailyCapCents,
+    });
+    const policies = await listStandingPolicies(userId);
+    return policies.find(item => item.actionType === normalizedActionType);
+}
+
+function isPolicyActive(policy, now = Date.now()) {
+    return Boolean(
+        policy
+        && policy.enabled
+        && (!Number.isFinite(policy.expiresAt) || policy.expiresAt > now),
+    );
+}
+
+async function evaluateMissionAuthorization(userId, mission, policiesByType, latestControlCheck, now = Date.now()) {
+    if (!mission.requiresExternalApproval) {
+        return { allow: true, reason: 'internal-low-risk' };
+    }
+    const actionType = normalizeAutonomyActionType(mission.externalActionType);
+    if (!actionType) return { allow: false, reason: 'unknown-action-type' };
+    const policy = policiesByType.get(actionType);
+    if (!isPolicyActive(policy, now)) {
+        return { allow: false, reason: 'policy-missing-or-expired' };
+    }
+    if (policy.requireHighConfidence && Number(mission.confidence || 0) < AUTONOMY_HIGH_CONFIDENCE_MIN) {
+        return { allow: false, reason: 'confidence-below-threshold' };
+    }
+    if (policy.requireChecksPassed && !isControlCheckFreshAndPassed(latestControlCheck, now)) {
+        return { allow: false, reason: 'control-check-missing-or-failed' };
+    }
+    if (actionType === 'payment') {
+        const amountCents = Number(mission.amountCents || 0);
+        if (!Number.isSafeInteger(amountCents) || amountCents < 1) {
+            return { allow: false, reason: 'payment-amount-missing' };
+        }
+        if (PAYMENT_SCOPE_BLOCKLIST.test(policy.scope || '')) {
+            return { allow: false, reason: 'payment-scope-invalid' };
+        }
+        if (!Number.isSafeInteger(policy.paymentPerActionCapCents) || amountCents > policy.paymentPerActionCapCents) {
+            return { allow: false, reason: 'payment-per-action-cap-exceeded' };
+        }
+        const dailySpent = await getDailyApprovedPaymentTotalCents(userId, now);
+        if (!Number.isSafeInteger(policy.paymentDailyCapCents) || (dailySpent + amountCents) > policy.paymentDailyCapCents) {
+            return { allow: false, reason: 'payment-daily-cap-exceeded' };
+        }
+    }
+    return { allow: true, reason: 'policy-authorized' };
+}
+
+async function getAutonomyProfile(userId) {
+    await run(
+        `INSERT INTO portal_autonomy_profiles(user_id, autonomy_level, profile_json, memory_json, updated_at)
+         VALUES (?, 'assist', '{}', '{}', ?)
+         ON CONFLICT(user_id) DO NOTHING`,
+        userId, Date.now(),
+    );
+    const row = await get(
+        `SELECT user_id AS userId, autonomy_level AS autonomyLevel, profile_json AS profileJson, memory_json AS memoryJson,
+                last_autonomous_run_at AS lastAutonomousRunAt, updated_at AS updatedAt
+         FROM portal_autonomy_profiles WHERE user_id = ?`,
+        userId,
+    );
+    return row ? {
+        userId: row.userId,
+        autonomyLevel: autonomyEngine.normalizeAutonomyLevel(row.autonomyLevel),
+        profile: parseJsonObject(row.profileJson),
+        memory: parseJsonObject(row.memoryJson),
+        lastAutonomousRunAt: row.lastAutonomousRunAt,
+        updatedAt: row.updatedAt,
+    } : null;
+}
+
+async function updateAutonomyProfile(userId, body) {
+    const autonomyLevel = autonomyEngine.normalizeAutonomyLevel(typeof body?.autonomyLevel === 'string' ? body.autonomyLevel : 'assist');
+    const profileInput = body?.profile && typeof body.profile === 'object' && !Array.isArray(body.profile) ? body.profile : {};
+    const profile = {
+        preferredAudience: typeof profileInput.preferredAudience === 'string' ? profileInput.preferredAudience.trim().slice(0, 160) : '',
+        preferredMarket: typeof profileInput.preferredMarket === 'string' ? profileInput.preferredMarket.trim().slice(0, 100) : '',
+        focusTopic: typeof profileInput.focusTopic === 'string' ? profileInput.focusTopic.trim().slice(0, 160) : '',
+        focusGoal: typeof profileInput.focusGoal === 'string' ? profileInput.focusGoal.trim().slice(0, 220) : '',
+        ventureNiche: typeof profileInput.ventureNiche === 'string' ? profileInput.ventureNiche.trim().slice(0, 220) : '',
+    };
+    const now = Date.now();
+    await run(
+        `INSERT INTO portal_autonomy_profiles(user_id, autonomy_level, profile_json, memory_json, updated_at)
+         VALUES (?, ?, ?, '{}', ?)
+         ON CONFLICT(user_id) DO UPDATE SET autonomy_level = excluded.autonomy_level, profile_json = excluded.profile_json, updated_at = excluded.updated_at`,
+        userId, autonomyLevel, JSON.stringify(profile), now,
+    );
+    return getAutonomyProfile(userId);
+}
+
+async function rememberUserValue(userId, memoryType, memoryKey, memoryValue, scoreDelta = 1) {
+    const normalizedKey = String(memoryKey || '').trim().slice(0, 80);
+    const normalizedValue = String(memoryValue || '').trim().slice(0, 500);
+    if (!normalizedKey || !normalizedValue) return;
+    const now = Date.now();
+    await run(
+        `INSERT INTO portal_autonomy_memories(user_id, memory_type, memory_key, memory_value, score, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id, memory_type, memory_key, memory_value) DO UPDATE SET
+            score = MAX(-100, MIN(100, portal_autonomy_memories.score + excluded.score)),
+            updated_at = excluded.updated_at`,
+        userId, memoryType, normalizedKey, normalizedValue, scoreDelta, now, now,
+    );
+}
+
+async function loadAutonomyContext(userId) {
+    const [profile, memories, ideas, workflows, ventures, pendingApprovals] = await Promise.all([
+        getAutonomyProfile(userId),
+        all(
+            `SELECT id, memory_type AS memoryType, memory_key AS memoryKey, memory_value AS memoryValue, score, updated_at AS updatedAt
+             FROM portal_autonomy_memories WHERE user_id = ? ORDER BY score DESC, updated_at DESC LIMIT 200`,
+            userId,
+        ),
+        all(
+            `SELECT id, input_json AS inputJson, idea_json AS ideaJson, created_at AS createdAt
+             FROM portal_ideas WHERE user_id = ? ORDER BY id DESC LIMIT 20`,
+            userId,
+        ),
+        all(
+            `SELECT id, input_json AS inputJson, workflow_json AS workflowJson, created_at AS createdAt
+             FROM portal_workflows WHERE user_id = ? ORDER BY id DESC LIMIT 20`,
+            userId,
+        ),
+        all(
+            `SELECT id, name, stage, monthly_goal_cents AS monthlyGoalCents, updated_at AS updatedAt
+             FROM portal_ventures WHERE user_id = ? ORDER BY updated_at DESC LIMIT 20`,
+            userId,
+        ),
+        get(
+            `SELECT COUNT(*) AS count FROM portal_autonomy_approvals
+             WHERE user_id = ? AND status = 'pending'`,
+            userId,
+        ),
+    ]);
+    return {
+        profile,
+        memories,
+        ideas: ideas.map(row => ({ id: row.id, input: parseJsonObject(row.inputJson), idea: parseJsonObject(row.ideaJson), createdAt: row.createdAt })),
+        workflows: workflows.map(row => ({ id: row.id, input: parseJsonObject(row.inputJson), workflow: parseJsonObject(row.workflowJson), createdAt: row.createdAt })),
+        ventures,
+        pendingApprovals: Number(pendingApprovals?.count || 0),
+    };
+}
+
+async function saveAutonomySuggestions(userId, contextType, suggestions) {
+    const createdAt = Date.now();
+    const saved = [];
+    for (const suggestion of suggestions) {
+        const inserted = await run(
+            `INSERT INTO portal_autonomy_suggestions
+                (user_id, context_type, context_key, suggestion_json, status, feedback_note, created_at, updated_at)
+             VALUES (?, ?, ?, ?, 'pending', NULL, ?, ?)`,
+            userId,
+            contextType,
+            `${contextType}:${suggestion.field || 'unknown'}`,
+            JSON.stringify(suggestion),
+            createdAt,
+            createdAt,
+        );
+        saved.push({ id: inserted.lastID, contextType, ...suggestion, status: 'pending', createdAt, updatedAt: createdAt });
+    }
+    return saved;
+}
+
+async function buildAutonomyState(userId) {
+    const [profile, suggestions, missions, approvals, policies, emergencyStop, latestCheck, recentAudit] = await Promise.all([
+        getAutonomyProfile(userId),
+        all(
+            `SELECT id, context_type AS contextType, suggestion_json AS suggestionJson, status, feedback_note AS feedbackNote,
+                    created_at AS createdAt, updated_at AS updatedAt
+             FROM portal_autonomy_suggestions WHERE user_id = ? ORDER BY id DESC LIMIT 80`,
+            userId,
+        ),
+        all(
+            `SELECT id, mission_key AS missionKey, title, description, priority, status,
+                    requires_external_approval AS requiresExternalApproval, approval_status AS approvalStatus,
+                    external_action_type AS externalActionType, confidence, risk_level AS riskLevel,
+                    amount_cents AS amountCents, source, due_date AS dueDate,
+                    created_at AS createdAt, updated_at AS updatedAt
+             FROM portal_autonomy_missions WHERE user_id = ? ORDER BY priority DESC, id DESC LIMIT 40`,
+            userId,
+        ),
+        all(
+            `SELECT id, mission_id AS missionId, action_type AS actionType, prompt, payload_json AS payloadJson,
+                    status, note, created_at AS createdAt, updated_at AS updatedAt, resolved_at AS resolvedAt
+             FROM portal_autonomy_approvals WHERE user_id = ? ORDER BY id DESC LIMIT 40`,
+            userId,
+        ),
+        listStandingPolicies(userId),
+        getEmergencyStopState(userId),
+        getLatestControlCheck(userId),
+        all(
+            `SELECT id, event_type AS eventType, action_type AS actionType, amount_cents AS amountCents, metadata_json AS metadataJson, created_at AS createdAt
+             FROM portal_autonomy_audit
+             WHERE user_id = ?
+             ORDER BY id DESC
+             LIMIT 80`,
+            userId,
+        ),
+    ]);
+    const now = Date.now();
+    const pendingApprovals = approvals.filter(item => item.status === 'pending').length;
+    const overnightStart = now - (12 * 60 * 60 * 1000);
+    const overnightEvents = recentAudit.filter(item => Number(item.createdAt || 0) >= overnightStart);
+    const overnightDigest = {
+        windowHours: 12,
+        totalEvents: overnightEvents.length,
+        executedCount: overnightEvents.filter(item => item.eventType === 'mission.executed').length,
+        blockedCount: overnightEvents.filter(item => item.eventType === 'mission.blocked').length,
+        policyUpdates: overnightEvents.filter(item => item.eventType === 'policy.updated').length,
+        emergencyStopToggles: overnightEvents.filter(item => item.eventType === 'emergency_stop.updated').length,
+        pendingApprovals,
+        lastEventAt: overnightEvents[0]?.createdAt || null,
+    };
+    return {
+        profile,
+        policies,
+        emergencyStop,
+        executionStatus: {
+            autonomyLevel: profile?.autonomyLevel || 'assist',
+            emergencyStopEnabled: emergencyStop.enabled,
+            lastAutonomousRunAt: profile?.lastAutonomousRunAt || null,
+            activePolicyCount: policies.filter(policy => isPolicyActive(policy, now)).length,
+            pendingApprovals,
+            latestControlCheckPassed: Boolean(latestCheck?.passed),
+            latestControlCheckAt: latestCheck?.createdAt || null,
+            latestControlCheckFresh: isControlCheckFreshAndPassed(latestCheck, now),
+            controlCheckFailures: latestCheck?.details?.failedChecks || [],
+        },
+        overnightDigest,
+        suggestions: suggestions.map(row => ({
+            id: row.id,
+            contextType: row.contextType,
+            ...parseJsonObject(row.suggestionJson),
+            status: row.status,
+            feedbackNote: row.feedbackNote,
+            createdAt: row.createdAt,
+            updatedAt: row.updatedAt,
+        })),
+        missions: missions.map(row => ({
+            id: row.id,
+            missionKey: row.missionKey,
+            title: row.title,
+            description: row.description,
+            priority: row.priority,
+            status: row.status,
+            requiresExternalApproval: Boolean(row.requiresExternalApproval),
+            approvalStatus: row.approvalStatus,
+            externalActionType: row.externalActionType,
+            confidence: Number(row.confidence || 0),
+            riskLevel: row.riskLevel || 'medium',
+            amountCents: Number.isFinite(row.amountCents) ? Number(row.amountCents) : null,
+            source: row.source,
+            dueDate: row.dueDate,
+            createdAt: row.createdAt,
+            updatedAt: row.updatedAt,
+        })),
+        approvals: approvals.map(row => ({
+            id: row.id,
+            missionId: row.missionId,
+            actionType: row.actionType,
+            prompt: row.prompt,
+            payload: parseJsonObject(row.payloadJson),
+            status: row.status,
+            note: row.note,
+            createdAt: row.createdAt,
+            updatedAt: row.updatedAt,
+            resolvedAt: row.resolvedAt,
+        })),
+        auditLog: recentAudit.map(row => ({
+            id: row.id,
+            eventType: row.eventType,
+            actionType: row.actionType || null,
+            amountCents: Number.isFinite(row.amountCents) ? Number(row.amountCents) : null,
+            metadata: parseJsonObject(row.metadataJson),
+            createdAt: row.createdAt,
+        })),
+    };
+}
+
+async function runAutonomyPlannerForUser(userId, source = 'manual_run') {
+    const context = await loadAutonomyContext(userId);
+    const now = Date.now();
+    const [policies, emergencyStop, latestCheck] = await Promise.all([
+        listStandingPolicies(userId),
+        getEmergencyStopState(userId),
+        getLatestControlCheck(userId),
+    ]);
+    const policiesByType = new Map(policies.map(policy => [policy.actionType, policy]));
+    const shouldAutonomouslyExecute = context.profile?.autonomyLevel === 'autonomous' && !emergencyStop.enabled;
+    const missions = autonomyEngine.buildPrioritizedMissions({
+        autonomyLevel: context.profile?.autonomyLevel || 'assist',
+        ideas: context.ideas,
+        workflows: context.workflows,
+        ventures: context.ventures,
+        pendingApprovals: context.pendingApprovals,
+        now,
+    });
+    const auditEvents = [];
+    await transaction(async tx => {
+        await tx.run(
+            `DELETE FROM portal_autonomy_missions
+             WHERE user_id = ? AND source IN ('manual_run', 'autonomous_daily')`,
+            userId,
+        );
+        for (const mission of missions) {
+            const authorization = await evaluateMissionAuthorization(userId, mission, policiesByType, latestCheck, now);
+            const missionStatus = shouldAutonomouslyExecute && authorization.allow ? 'completed' : 'pending';
+            const approvalStatus = !mission.requiresExternalApproval
+                ? 'not_required'
+                : shouldAutonomouslyExecute && authorization.allow ? 'approved' : 'pending';
+            const inserted = await tx.run(
+                `INSERT INTO portal_autonomy_missions
+                    (user_id, mission_key, title, description, priority, status, requires_external_approval, approval_status,
+                     external_action_type, confidence, risk_level, amount_cents, source, due_date, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                userId,
+                mission.missionKey,
+                mission.title,
+                mission.description,
+                mission.priority,
+                missionStatus,
+                mission.requiresExternalApproval ? 1 : 0,
+                approvalStatus,
+                mission.externalActionType,
+                Number(mission.confidence || 0),
+                mission.riskLevel || 'medium',
+                Number.isSafeInteger(mission.amountCents) ? mission.amountCents : null,
+                source,
+                mission.dueDate,
+                now,
+                now,
+            );
+            if (missionStatus === 'completed') {
+                await tx.run(
+                    `UPDATE portal_autonomy_missions
+                     SET status = 'completed', updated_at = ?
+                     WHERE id = ? AND user_id = ?`,
+                    now,
+                    inserted.lastID,
+                    userId,
+                );
+                auditEvents.push({
+                    eventType: 'mission.executed',
+                    metadata: {
+                    missionId: inserted.lastID,
+                    missionKey: mission.missionKey,
+                    actionType: mission.externalActionType,
+                    amountCents: Number.isSafeInteger(mission.amountCents) ? mission.amountCents : null,
+                    source,
+                    confidence: Number(mission.confidence || 0),
+                    },
+                });
+                continue;
+            }
+            if (mission.requiresExternalApproval) {
+                const prompt = authorization.reason === 'policy-missing-or-expired'
+                    ? 'Keine aktive Standing Approval Policy vorhanden oder Policy ist abgelaufen.'
+                    : authorization.reason === 'confidence-below-threshold'
+                        ? 'Mission wurde blockiert: Konfidenz unter Mindestwert.'
+                        : authorization.reason === 'control-check-missing-or-failed'
+                            ? 'Mission wurde blockiert: Control Check fehlt oder ist fehlgeschlagen.'
+                            : authorization.reason === 'payment-per-action-cap-exceeded'
+                                ? 'Mission wurde blockiert: Payment-Cap pro Aktion überschritten.'
+                                : authorization.reason === 'payment-daily-cap-exceeded'
+                                    ? 'Mission wurde blockiert: Payment-Tagescap überschritten.'
+                                    : authorization.reason === 'payment-scope-invalid'
+                                        ? 'Mission wurde blockiert: Payment-Scope ist nicht zulässig.'
+                                        : 'Externe Aktion darf nur nach expliziter Freigabe erfolgen.';
+                await tx.run(
+                    `INSERT INTO portal_autonomy_approvals(user_id, mission_id, action_type, prompt, payload_json, status, created_at, updated_at)
+                     VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)`,
+                    userId,
+                    inserted.lastID,
+                    mission.externalActionType || 'external_action',
+                    prompt,
+                    JSON.stringify({
+                        missionKey: mission.missionKey,
+                        title: mission.title,
+                        reason: authorization.reason,
+                        confidence: Number(mission.confidence || 0),
+                        amountCents: Number.isSafeInteger(mission.amountCents) ? mission.amountCents : null,
+                    }),
+                    now,
+                    now,
+                );
+                auditEvents.push({
+                    eventType: 'mission.blocked',
+                    metadata: {
+                    missionId: inserted.lastID,
+                    missionKey: mission.missionKey,
+                    actionType: mission.externalActionType,
+                    amountCents: Number.isSafeInteger(mission.amountCents) ? mission.amountCents : null,
+                    reason: authorization.reason,
+                    source,
+                    },
+                });
+            }
+        }
+        await tx.run(
+            `INSERT INTO portal_autonomy_profiles(user_id, autonomy_level, profile_json, memory_json, last_autonomous_run_at, updated_at)
+             VALUES (?, 'assist', '{}', '{}', ?, ?)
+             ON CONFLICT(user_id) DO UPDATE SET last_autonomous_run_at = excluded.last_autonomous_run_at, updated_at = excluded.updated_at`,
+            userId,
+            now,
+            now,
+        );
+    });
+    for (const event of auditEvents) {
+        await logAutonomyAudit(userId, event.eventType, event.metadata);
+    }
+    return buildAutonomyState(userId);
+}
+
+async function updateSuggestionLearning(userId, suggestionId, action, feedbackNote = null) {
+    const allowedActions = new Set(['apply', 'accept', 'reject']);
+    if (!allowedActions.has(action)) {
+        const error = new Error('Ungültige Lernaktion.');
+        error.statusCode = 400;
+        throw error;
+    }
+    const status = action === 'apply' ? 'applied' : action === 'accept' ? 'accepted' : 'rejected';
+    const note = typeof feedbackNote === 'string' ? feedbackNote.trim().slice(0, 500) : null;
+    const now = Date.now();
+    const suggestionRow = await get(
+        `SELECT id, suggestion_json AS suggestionJson, context_type AS contextType
+         FROM portal_autonomy_suggestions WHERE id = ? AND user_id = ?`,
+        suggestionId, userId,
+    );
+    if (!suggestionRow) return null;
+    await run(
+        `UPDATE portal_autonomy_suggestions
+         SET status = ?, feedback_note = ?, updated_at = ? WHERE id = ? AND user_id = ?`,
+        status, note, now, suggestionId, userId,
+    );
+    const suggestion = parseJsonObject(suggestionRow.suggestionJson);
+    const scoreDelta = action === 'accept' ? 2 : action === 'apply' ? 1 : -1;
+    if (suggestion.field && suggestion.value !== undefined) {
+        await rememberUserValue(userId, 'form', suggestion.field, suggestion.value, scoreDelta);
+    }
+    await run(
+        `INSERT INTO portal_autonomy_feedback(user_id, suggestion_id, action, context_type, feature_key, feature_value, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        userId,
+        suggestionId,
+        action,
+        suggestionRow.contextType,
+        typeof suggestion.field === 'string' ? suggestion.field : null,
+        suggestion.value === undefined ? null : String(suggestion.value).slice(0, 500),
+        now,
+    );
+    return {
+        id: suggestionId,
+        status,
+        feedbackNote: note,
+        suggestion: {
+            id: suggestionId,
+            contextType: suggestionRow.contextType,
+            ...suggestion,
+            status,
+            feedbackNote: note,
+            updatedAt: now,
+        },
+    };
+}
+
 function getPublicBaseUrl() {
     const value = process.env.PUBLIC_BASE_URL || (process.env.NODE_ENV === 'production' ? '' : `http://localhost:${port}`);
     if (!value) throw new Error('PUBLIC_BASE_URL ist nicht konfiguriert.');
@@ -1408,6 +2216,223 @@ app.get('/api/auth/me', (req, res) => {
     res.json({ user: req.portalUser });
 });
 
+app.get('/api/autonomy/state', requireUser, async (req, res, next) => {
+    try {
+        const state = await buildAutonomyState(req.portalUser.id);
+        res.json(state);
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.put('/api/autonomy/profile', requireUser, async (req, res, next) => {
+    try {
+        const profile = await updateAutonomyProfile(req.portalUser.id, req.body || {});
+        res.json({ profile });
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.post('/api/autonomy/control-checks/run', requireUser, async (req, res, next) => {
+    try {
+        const result = await runAutonomyControlCheck(req.portalUser.id);
+        res.json(result);
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.put('/api/autonomy/policies/:actionType', requireUser, async (req, res, next) => {
+    const actionType = normalizeAutonomyActionType(req.params.actionType);
+    if (!actionType) {
+        res.status(400).json({ error: 'Ungültiger Aktionstyp für Standing Approval.' });
+        return;
+    }
+    try {
+        const policy = await updateStandingPolicy(req.portalUser.id, actionType, req.body || {});
+        res.json({ policy });
+    } catch (error) {
+        if (error.statusCode) {
+            res.status(error.statusCode).json({ error: error.message });
+            return;
+        }
+        next(error);
+    }
+});
+
+app.post('/api/autonomy/emergency-stop', requireUser, async (req, res, next) => {
+    const enabled = typeof req.body?.enabled === 'boolean' ? req.body.enabled : null;
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 500) : '';
+    if (enabled === null) {
+        res.status(400).json({ error: 'Emergency Stop benötigt enabled=true oder enabled=false.' });
+        return;
+    }
+    try {
+        const now = Date.now();
+        await run(
+            `INSERT INTO portal_autonomy_controls(user_id, emergency_stop_enabled, reason, updated_at)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(user_id) DO UPDATE SET emergency_stop_enabled = excluded.emergency_stop_enabled,
+                 reason = excluded.reason, updated_at = excluded.updated_at`,
+            req.portalUser.id,
+            enabled ? 1 : 0,
+            reason,
+            now,
+        );
+        await logAutonomyAudit(req.portalUser.id, 'emergency_stop.updated', { enabled, reason });
+        res.json({ emergencyStop: { enabled, reason, updatedAt: now } });
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.post('/api/autonomy/suggestions/generate', requireUser, async (req, res, next) => {
+    const contextType = autonomyEngine.normalizeContextType(typeof req.body?.contextType === 'string' ? req.body.contextType : '');
+    if (!contextType) {
+        res.status(400).json({ error: 'Der Vorschlagskontext ist ungültig.' });
+        return;
+    }
+    try {
+        const context = await loadAutonomyContext(req.portalUser.id);
+        const formData = req.body?.formData && typeof req.body.formData === 'object' && !Array.isArray(req.body.formData)
+            ? req.body.formData
+            : {};
+        const suggestions = autonomyEngine.generateContextSuggestions({
+            userId: req.portalUser.id,
+            contextType,
+            formData,
+            profile: context.profile?.profile || {},
+            memories: context.memories,
+            ideas: context.ideas,
+            workflows: context.workflows,
+            ventures: context.ventures,
+        });
+        const saved = await saveAutonomySuggestions(req.portalUser.id, contextType, suggestions);
+        res.status(201).json({ suggestions: saved });
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.post('/api/autonomy/suggestions/:suggestionId/apply', requireUser, async (req, res, next) => {
+    const suggestionId = Number(req.params.suggestionId);
+    if (!Number.isSafeInteger(suggestionId) || suggestionId < 1) {
+        res.status(400).json({ error: 'Ungültige Vorschlagskennung.' });
+        return;
+    }
+    try {
+        const updated = await updateSuggestionLearning(req.portalUser.id, suggestionId, 'apply', req.body?.note);
+        if (!updated) {
+            res.status(404).json({ error: 'Vorschlag nicht gefunden.' });
+            return;
+        }
+        res.json(updated);
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.post('/api/autonomy/suggestions/:suggestionId/accept', requireUser, async (req, res, next) => {
+    const suggestionId = Number(req.params.suggestionId);
+    if (!Number.isSafeInteger(suggestionId) || suggestionId < 1) {
+        res.status(400).json({ error: 'Ungültige Vorschlagskennung.' });
+        return;
+    }
+    try {
+        const updated = await updateSuggestionLearning(req.portalUser.id, suggestionId, 'accept', req.body?.note);
+        if (!updated) {
+            res.status(404).json({ error: 'Vorschlag nicht gefunden.' });
+            return;
+        }
+        res.json(updated);
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.post('/api/autonomy/suggestions/:suggestionId/reject', requireUser, async (req, res, next) => {
+    const suggestionId = Number(req.params.suggestionId);
+    if (!Number.isSafeInteger(suggestionId) || suggestionId < 1) {
+        res.status(400).json({ error: 'Ungültige Vorschlagskennung.' });
+        return;
+    }
+    try {
+        const updated = await updateSuggestionLearning(req.portalUser.id, suggestionId, 'reject', req.body?.note);
+        if (!updated) {
+            res.status(404).json({ error: 'Vorschlag nicht gefunden.' });
+            return;
+        }
+        res.json(updated);
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.post('/api/autonomy/missions/run', requireUser, async (req, res, next) => {
+    try {
+        const state = await runAutonomyPlannerForUser(req.portalUser.id, 'manual_run');
+        res.status(201).json({
+            missions: state.missions,
+            approvals: state.approvals.filter(approval => approval.status === 'pending'),
+            profile: state.profile,
+        });
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.post('/api/autonomy/approvals/:approvalId', requireUser, async (req, res, next) => {
+    const approvalId = Number(req.params.approvalId);
+    const decision = typeof req.body?.decision === 'string' ? req.body.decision : '';
+    const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 500) : null;
+    if (!Number.isSafeInteger(approvalId) || approvalId < 1 || !['approve', 'reject'].includes(decision)) {
+        res.status(400).json({ error: 'Ungültige Freigabeentscheidung.' });
+        return;
+    }
+    try {
+        const approval = await get(
+            `SELECT id, mission_id AS missionId, status
+             FROM portal_autonomy_approvals WHERE id = ? AND user_id = ?`,
+            approvalId, req.portalUser.id,
+        );
+        if (!approval) {
+            res.status(404).json({ error: 'Freigabeanfrage nicht gefunden.' });
+            return;
+        }
+        if (approval.status !== 'pending') {
+            res.status(409).json({ error: 'Diese Freigabe wurde bereits entschieden.' });
+            return;
+        }
+        const now = Date.now();
+        const approvalStatus = decision === 'approve' ? 'approved' : 'rejected';
+        const missionStatus = decision === 'approve' ? 'approved' : 'cancelled';
+        await transaction(async tx => {
+            await tx.run(
+                `UPDATE portal_autonomy_approvals
+                 SET status = ?, note = ?, resolved_at = ?, updated_at = ?
+                 WHERE id = ? AND user_id = ?`,
+                approvalStatus, note, now, now, approvalId, req.portalUser.id,
+            );
+            await tx.run(
+                `UPDATE portal_autonomy_missions
+                 SET approval_status = ?, status = ?, updated_at = ?
+                 WHERE id = ? AND user_id = ?`,
+                approvalStatus, missionStatus, now, approval.missionId, req.portalUser.id,
+            );
+        });
+        await logAutonomyAudit(req.portalUser.id, 'approval.resolved', {
+            approvalId,
+            missionId: approval.missionId,
+            decision,
+            note,
+        });
+        res.json({ approvalId, status: approvalStatus, missionStatus });
+    } catch (error) {
+        next(error);
+    }
+});
+
 app.post('/api/auth/register', rateLimit('register-ip', 8, 60 * 60 * 1000, clientIp), async (req, res, next) => {
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
@@ -1691,7 +2716,7 @@ app.post('/api/auth/logout', async (req, res, next) => {
 
 app.get('/api/account/export', requireUser, async (req, res, next) => {
     try {
-        const [ideas, workflows, businessSales, socialDrafts, marketBenchmarks, validationActions, codeTasks, ventures, ventureRevenue, studioAgents, studioProductions, studioAgentRuns, orders, invoices, subscriptions, usage] = await Promise.all([
+        const [ideas, workflows, businessSales, socialDrafts, marketBenchmarks, validationActions, codeTasks, ventures, ventureRevenue, studioAgents, studioProductions, studioAgentRuns, orders, invoices, subscriptions, usage, autonomyProfile, autonomyMemories, autonomySuggestions, autonomyMissions, autonomyApprovals] = await Promise.all([
             all('SELECT input_json, idea_json, created_at FROM portal_ideas WHERE user_id = ? ORDER BY id', req.portalUser.id),
             all('SELECT input_json, workflow_json, created_at FROM portal_workflows WHERE user_id = ? ORDER BY id', req.portalUser.id),
             all('SELECT idea_id, amount_minor, currency, created_at FROM portal_business_sales WHERE user_id = ? ORDER BY id', req.portalUser.id),
@@ -1721,6 +2746,22 @@ app.get('/api/account/export', requireUser, async (req, res, next) => {
             all('SELECT invoice_number, status, amount_due, amount_paid, currency, hosted_invoice_url, invoice_pdf, created_at FROM portal_invoices WHERE user_id = ? ORDER BY created_at DESC', req.portalUser.id),
             all('SELECT product_id, status, current_period_end, updated_at FROM portal_subscriptions WHERE user_id = ? ORDER BY updated_at DESC', req.portalUser.id),
             all('SELECT month_key, used_tokens, updated_at FROM portal_usage WHERE user_id = ? ORDER BY month_key DESC', req.portalUser.id),
+            get(`SELECT autonomy_level AS autonomyLevel, profile_json AS profileJson, memory_json AS memoryJson,
+                        last_autonomous_run_at AS lastAutonomousRunAt, updated_at AS updatedAt
+                 FROM portal_autonomy_profiles WHERE user_id = ?`, req.portalUser.id),
+            all(`SELECT memory_type AS memoryType, memory_key AS memoryKey, memory_value AS memoryValue, score,
+                        created_at AS createdAt, updated_at AS updatedAt
+                 FROM portal_autonomy_memories WHERE user_id = ? ORDER BY score DESC, updated_at DESC`, req.portalUser.id),
+            all(`SELECT context_type AS contextType, context_key AS contextKey, suggestion_json AS suggestionJson, status,
+                        feedback_note AS feedbackNote, created_at AS createdAt, updated_at AS updatedAt
+                 FROM portal_autonomy_suggestions WHERE user_id = ? ORDER BY id`, req.portalUser.id),
+            all(`SELECT mission_key AS missionKey, title, description, priority, status, requires_external_approval AS requiresExternalApproval,
+                        approval_status AS approvalStatus, external_action_type AS externalActionType, source,
+                        due_date AS dueDate, created_at AS createdAt, updated_at AS updatedAt
+                 FROM portal_autonomy_missions WHERE user_id = ? ORDER BY id`, req.portalUser.id),
+            all(`SELECT mission_id AS missionId, action_type AS actionType, prompt, payload_json AS payloadJson, status, note,
+                        resolved_at AS resolvedAt, created_at AS createdAt, updated_at AS updatedAt
+                 FROM portal_autonomy_approvals WHERE user_id = ? ORDER BY id`, req.portalUser.id),
         ]);
         res.json({
             exportedAt: new Date().toISOString(),
@@ -1754,6 +2795,34 @@ app.get('/api/account/export', requireUser, async (req, res, next) => {
             invoices,
             subscriptions,
             usage,
+            autonomy: {
+                profile: autonomyProfile ? {
+                    autonomyLevel: autonomyProfile.autonomyLevel,
+                    profile: parseJsonObject(autonomyProfile.profileJson),
+                    memory: parseJsonObject(autonomyProfile.memoryJson),
+                    lastAutonomousRunAt: autonomyProfile.lastAutonomousRunAt,
+                    updatedAt: autonomyProfile.updatedAt,
+                } : null,
+                memories: autonomyMemories,
+                suggestions: autonomySuggestions.map(item => ({
+                    contextType: item.contextType,
+                    contextKey: item.contextKey,
+                    suggestion: parseJsonObject(item.suggestionJson),
+                    status: item.status,
+                    feedbackNote: item.feedbackNote,
+                    createdAt: item.createdAt,
+                    updatedAt: item.updatedAt,
+                })),
+                missions: autonomyMissions.map(item => ({
+                    ...item,
+                    requiresExternalApproval: Boolean(item.requiresExternalApproval),
+                })),
+                approvals: autonomyApprovals.map(item => ({
+                    ...item,
+                    payload: parseJsonObject(item.payloadJson),
+                    payloadJson: undefined,
+                })),
+            },
         });
     } catch (error) {
         next(error);
@@ -2425,6 +3494,12 @@ app.post(
             );
             return { id: inserted.lastID, validationActions };
         });
+        await Promise.all([
+            rememberUserValue(req.portalUser.id, 'form', 'topic', storedInput.topic, 1),
+            rememberUserValue(req.portalUser.id, 'form', 'audience', storedInput.audience, 1),
+            rememberUserValue(req.portalUser.id, 'form', 'marketCountry', storedInput.marketCountry, 1),
+            rememberUserValue(req.portalUser.id, 'form', 'industry', storedInput.industry, 1),
+        ]);
         res.status(201).json({
             idea: {
                 id: result.id,
@@ -2574,11 +3649,17 @@ app.post(
         return;
     }
     try {
+        const createdAt = Date.now();
         const result = await run(
             'INSERT INTO portal_workflows(user_id, input_json, workflow_json, created_at) VALUES (?, ?, ?, ?)',
-            req.portalUser.id, JSON.stringify(input), JSON.stringify(workflow), Date.now(),
+            req.portalUser.id, JSON.stringify(input), JSON.stringify(workflow), createdAt,
         );
-        res.status(201).json({ workflow: { id: result.lastID, input, workflow, createdAt: Date.now() } });
+        await Promise.all([
+            rememberUserValue(req.portalUser.id, 'form', 'workflow-goal', input.goal, 1),
+            rememberUserValue(req.portalUser.id, 'form', 'workflow-audience', input.audience, 1),
+            rememberUserValue(req.portalUser.id, 'form', 'workflow-constraints', input.constraints, 1),
+        ]);
+        res.status(201).json({ workflow: { id: result.lastID, input, workflow, createdAt } });
     } catch (error) {
         next(error);
     }
@@ -3974,6 +5055,123 @@ const schema = `
         created_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS portal_account_audit_owner ON portal_account_audit(user_id, id DESC);
+    CREATE TABLE IF NOT EXISTS portal_autonomy_profiles (
+        user_id INTEGER PRIMARY KEY REFERENCES portal_users(id) ON DELETE CASCADE,
+        autonomy_level TEXT NOT NULL CHECK(autonomy_level IN ('manual', 'assist', 'autonomous')),
+        profile_json TEXT NOT NULL DEFAULT '{}',
+        memory_json TEXT NOT NULL DEFAULT '{}',
+        last_autonomous_run_at INTEGER,
+        updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS portal_autonomy_memories (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        memory_type TEXT NOT NULL,
+        memory_key TEXT NOT NULL,
+        memory_value TEXT NOT NULL,
+        score INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE(user_id, memory_type, memory_key, memory_value)
+    );
+    CREATE INDEX IF NOT EXISTS portal_autonomy_memories_owner ON portal_autonomy_memories(user_id, score DESC, updated_at DESC);
+    CREATE TABLE IF NOT EXISTS portal_autonomy_suggestions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        context_type TEXT NOT NULL,
+        context_key TEXT NOT NULL,
+        suggestion_json TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('pending', 'applied', 'accepted', 'rejected')),
+        feedback_note TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS portal_autonomy_suggestions_owner ON portal_autonomy_suggestions(user_id, id DESC);
+    CREATE TABLE IF NOT EXISTS portal_autonomy_feedback (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        suggestion_id INTEGER NOT NULL REFERENCES portal_autonomy_suggestions(id) ON DELETE CASCADE,
+        action TEXT NOT NULL CHECK(action IN ('apply', 'accept', 'reject')),
+        context_type TEXT NOT NULL,
+        feature_key TEXT,
+        feature_value TEXT,
+        created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS portal_autonomy_feedback_owner ON portal_autonomy_feedback(user_id, created_at DESC);
+    CREATE TABLE IF NOT EXISTS portal_autonomy_missions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        mission_key TEXT NOT NULL,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL,
+        priority INTEGER NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('pending', 'approved', 'completed', 'cancelled')),
+        requires_external_approval INTEGER NOT NULL CHECK(requires_external_approval IN (0, 1)),
+        approval_status TEXT NOT NULL CHECK(approval_status IN ('not_required', 'pending', 'approved', 'rejected')),
+        external_action_type TEXT,
+        confidence REAL NOT NULL DEFAULT 0,
+        risk_level TEXT NOT NULL DEFAULT 'medium',
+        amount_cents INTEGER,
+        source TEXT NOT NULL,
+        due_date TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS portal_autonomy_missions_owner ON portal_autonomy_missions(user_id, priority DESC, id DESC);
+    CREATE TABLE IF NOT EXISTS portal_autonomy_approvals (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        mission_id INTEGER NOT NULL REFERENCES portal_autonomy_missions(id) ON DELETE CASCADE,
+        action_type TEXT NOT NULL,
+        prompt TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('pending', 'approved', 'rejected')),
+        note TEXT,
+        resolved_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS portal_autonomy_approvals_owner ON portal_autonomy_approvals(user_id, status, id DESC);
+    CREATE TABLE IF NOT EXISTS portal_autonomy_standing_policies (
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        action_type TEXT NOT NULL,
+        enabled INTEGER NOT NULL CHECK(enabled IN (0, 1)),
+        require_high_confidence INTEGER NOT NULL CHECK(require_high_confidence IN (0, 1)),
+        require_checks_passed INTEGER NOT NULL CHECK(require_checks_passed IN (0, 1)),
+        expires_at INTEGER,
+        scope TEXT NOT NULL DEFAULT '',
+        payment_per_action_cap_cents INTEGER,
+        payment_daily_cap_cents INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY(user_id, action_type)
+    );
+    CREATE INDEX IF NOT EXISTS portal_autonomy_standing_policies_owner ON portal_autonomy_standing_policies(user_id, enabled, action_type);
+    CREATE TABLE IF NOT EXISTS portal_autonomy_control_checks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        check_type TEXT NOT NULL,
+        passed INTEGER NOT NULL CHECK(passed IN (0, 1)),
+        details_json TEXT NOT NULL DEFAULT '{}',
+        created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS portal_autonomy_control_checks_owner ON portal_autonomy_control_checks(user_id, created_at DESC);
+    CREATE TABLE IF NOT EXISTS portal_autonomy_controls (
+        user_id INTEGER PRIMARY KEY REFERENCES portal_users(id) ON DELETE CASCADE,
+        emergency_stop_enabled INTEGER NOT NULL CHECK(emergency_stop_enabled IN (0, 1)),
+        reason TEXT NOT NULL DEFAULT '',
+        updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS portal_autonomy_audit (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        event_type TEXT NOT NULL,
+        action_type TEXT,
+        amount_cents INTEGER,
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS portal_autonomy_audit_owner ON portal_autonomy_audit(user_id, created_at DESC);
     CREATE TABLE IF NOT EXISTS portal_schema_migrations (
         version INTEGER PRIMARY KEY,
         applied_at INTEGER NOT NULL
@@ -4000,6 +5198,11 @@ db.exec(schema, error => {
                 ['portal_orders', 'stripe_payment_intent_id', 'TEXT'],
                 ['portal_orders', 'stripe_subscription_id', 'TEXT'],
                 ['portal_orders', 'stripe_customer_id', 'TEXT'],
+                ['portal_autonomy_missions', 'confidence', 'REAL NOT NULL DEFAULT 0'],
+                ['portal_autonomy_missions', 'risk_level', "TEXT NOT NULL DEFAULT 'medium'"],
+                ['portal_autonomy_missions', 'amount_cents', 'INTEGER'],
+                ['portal_autonomy_audit', 'action_type', 'TEXT'],
+                ['portal_autonomy_audit', 'amount_cents', 'INTEGER'],
             ];
             for (const [table, column, definition] of columnsToEnsure) {
                 const columns = await tx.all(`PRAGMA table_info(${table})`);
@@ -4120,6 +5323,21 @@ db.exec(schema, error => {
             if (!versions.has(19)) {
                 await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', 19, Date.now());
             }
+            if (!versions.has(20)) {
+                await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', 20, Date.now());
+            }
+            if (!versions.has(21)) {
+                await tx.run(
+                    `UPDATE portal_autonomy_standing_policies
+                     SET enabled = 0
+                     WHERE action_type = 'payment' AND (
+                        scope = ''
+                        OR payment_per_action_cap_cents IS NULL
+                        OR payment_daily_cap_cents IS NULL
+                     )`,
+                );
+                await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', 21, Date.now());
+            }
         });
         await cleanupExpiredData();
     })().then(() => {
@@ -4133,6 +5351,12 @@ db.exec(schema, error => {
             });
         }, 60 * 60 * 1000);
         cleanupTimer.unref();
+        const autonomyTimer = setInterval(() => {
+            runAutonomousPlanner().catch(error => {
+                console.error('[Portal] Autonomie-Planlauf fehlgeschlagen:', error.message);
+            });
+        }, 60 * 60 * 1000);
+        autonomyTimer.unref();
         app.listen(port, '0.0.0.0', () => {
             console.log(`[Portal] listening on ${port}`);
         });
@@ -4158,5 +5382,29 @@ async function cleanupExpiredData() {
     for (const clip of expiredClips) {
         if (clip.file_path) await fs.promises.rm(clip.file_path, { force: true });
         await run(`DELETE FROM portal_social_clips WHERE id = ?`, clip.id);
+    }
+    await run(`DELETE FROM portal_autonomy_feedback WHERE created_at < ?`, now - 365 * 24 * 60 * 60 * 1000);
+    await run(`DELETE FROM portal_autonomy_suggestions WHERE updated_at < ?`, now - 180 * 24 * 60 * 60 * 1000);
+    await run(
+        `DELETE FROM portal_autonomy_approvals
+         WHERE status IN ('approved', 'rejected') AND updated_at < ?`,
+        now - 365 * 24 * 60 * 60 * 1000,
+    );
+    await run(`DELETE FROM portal_autonomy_control_checks WHERE created_at < ?`, now - 90 * 24 * 60 * 60 * 1000);
+    await run(`DELETE FROM portal_autonomy_audit WHERE created_at < ?`, now - 365 * 24 * 60 * 60 * 1000);
+}
+
+async function runAutonomousPlanner() {
+    const now = Date.now();
+    const dueProfiles = await all(
+        `SELECT user_id AS userId FROM portal_autonomy_profiles
+         WHERE autonomy_level = 'autonomous'
+           AND (last_autonomous_run_at IS NULL OR last_autonomous_run_at <= ?)
+         ORDER BY COALESCE(last_autonomous_run_at, 0) ASC
+         LIMIT 50`,
+        now - 24 * 60 * 60 * 1000,
+    );
+    for (const profile of dueProfiles) {
+        await runAutonomyPlannerForUser(profile.userId, 'autonomous_daily');
     }
 }
