@@ -421,6 +421,73 @@
                 <article class="card">
                     <h3>CRM / Integrations-Webhooks</h3>
                     <p>Inbound-Outcomes sind idempotent, tenant-isoliert und lösen keine sensiblen Aktionen automatisch aus.</p>
+                    <form id="autonomy-business-integration-context-form" class="studio-form-grid">
+                        <label>Business-User-ID<input id="autonomy-business-integration-user-id" maxlength="80" value="owner" placeholder="z. B. owner"></label>
+                        <button type="submit">Integration-Kontext laden</button>
+                    </form>
+                    <form id="autonomy-business-integration-policy-form" class="studio-form-grid">
+                        <label>Explizite Zustimmung erforderlich
+                            <select id="autonomy-business-policy-consent">
+                                <option value="true" selected>Ja</option>
+                                <option value="false">Nein</option>
+                            </select>
+                        </label>
+                        <label>Sensitive Freigabe erforderlich
+                            <select id="autonomy-business-policy-sensitive">
+                                <option value="true" selected>Ja</option>
+                                <option value="false">Nein</option>
+                            </select>
+                        </label>
+                        <label>Outbound-E-Mail erlauben
+                            <select id="autonomy-business-policy-outbound-email">
+                                <option value="false" selected>Nein</option>
+                                <option value="true">Ja</option>
+                            </select>
+                        </label>
+                        <label>Contract-Aktionen erlauben
+                            <select id="autonomy-business-policy-contract">
+                                <option value="false" selected>Nein</option>
+                                <option value="true">Ja</option>
+                            </select>
+                        </label>
+                        <label>Payment-Aktionen erlauben
+                            <select id="autonomy-business-policy-payment">
+                                <option value="false" selected>Nein</option>
+                                <option value="true">Ja</option>
+                            </select>
+                        </label>
+                        <label>Publishing-Aktionen erlauben
+                            <select id="autonomy-business-policy-publishing">
+                                <option value="false" selected>Nein</option>
+                                <option value="true">Ja</option>
+                            </select>
+                        </label>
+                        <button type="submit">Integration-Policy speichern</button>
+                    </form>
+                    <form id="autonomy-business-connection-form" class="studio-form-grid">
+                        <label>Provider
+                            <select id="autonomy-business-connection-provider">
+                                <option value="generic_webhook">generic_webhook</option>
+                                <option value="stripe">stripe</option>
+                                <option value="crm">crm</option>
+                                <option value="outbound_email">outbound_email</option>
+                            </select>
+                        </label>
+                        <label>Status
+                            <select id="autonomy-business-connection-status">
+                                <option value="inactive">inactive</option>
+                                <option value="active">active</option>
+                                <option value="error">error</option>
+                                <option value="disabled">disabled</option>
+                            </select>
+                        </label>
+                        <label>Config (JSON)<textarea id="autonomy-business-connection-config" maxlength="12000" placeholder='{"webhookPath":"crm/prod"}'></textarea></label>
+                        <label>Secret (optional)<textarea id="autonomy-business-connection-secret" maxlength="12000" placeholder='{"apiKey":"..."}'></textarea></label>
+                        <button type="submit">Connection speichern</button>
+                    </form>
+                    <div id="autonomy-business-integration-health"></div>
+                    <div id="autonomy-business-connections"></div>
+                    <div id="autonomy-business-integration-events"></div>
                     <form id="autonomy-business-webhook-key-form" class="studio-form-grid">
                         <label>Key-Label<input id="autonomy-business-webhook-key-label" maxlength="120" placeholder="z. B. HubSpot Production"></label>
                         <button type="submit">Webhook-Key erstellen</button>
@@ -1387,6 +1454,30 @@
             return events.slice(0, 40).map(item => `<p><strong>${new Date(item.createdAt).toLocaleString('de-DE')}</strong> · ${escapeHtml(item.eventType)}${item.eventKey ? ` · ${escapeHtml(item.eventKey)}` : ''}</p>`).join('');
         }
 
+        function renderBusinessIntegrationHealth(health) {
+            if (!health) return '<p>Keine Integrations-Health-Daten vorhanden.</p>';
+            const adapters = Object.entries(health.adapters || {}).map(([provider, item]) =>
+                `<li>${escapeHtml(provider)}: ${item.configured ? 'konfiguriert' : 'nicht konfiguriert'}</li>`).join('');
+            const events7d = (health.events7d || []).map(item =>
+                `${escapeHtml(item.direction)}:${escapeHtml(item.status)}=${Number(item.count || 0)}`).join(' · ');
+            return `<p><strong>Schema:</strong> v${Number(health.schemaMigrationVersion || 0)}</p>
+                <p><strong>Verified Outcomes:</strong> ${Number(health.conversions?.verifiedOutcomeCount || 0)} · <strong>Revenue (Minor):</strong> ${Number(health.conversions?.revenueMinor || 0).toLocaleString('de-DE')}</p>
+                <p><strong>Policy-Defaults:</strong> Consent=${health.policyDefaults?.requireExplicitConsent ? 'on' : 'off'} · Sensitive=${health.policyDefaults?.requireSensitiveApproval ? 'on' : 'off'} · Customized=${Number(health.policyDefaults?.customizedUserPolicies || 0)}</p>
+                <p><strong>Events 7d:</strong> ${events7d || 'keine'}</p>
+                <ul>${adapters || '<li>Keine Adapterdaten</li>'}</ul>`;
+        }
+
+        function renderBusinessIntegrationConnections(items) {
+            if (!items.length) return '<p>Keine Integration-Connections vorhanden.</p>';
+            return items.map(item => `<p><strong>${escapeHtml(item.businessUserId)}</strong> · ${escapeHtml(item.provider)} · ${escapeHtml(item.status)} · secret ${item.secretConfigured ? 'gesetzt' : 'nicht gesetzt'}${item.lastSuccessAt ? ` · zuletzt erfolgreich ${new Date(item.lastSuccessAt).toLocaleString('de-DE')}` : ''}${item.lastError ? ` · Fehler: ${escapeHtml(item.lastError)}` : ''}</p>`).join('');
+        }
+
+        function renderBusinessIntegrationEvents(items) {
+            if (!items.length) return '<p>Noch keine Integration-Events im Ledger.</p>';
+            return items.slice(0, 60).map(item =>
+                `<p><strong>${new Date(item.receivedAt).toLocaleString('de-DE')}</strong> · ${escapeHtml(item.businessUserId)} · ${escapeHtml(item.provider)} · ${escapeHtml(item.direction)} · ${escapeHtml(item.status)} · ${escapeHtml(item.eventType)}${item.convertedOutcomeId ? ` · Outcome #${Number(item.convertedOutcomeId)}` : ''}</p>`).join('');
+        }
+
         function renderAutonomyPolicies(items) {
             if (!items.length) return '<p>Keine Policy-Daten verfügbar.</p>';
             return items.map(item => {
@@ -1474,10 +1565,16 @@
             if ($('#autonomy-business-tenant-id').value.trim() === '') {
                 $('#autonomy-business-tenant-id').value = tenantId;
             }
+            if ($('#autonomy-business-integration-user-id').value.trim() === '') {
+                $('#autonomy-business-integration-user-id').value = autonomyState.businessOs?.businessUserId || 'owner';
+            }
             $('#autonomy-business-dna-versions').innerHTML = renderBusinessDnaVersions(autonomyState.businessOs?.versions || []);
             $('#autonomy-business-missions').innerHTML = renderBusinessMissions(autonomyState.businessOs?.missions || []);
             $('#autonomy-business-experiments').innerHTML = renderBusinessExperiments(autonomyState.businessOs?.experiments || []);
             $('#autonomy-business-analytics').innerHTML = renderBusinessAnalytics(autonomyState.businessOs?.analytics || null);
+            $('#autonomy-business-integration-health').innerHTML = renderBusinessIntegrationHealth(autonomyState.businessOs?.integrationHealth || null);
+            $('#autonomy-business-connections').innerHTML = renderBusinessIntegrationConnections(autonomyState.businessOs?.integrationConnections || []);
+            $('#autonomy-business-integration-events').innerHTML = renderBusinessIntegrationEvents(autonomyState.businessOs?.integrationEvents || []);
             $('#autonomy-business-webhook-keys').innerHTML = renderBusinessWebhookKeys(autonomyState.businessOs?.webhookKeys || []);
             $('#autonomy-business-webhook-events').innerHTML = renderBusinessWebhookEvents(autonomyState.businessOs?.webhookEvents || []);
             const dnaSelect = $('#autonomy-business-dna-version-id');
@@ -1495,6 +1592,15 @@
             renderBusinessTemplates(templates, selectedIndustry);
             $('#autonomy-business-evidence').innerHTML = renderBusinessEvidence(autonomyState.businessOs?.selectedMissionEvidence || []);
             $('#autonomy-business-approval-log').innerHTML = renderBusinessApprovalLog(autonomyState.businessOs?.selectedMissionApprovals || []);
+            const policy = autonomyState.businessOs?.integrationPolicy || null;
+            if (policy) {
+                $('#autonomy-business-policy-consent').value = policy.requireExplicitConsent ? 'true' : 'false';
+                $('#autonomy-business-policy-sensitive').value = policy.requireSensitiveApproval ? 'true' : 'false';
+                $('#autonomy-business-policy-outbound-email').value = policy.allowOutboundEmail ? 'true' : 'false';
+                $('#autonomy-business-policy-contract').value = policy.allowContractActions ? 'true' : 'false';
+                $('#autonomy-business-policy-payment').value = policy.allowPaymentActions ? 'true' : 'false';
+                $('#autonomy-business-policy-publishing').value = policy.allowPublishingActions ? 'true' : 'false';
+            }
         }
 
         function showBusinessNotice(message, ok = false) {
@@ -1505,7 +1611,9 @@
         async function refreshBusinessOs(tenantIdInput) {
             const tenantId = (tenantIdInput || '').trim().toLowerCase();
             if (!tenantId) throw new Error('Bitte gib eine gültige Tenant-ID ein.');
-            const [versionsPayload, missionsPayload, experimentsPayload, analyticsPayload, keysPayload, eventsPayload, templatesPayload] = await Promise.all([
+            const businessUserId = ($('#autonomy-business-integration-user-id').value || 'owner').trim().toLowerCase();
+            if (!businessUserId) throw new Error('Bitte gib eine gültige Business-User-ID ein.');
+            const [versionsPayload, missionsPayload, experimentsPayload, analyticsPayload, keysPayload, eventsPayload, templatesPayload, integrationConnectionsPayload, integrationEventsPayload, integrationHealthPayload, integrationPolicyPayload] = await Promise.all([
                 api(`/api/autonomy/business-os/tenants/${encodeURIComponent(tenantId)}/business-dna/versions`),
                 api(`/api/autonomy/business-os/tenants/${encodeURIComponent(tenantId)}/missions`),
                 api(`/api/autonomy/business-os/tenants/${encodeURIComponent(tenantId)}/experiments`),
@@ -1513,10 +1621,15 @@
                 api(`/api/autonomy/business-os/tenants/${encodeURIComponent(tenantId)}/webhook-keys`),
                 api(`/api/autonomy/business-os/tenants/${encodeURIComponent(tenantId)}/webhook-events`),
                 api('/api/autonomy/business-os/templates'),
+                api(`/api/autonomy/business-os/tenants/${encodeURIComponent(tenantId)}/integrations/connections`),
+                api(`/api/autonomy/business-os/tenants/${encodeURIComponent(tenantId)}/integrations/events`),
+                api(`/api/autonomy/business-os/tenants/${encodeURIComponent(tenantId)}/integrations/health`),
+                api(`/api/autonomy/business-os/tenants/${encodeURIComponent(tenantId)}/users/${encodeURIComponent(businessUserId)}/integrations/policies`),
             ]);
             autonomyState.businessOs = {
                 ...(autonomyState.businessOs || {}),
                 tenantId,
+                businessUserId,
                 templates: templatesPayload.templates || [],
                 versions: versionsPayload.versions || [],
                 missions: missionsPayload.missions || [],
@@ -1524,13 +1637,29 @@
                 analytics: analyticsPayload.analytics || null,
                 webhookKeys: keysPayload.keys || [],
                 webhookEvents: eventsPayload.events || [],
+                integrationConnections: integrationConnectionsPayload.connections || [],
+                integrationEvents: integrationEventsPayload.events || [],
+                integrationHealth: integrationHealthPayload || null,
+                integrationPolicy: integrationPolicyPayload.policy || null,
             };
             $('#autonomy-business-dna-versions').innerHTML = renderBusinessDnaVersions(autonomyState.businessOs.versions);
             $('#autonomy-business-missions').innerHTML = renderBusinessMissions(autonomyState.businessOs.missions);
             $('#autonomy-business-experiments').innerHTML = renderBusinessExperiments(autonomyState.businessOs.experiments);
             $('#autonomy-business-analytics').innerHTML = renderBusinessAnalytics(autonomyState.businessOs.analytics);
+            $('#autonomy-business-integration-health').innerHTML = renderBusinessIntegrationHealth(autonomyState.businessOs.integrationHealth);
+            $('#autonomy-business-connections').innerHTML = renderBusinessIntegrationConnections(autonomyState.businessOs.integrationConnections);
+            $('#autonomy-business-integration-events').innerHTML = renderBusinessIntegrationEvents(autonomyState.businessOs.integrationEvents);
             $('#autonomy-business-webhook-keys').innerHTML = renderBusinessWebhookKeys(autonomyState.businessOs.webhookKeys);
             $('#autonomy-business-webhook-events').innerHTML = renderBusinessWebhookEvents(autonomyState.businessOs.webhookEvents);
+            const policy = autonomyState.businessOs.integrationPolicy || null;
+            if (policy) {
+                $('#autonomy-business-policy-consent').value = policy.requireExplicitConsent ? 'true' : 'false';
+                $('#autonomy-business-policy-sensitive').value = policy.requireSensitiveApproval ? 'true' : 'false';
+                $('#autonomy-business-policy-outbound-email').value = policy.allowOutboundEmail ? 'true' : 'false';
+                $('#autonomy-business-policy-contract').value = policy.allowContractActions ? 'true' : 'false';
+                $('#autonomy-business-policy-payment').value = policy.allowPaymentActions ? 'true' : 'false';
+                $('#autonomy-business-policy-publishing').value = policy.allowPublishingActions ? 'true' : 'false';
+            }
             renderBusinessTemplates(autonomyState.businessOs.templates, $('#autonomy-business-template-industry').value);
             const dnaSelect = $('#autonomy-business-dna-version-id');
             dnaSelect.innerHTML = autonomyState.businessOs.versions.length
@@ -2404,6 +2533,80 @@
                 try {
                     await refreshBusinessOs($('#autonomy-business-tenant-id').value.trim().toLowerCase());
                     showBusinessNotice('Outcome-Analytics aktualisiert.', true);
+                } catch (error) {
+                    showBusinessNotice(error.message, false);
+                }
+            };
+            $('#autonomy-business-integration-context-form').onsubmit = async event => {
+                event.preventDefault();
+                try {
+                    await refreshBusinessOs($('#autonomy-business-tenant-id').value.trim().toLowerCase());
+                    showBusinessNotice('Integration-Kontext geladen.', true);
+                } catch (error) {
+                    showBusinessNotice(error.message, false);
+                }
+            };
+            $('#autonomy-business-integration-policy-form').onsubmit = async event => {
+                event.preventDefault();
+                const tenantId = $('#autonomy-business-tenant-id').value.trim().toLowerCase();
+                const businessUserId = ($('#autonomy-business-integration-user-id').value || 'owner').trim().toLowerCase();
+                try {
+                    await api(`/api/autonomy/business-os/tenants/${encodeURIComponent(tenantId)}/users/${encodeURIComponent(businessUserId)}/integrations/policies`, {
+                        method: 'PUT',
+                        body: JSON.stringify({
+                            requireExplicitConsent: $('#autonomy-business-policy-consent').value === 'true',
+                            requireSensitiveApproval: $('#autonomy-business-policy-sensitive').value === 'true',
+                            allowOutboundEmail: $('#autonomy-business-policy-outbound-email').value === 'true',
+                            allowContractActions: $('#autonomy-business-policy-contract').value === 'true',
+                            allowPaymentActions: $('#autonomy-business-policy-payment').value === 'true',
+                            allowPublishingActions: $('#autonomy-business-policy-publishing').value === 'true',
+                        }),
+                    });
+                    showBusinessNotice('Integration-Policy gespeichert.', true);
+                    await refreshBusinessOs(tenantId);
+                } catch (error) {
+                    showBusinessNotice(error.message, false);
+                }
+            };
+            $('#autonomy-business-connection-form').onsubmit = async event => {
+                event.preventDefault();
+                const tenantId = $('#autonomy-business-tenant-id').value.trim().toLowerCase();
+                const businessUserId = ($('#autonomy-business-integration-user-id').value || 'owner').trim().toLowerCase();
+                const provider = $('#autonomy-business-connection-provider').value;
+                const status = $('#autonomy-business-connection-status').value;
+                const configRaw = $('#autonomy-business-connection-config').value.trim();
+                const secretRaw = $('#autonomy-business-connection-secret').value.trim();
+                let config = {};
+                if (configRaw) {
+                    try {
+                        config = JSON.parse(configRaw);
+                    } catch {
+                        showBusinessNotice('Connection-Config muss valides JSON sein.', false);
+                        return;
+                    }
+                }
+                let secret = null;
+                if (secretRaw) {
+                    try {
+                        secret = JSON.parse(secretRaw);
+                    } catch {
+                        secret = secretRaw;
+                    }
+                }
+                try {
+                    await api(`/api/autonomy/business-os/tenants/${encodeURIComponent(tenantId)}/integrations/connections`, {
+                        method: 'POST',
+                        body: JSON.stringify({
+                            businessUserId,
+                            provider,
+                            status,
+                            config,
+                            secret,
+                        }),
+                    });
+                    showBusinessNotice(`Connection für ${provider} gespeichert.`, true);
+                    $('#autonomy-business-connection-secret').value = '';
+                    await refreshBusinessOs(tenantId);
                 } catch (error) {
                     showBusinessNotice(error.message, false);
                 }
