@@ -170,3 +170,228 @@ test('executes a governed Business-OS mission with required approvals and eviden
     });
     assert.equal(invalidMissionResponse.status, 400);
 });
+
+test('enforces tenant-safe integration hub defaults with masked secrets and idempotent event handling', async t => {
+    const root = await mkdtemp(path.join(tmpdir(), 'dashboard-business-os-phase4-'));
+    await mkdir(path.join(root, 'data', 'agent-input'), { recursive: true });
+    await mkdir(path.join(root, 'data', 'agent-output'), { recursive: true });
+    await mkdir(path.join(root, 'data', 'reports'), { recursive: true });
+    const dashboardPort = await reservePort();
+    const child = spawn(process.execPath, ['src/server.cjs'], {
+        cwd: process.cwd(),
+        env: {
+            ...process.env,
+            PORT: String(dashboardPort),
+            DATABASE_PATH: path.join(root, 'dashboard.sqlite'),
+            AGENT_WORKSPACE_ROOT: root,
+            APP_BASIC_AUTH: 'false',
+            DASHBOARD_USERNAME: 'dashboard-test',
+            DASHBOARD_PASSWORD: 'business-os-password',
+            RUN_AGENT_WORKER: 'false',
+            BUSINESS_OS_SECRET_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let logs = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', chunk => { logs += chunk; });
+    child.stderr.on('data', chunk => { logs += chunk; });
+
+    t.after(async () => {
+        if (child.exitCode === null) child.kill('SIGTERM');
+        await new Promise(resolve => {
+            if (child.exitCode !== null) return resolve();
+            child.once('exit', resolve);
+        });
+        await removeTemporaryRoot(root);
+    });
+
+    const baseUrl = `http://127.0.0.1:${dashboardPort}`;
+    const auth = `Basic ${Buffer.from('dashboard-test:business-os-password').toString('base64')}`;
+    await waitForServer(`${baseUrl}/health`, child, () => logs);
+
+    const createConnection = async (tenantId, userId, provider, payload) => fetch(
+        `${baseUrl}/api/business-os/tenants/${tenantId}/users/${userId}/integrations/connections`,
+        {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ provider, ...payload }),
+        },
+    );
+
+    const tenantA = 'tenant-alpha';
+    const tenantB = 'tenant-beta';
+    const userA = 'alice';
+    const userB = 'bob';
+    const connectionSecret = 'top-secret-token-value';
+
+    const connectionA = await createConnection(tenantA, userA, 'generic_webhook', {
+        status: 'active',
+        config: { endpoint: 'https://example.test/hook', webhookKey: 'alpha-webhook-key' },
+        secret: connectionSecret,
+    });
+    assert.equal(connectionA.status, 201);
+    const connectionAData = await connectionA.json();
+    assert.equal(connectionAData.connection.secretConfigured, true);
+    assert.equal(connectionAData.connection.secretMasked, '***');
+    assert.equal(JSON.stringify(connectionAData).includes(connectionSecret), false);
+    assert.equal(connectionAData.connection.config.webhookKey, undefined);
+    assert.equal(connectionAData.connection.config.webhookKeyHash, '***');
+
+    const connectionB = await createConnection(tenantB, userB, 'generic_webhook', {
+        status: 'active',
+        config: { endpoint: 'https://example.test/b-hook', webhookKey: 'beta-webhook-key' },
+        secret: 'other-secret',
+    });
+    assert.equal(connectionB.status, 201);
+
+    const listA = await fetch(`${baseUrl}/api/business-os/tenants/${tenantA}/users/${userA}/integrations/connections`);
+    assert.equal(listA.status, 200);
+    const listAData = await listA.json();
+    assert.equal(Array.isArray(listAData.connections), true);
+    assert.equal(listAData.connections.length, 1);
+    assert.equal(listAData.connections[0].tenantId, tenantA);
+    assert.equal(listAData.connections[0].userId, userA);
+    assert.equal(listAData.schemaMigrationVersion, 24);
+    assert.equal(JSON.stringify(listAData).includes(connectionSecret), false);
+
+    const ingestionPayload = {
+        provider: 'generic_webhook',
+        payload: {
+            id: 'evt-tenant-alpha-1',
+            eventType: 'crm.deal.won',
+            verified: true,
+            summary: 'Deal won and externally verified.',
+            outcome: { type: 'experiment_win', metricName: 'won_deal', metricValue: 1 },
+            revenue: { amountCents: 15900, currency: 'eur', reference: 'deal-159' },
+        },
+    };
+    const firstIngestion = await fetch(
+        `${baseUrl}/api/business-os/tenants/${tenantA}/users/${userA}/integrations/events`,
+        {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(ingestionPayload),
+        },
+    );
+    assert.equal(firstIngestion.status, 201);
+    const firstData = await firstIngestion.json();
+    assert.equal(firstData.duplicate, false);
+    assert.equal(firstData.status, 'processed');
+
+    const duplicateIngestion = await fetch(
+        `${baseUrl}/api/business-os/tenants/${tenantA}/users/${userA}/integrations/events`,
+        {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(ingestionPayload),
+        },
+    );
+    assert.equal(duplicateIngestion.status, 202);
+    const duplicateData = await duplicateIngestion.json();
+    assert.equal(duplicateData.duplicate, true);
+    assert.equal(duplicateData.status, 'duplicate');
+
+    const healthA = await fetch(`${baseUrl}/api/business-os/tenants/${tenantA}/integrations/health`);
+    assert.equal(healthA.status, 200);
+    const healthAData = await healthA.json();
+    assert.equal(healthAData.conversions.revenueAttributionCount, 1);
+    assert.equal(healthAData.conversions.revenueCents, 15900);
+    assert.equal(healthAData.policyDefaults.requireExplicitConsent, true);
+    assert.equal(healthAData.policyDefaults.requireSensitiveApproval, true);
+    assert.equal(healthAData.events7d.some(item => item.status === 'duplicate'), true);
+
+    const healthB = await fetch(`${baseUrl}/api/business-os/tenants/${tenantB}/integrations/health`);
+    assert.equal(healthB.status, 200);
+    const healthBData = await healthB.json();
+    assert.equal(healthBData.conversions.revenueAttributionCount, 0);
+    assert.equal(healthBData.conversions.revenueCents, 0);
+
+    const defaultPolicy = await fetch(`${baseUrl}/api/business-os/tenants/${tenantA}/users/new-user/policies/integrations`);
+    assert.equal(defaultPolicy.status, 200);
+    const defaultPolicyData = await defaultPolicy.json();
+    assert.equal(defaultPolicyData.policy.requireExplicitConsent, true);
+    assert.equal(defaultPolicyData.policy.requireSensitiveApproval, true);
+    assert.equal(defaultPolicyData.policy.allowOutboundEmail, false);
+
+    const emailConnection = await createConnection(tenantA, 'new-user', 'outbound_email', {
+        status: 'active',
+        config: { channel: 'brevo' },
+        secret: { apiKey: 'brevo-secret' },
+    });
+    assert.equal(emailConnection.status, 201);
+
+    const outboundWithoutConsent = await fetch(
+        `${baseUrl}/api/business-os/tenants/${tenantA}/users/new-user/integrations/outbound-actions`,
+        {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+                provider: 'outbound_email',
+                actionType: 'email_send',
+                payload: { to: 'lead@example.com', subject: 'Hi' },
+            }),
+        },
+    );
+    assert.equal(outboundWithoutConsent.status, 409);
+
+    const outboundPaymentWithoutAdmin = await fetch(
+        `${baseUrl}/api/business-os/tenants/${tenantA}/users/new-user/integrations/outbound-actions`,
+        {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+                provider: 'outbound_email',
+                actionType: 'payment',
+                consentGranted: true,
+                payload: { amountCents: 1500 },
+            }),
+        },
+    );
+    assert.equal(outboundPaymentWithoutAdmin.status, 409);
+
+    const enablePolicy = await fetch(`${baseUrl}/api/business-os/tenants/${tenantA}/users/new-user/policies/integrations`, {
+        method: 'PUT',
+        headers: { authorization: auth, 'content-type': 'application/json' },
+        body: JSON.stringify({
+            requireExplicitConsent: true,
+            requireSensitiveApproval: true,
+            allowOutboundEmail: true,
+            allowPaymentActions: true,
+        }),
+    });
+    assert.equal(enablePolicy.status, 201);
+
+    const outboundBlockedByApproval = await fetch(
+        `${baseUrl}/api/business-os/tenants/${tenantA}/users/new-user/integrations/outbound-actions`,
+        {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+                provider: 'outbound_email',
+                actionType: 'payment',
+                consentGranted: true,
+                payload: { amountCents: 1500 },
+            }),
+        },
+    );
+    assert.equal(outboundBlockedByApproval.status, 403);
+
+    const outboundAdminApproved = await fetch(
+        `${baseUrl}/api/business-os/tenants/${tenantA}/users/new-user/integrations/outbound-actions`,
+        {
+            method: 'POST',
+            headers: { authorization: auth, 'content-type': 'application/json' },
+            body: JSON.stringify({
+                provider: 'outbound_email',
+                actionType: 'payment',
+                consentGranted: true,
+                payload: { amountCents: 1500 },
+            }),
+        },
+    );
+    assert.equal(outboundAdminApproved.status, 202);
+    const outboundAdminData = await outboundAdminApproved.json();
+    assert.equal(outboundAdminData.status, 'blocked');
+});
