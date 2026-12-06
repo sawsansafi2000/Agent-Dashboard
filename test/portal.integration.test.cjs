@@ -151,6 +151,7 @@ test('public portal generates local templates and fulfills paid workflow access 
                 sourceUrl: 'https://tax.example.test/germany',
             }]),
             PORTAL_ERROR_TOKEN: 'portal-internal-test-token-12345678901234567890',
+            BUSINESS_OS_SECRET_KEY: '1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef',
             INTERNAL_AGENT_API_TOKEN: 'agent-internal-test-token-12345678901234567890',
             SOCIAL_PUBLISHING_ENABLED: 'true',
             PORTAL_MONTHLY_TOKEN_LIMIT: '1300',
