@@ -1326,7 +1326,7 @@ app.get('/api/policies/owner', (req, res) => {
     });
 });
 
-app.put('/api/policies/owner', (req, res) => {
+function updateOwnerPolicy(req, res) {
     if (!isDashboardAuthenticated(req)) {
         return res.status(403).json({ success: false, error: 'Owner-Policy kann nur im Admin-Bereich geändert werden.' });
     }
@@ -1359,7 +1359,9 @@ app.put('/api/policies/owner', (req, res) => {
             ? res.status(500).json({ success: false, error: error.message })
             : res.status(201).json({ success: true })
     );
-});
+}
+app.put('/api/policies/owner', updateOwnerPolicy);
+app.post('/api/policies/owner', updateOwnerPolicy);
 
 app.get('/api/policies/tenant/:tenantId', (req, res) => {
     getTenantAutonomyPolicy(req.params.tenantId, (error, row) => {
