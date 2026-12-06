@@ -240,6 +240,7 @@
                         <button data-studio-module="team" type="button">KI-Mitarbeiter</button>
                         <button data-studio-module="builder" type="button">Apps & Systeme bauen</button>
                         <button data-studio-module="ventures" type="button">Ventures & Umsatz</button>
+                        <button data-studio-module="autonomy" type="button">Autonomie & Missionen</button>
                         <button data-studio-module="ideas" type="button">Ideen & Validierung</button>
                         <button data-studio-module="workflows" type="button">Workflows & Freigaben</button>
                         <button data-studio-module="avatars" type="button">Avatare & Videoanrufe</button>
@@ -316,6 +317,46 @@
                 <article class="card"><h2>Verbindliche Betriebsregeln</h2><p>Diese Regeln gelten systemweit und werden in der aktuellen Stufe serverseitig vorgegeben.</p><div id="policy-grid" class="policy-grid"></div></article>
                 <article class="card"><h2>Sicherheit, Freigaben und Grenzen</h2><div class="security-grid"><article class="card"><h3>Eigenes lokales Avatar-Modell</h3><p><strong>NV-Phoneme-Viseme-1 v1.1.0</strong> mit kostenlosem lokalem Lippen-Overlay: prozedurale deutsche Phonem-/Visem-Steuerung, perspektivisches Gesichtsmodell, Maus-/Touch-Tracking und browserseitige Ausführung. Null Modell-, Credit- oder Providerkosten. Es ist bewusst kein trainiertes Diffusionsmodell.</p></article><article class="card"><h3>Standardmäßig aktiv</h3><p>Tenant-Isolation, CSRF, sichere Sitzungen, Passworthashing, externe Umsatzprüfung, keine beliebige Shell-Ausführung im Nutzer-Portal.</p></article><article class="card"><h3>Menschliche Freigabe</h3><p>Neue externe Kontakte, Veröffentlichungen, Telefonie, Geldbewegungen, Produktion mit personenbezogenen Daten und risikoreiche Aktionen.</p></article><article class="card"><h3>Nicht vorgetäuscht</h3><p>Keine erfundene Aktivität, kein garantiertes Einkommen, keine täuschenden echten Avatare, keine automatische Einwilligung und keine ungenehmigten Käufe.</p></article><article class="card"><h3>Erforderlich vor Betrieb</h3><p>Rechtsprüfung, Anbieter-DPA/AGB, KYC, Steuer-/Rechnungslogik, Refunds, Einwilligungen, Auszahlungen und Monitoring.</p></article></div></article>
             </section>
+            <section class="studio-module" data-module="autonomy" hidden>
+                <article class="card">
+                    <h2>Autonome Missionen und persönliches Memory</h2>
+                    <p>Lokale 0-€-Vorschläge nutzen deine gespeicherten Präferenzen pro Tenant. Das System erstellt nur Entwürfe und Pläne (kein selbstverbessernder Code, kein autonomes Verkaufen, keine unbeaufsichtigten Kundenantworten). Externe Aktionen bleiben immer freigabepflichtig.</p>
+                    <form id="autonomy-profile-form" class="studio-form-grid">
+                        <label>Autonomiestufe<select id="autonomy-level"><option value="manual">Manuell</option><option value="assist" selected>Assistiert</option><option value="autonomous">Autonom (mit Freigaben)</option></select></label>
+                        <label>Fokusthema<input id="autonomy-focus-topic" maxlength="160" placeholder="z. B. Lead-Qualifizierung"></label>
+                        <label>Bevorzugte Zielgruppe<input id="autonomy-preferred-audience" maxlength="160" placeholder="z. B. lokale Dienstleister"></label>
+                        <label>Bevorzugter Zielmarkt<input id="autonomy-preferred-market" maxlength="100" placeholder="z. B. Deutschland"></label>
+                        <label>Fokusziel<input id="autonomy-focus-goal" maxlength="220" placeholder="z. B. Pilot in 14 Tagen validieren"></label>
+                        <label>Venture-Nische<input id="autonomy-venture-niche" maxlength="220" placeholder="z. B. Operations-Automatisierung"></label>
+                        <button type="submit">Memory und Stufe speichern</button>
+                    </form>
+                    <div class="guide-controls">
+                        <button id="autonomy-run-missions" type="button">Missionen neu planen</button>
+                        <button class="secondary" id="autonomy-control-check" type="button">Control Check ausführen</button>
+                        <button class="secondary" id="autonomy-refresh" type="button">Aktualisieren</button>
+                    </div>
+                    <div class="notice" id="autonomy-notice" role="status" aria-live="polite"></div>
+                </article>
+                <article class="card">
+                    <h3>Standing Approvals pro Aktion</h3>
+                    <p>Nur aktive Policies mit gültigem Ablaufdatum autorisieren autonome Ausführung. Zahlungen benötigen Scope und Caps in Cent.</p>
+                    <div id="autonomy-policy-list"></div>
+                </article>
+                <article class="card">
+                    <h3>Aktueller Ausführungsstatus</h3>
+                    <div id="autonomy-execution-status"></div>
+                    <form id="autonomy-emergency-stop-form" class="studio-form-grid">
+                        <label>Emergency Stop<select id="autonomy-emergency-stop-enabled"><option value="false">Deaktiviert</option><option value="true">Aktiviert</option></select></label>
+                        <label>Grund<input id="autonomy-emergency-stop-reason" maxlength="500" placeholder="z. B. Unerwartete Aktivität nachts"></label>
+                        <button type="submit">Emergency Stop speichern</button>
+                    </form>
+                </article>
+                <article class="card"><h3>Overnight Activity Digest</h3><div id="autonomy-overnight-digest"></div></article>
+                <article class="card"><h3>Autonomie-Auditlog</h3><div id="autonomy-audit-log"></div></article>
+                <article class="card"><h3>Priorisierte nächste Missionen</h3><div id="autonomy-missions"></div></article>
+                <article class="card"><h3>Freigaben für externe Aktionen</h3><div id="autonomy-approvals"></div></article>
+                <article class="card"><h3>Lernende Vorschläge</h3><div id="autonomy-suggestions"></div></article>
+            </section>
             <div class="studio-module" data-module="ideas" hidden>
             <form id="idea-form" class="card">
                 <label for="topic">Thema oder Problem</label>
@@ -347,6 +388,7 @@
                 <label for="monthly-fixed-costs">Fixkosten pro Monat</label>
                 <input id="monthly-fixed-costs" name="monthlyFixedCosts" type="number" min="0" max="1000000" step="any" placeholder="z. B. 150" required>
                 <p>Nutze grobe, eigene Testannahmen. Die Rechnung ist keine Marktprognose und berücksichtigt keine Steuern oder Zahlungsanbietergebühren.</p>
+                <button class="secondary" id="idea-suggest" type="button">Formularvorschläge laden</button>
                 <button id="idea-submit" type="submit">Ideen-Entwurf erstellen</button>
                 <div class="notice" id="idea-notice" role="status" aria-live="polite"></div>
             </form>
@@ -458,6 +500,7 @@
                     <input id="workflow-audience" name="audience" maxlength="120">
                     <label for="workflow-constraints">Rahmenbedingungen (optional)</label>
                     <input id="workflow-constraints" name="constraints" maxlength="300" placeholder="z. B. manuell, ohne externe Dienste">
+                    <button class="secondary" id="workflow-suggest" type="button">Formularvorschläge laden</button>
                     <button id="workflow-submit" type="submit">Workflow erstellen</button>
                     <div class="notice" id="workflow-notice" role="status" aria-live="polite"></div>
                 </form>
@@ -1083,6 +1126,160 @@
 
         let cachedIdeas = [];
         let cachedWorkflows = [];
+        let autonomyState = {
+            profile: null,
+            policies: [],
+            emergencyStop: { enabled: false, reason: '', updatedAt: null },
+            executionStatus: {},
+            overnightDigest: {},
+            auditLog: [],
+            suggestions: [],
+            missions: [],
+            approvals: [],
+        };
+        const autonomyActionLabels = {
+            publishing: 'Publishing',
+            marketing: 'Marketing',
+            external_contact: 'External Contact',
+            payment: 'Payment',
+            code_change: 'Code Change',
+            deployment: 'Deployment',
+        };
+
+        function escapeAttr(value) {
+            return escapeHtml(String(value ?? '')).replace(/"/g, '&quot;');
+        }
+
+        function suggestionFieldSelector(contextType, field) {
+            if (contextType === 'idea-form') {
+                const mapping = {
+                    topic: '#topic',
+                    audience: '#audience',
+                    strengths: '#strengths',
+                    marketCountry: '#market-country',
+                    industry: '#industry',
+                    unitPrice: '#unit-price',
+                    expectedMonthlySales: '#expected-monthly-sales',
+                    variableCostPerSale: '#variable-cost',
+                    monthlyFixedCosts: '#monthly-fixed-costs',
+                };
+                return mapping[field] || null;
+            }
+            if (contextType === 'workflow-form') {
+                const mapping = { goal: '#workflow-goal', audience: '#workflow-audience', constraints: '#workflow-constraints' };
+                return mapping[field] || null;
+            }
+            return null;
+        }
+
+        function renderAutonomyMissions(items) {
+            if (!items.length) return '<p>Noch keine Missionen geplant.</p>';
+            return items.map(item => `<article class="card"><span class="eyebrow">Priorität ${Number(item.priority)} · ${escapeHtml(item.status)}</span><h3>${escapeHtml(item.title)}</h3><p>${escapeHtml(item.description)}</p><p><strong>Fällig:</strong> ${item.dueDate ? new Date(item.dueDate).toLocaleString('de-DE') : 'offen'}</p><p><strong>Externe Aktion:</strong> ${item.requiresExternalApproval ? 'Freigabe erforderlich' : 'nicht erforderlich'}</p></article>`).join('');
+        }
+
+        function renderAutonomyApprovals(items) {
+            if (!items.length) return '<p>Keine ausstehenden externen Freigaben.</p>';
+            return items.map(item => `<article class="card"><span class="eyebrow">${escapeHtml(item.status)}</span><h3>${escapeHtml(item.actionType)}</h3><p>${escapeHtml(item.prompt)}</p><div class="guide-controls">${item.status === 'pending' ? `<button type="button" data-autonomy-approval="${item.id}" data-autonomy-decision="approve">Freigeben</button><button class="secondary" type="button" data-autonomy-approval="${item.id}" data-autonomy-decision="reject">Ablehnen</button>` : '<span>Entschieden</span>'}</div></article>`).join('');
+        }
+
+        function renderAutonomyPolicies(items) {
+            if (!items.length) return '<p>Keine Policy-Daten verfügbar.</p>';
+            return items.map(item => {
+                const actionType = String(item.actionType || '');
+                const paymentFields = actionType === 'payment'
+                    ? `<label>Cap pro Aktion (Cent)<input type="number" min="1" step="1" data-policy-field="paymentPerActionCapCents" value="${escapeAttr(item.paymentPerActionCapCents ?? '')}"></label>
+                       <label>Tagescap (Cent)<input type="number" min="1" step="1" data-policy-field="paymentDailyCapCents" value="${escapeAttr(item.paymentDailyCapCents ?? '')}"></label>`
+                    : '';
+                const expiresValue = item.expiresAt ? new Date(item.expiresAt).toISOString().slice(0, 16) : '';
+                return `<form class="card studio-form-grid" data-autonomy-policy="${escapeAttr(actionType)}">
+                    <h4>${escapeHtml(autonomyActionLabels[actionType] || actionType)}</h4>
+                    <label>Aktiviert<select data-policy-field="enabled"><option value="false"${item.enabled ? '' : ' selected'}>Nein</option><option value="true"${item.enabled ? ' selected' : ''}>Ja</option></select></label>
+                    <label>Scope<input maxlength="500" data-policy-field="scope" value="${escapeAttr(item.scope || '')}" placeholder="Erlaubter Handlungsrahmen"></label>
+                    <label>Ablaufdatum<select data-policy-field="expiryMode"><option value="none"${item.expiresAt ? '' : ' selected'}>Kein Ablaufdatum</option><option value="date"${item.expiresAt ? ' selected' : ''}>Mit Ablaufdatum</option></select></label>
+                    <label>Detailliertes Ablaufdatum<input type="datetime-local" data-policy-field="expiresAt" value="${escapeAttr(expiresValue)}"></label>
+                    <label>High Confidence erforderlich<select data-policy-field="requireHighConfidence"><option value="true"${item.requireHighConfidence ? ' selected' : ''}>Ja</option><option value="false"${item.requireHighConfidence ? '' : ' selected'}>Nein</option></select></label>
+                    <label>Checks bestanden<select data-policy-field="requireChecksPassed"><option value="true"${item.requireChecksPassed ? ' selected' : ''}>Ja</option><option value="false"${item.requireChecksPassed ? '' : ' selected'}>Nein</option></select></label>
+                    ${paymentFields}
+                    <button type="submit">Policy speichern</button>
+                </form>`;
+            }).join('');
+        }
+
+        function renderAutonomyExecutionStatus(status) {
+            if (!status || typeof status !== 'object') return '<p>Status nicht verfügbar.</p>';
+            const failures = Array.isArray(status.controlCheckFailures) ? status.controlCheckFailures : [];
+            return `<p><strong>Autonomiestufe:</strong> ${escapeHtml(status.autonomyLevel || 'assist')}</p>
+                <p><strong>Emergency Stop:</strong> ${status.emergencyStopEnabled ? 'aktiv' : 'deaktiviert'}</p>
+                <p><strong>Aktive Policies:</strong> ${Number(status.activePolicyCount || 0)}</p>
+                <p><strong>Offene Freigaben:</strong> ${Number(status.pendingApprovals || 0)}</p>
+                <p><strong>Letzter Control Check:</strong> ${status.latestControlCheckAt ? new Date(status.latestControlCheckAt).toLocaleString('de-DE') : 'keiner'} · ${status.latestControlCheckPassed ? 'bestanden' : 'nicht bestanden'}</p>
+                <p><strong>Check aktuell:</strong> ${status.latestControlCheckFresh ? 'ja' : 'nein'}</p>
+                ${failures.length ? `<ul>${failures.map(item => `<li>${escapeHtml(item.key || 'check')}: ${escapeHtml(item.message || 'fehlgeschlagen')}</li>`).join('')}</ul>` : ''}`;
+        }
+
+        function renderAutonomyOvernightDigest(digest) {
+            if (!digest || typeof digest !== 'object') return '<p>Kein Digest verfügbar.</p>';
+            return `<p><strong>Fenster:</strong> letzte ${Number(digest.windowHours || 12)} Stunden</p>
+                <p><strong>Events:</strong> ${Number(digest.totalEvents || 0)} · <strong>Ausgeführt:</strong> ${Number(digest.executedCount || 0)} · <strong>Blockiert:</strong> ${Number(digest.blockedCount || 0)}</p>
+                <p><strong>Policy-Änderungen:</strong> ${Number(digest.policyUpdates || 0)} · <strong>Emergency-Toggles:</strong> ${Number(digest.emergencyStopToggles || 0)}</p>
+                <p><strong>Offene Freigaben:</strong> ${Number(digest.pendingApprovals || 0)}</p>
+                <p><strong>Letztes Event:</strong> ${digest.lastEventAt ? new Date(digest.lastEventAt).toLocaleString('de-DE') : 'kein Event'}</p>`;
+        }
+
+        function renderAutonomyAuditLog(items) {
+            if (!items.length) return '<p>Noch keine Audit-Einträge vorhanden.</p>';
+            return items.slice(0, 20).map(item => {
+                const actionLabel = item.actionType ? ` · ${escapeHtml(item.actionType)}` : '';
+                const amountLabel = Number.isFinite(item.amountCents) ? ` · ${Number(item.amountCents)} Cent` : '';
+                return `<p><strong>${new Date(item.createdAt).toLocaleString('de-DE')}</strong> · ${escapeHtml(item.eventType)}${actionLabel}${amountLabel}</p>`;
+            }).join('');
+        }
+
+        function renderAutonomySuggestions(items) {
+            if (!items.length) return '<p>Noch keine Vorschläge erzeugt.</p>';
+            return items.slice(0, 20).map(item => `<article class="card"><span class="eyebrow">${escapeHtml(item.contextType)} · ${escapeHtml(item.status)}</span><h3>${escapeHtml(item.field || 'Vorschlag')}</h3><p><strong>Wert:</strong> ${escapeHtml(item.value)}</p><p>${escapeHtml(item.reason || '')}</p><div class="guide-controls"><button type="button" data-autonomy-suggestion="${item.id}" data-autonomy-action="apply">Ins Formular übernehmen</button><button class="secondary" type="button" data-autonomy-suggestion="${item.id}" data-autonomy-action="accept">Nützlich</button><button class="secondary" type="button" data-autonomy-suggestion="${item.id}" data-autonomy-action="reject">Nicht passend</button></div></article>`).join('');
+        }
+
+        async function refreshAutonomy() {
+            const state = await api('/api/autonomy/state');
+            autonomyState = state;
+            const profile = state.profile?.profile || {};
+            $('#autonomy-level').value = state.profile?.autonomyLevel || 'assist';
+            $('#autonomy-focus-topic').value = profile.focusTopic || '';
+            $('#autonomy-preferred-audience').value = profile.preferredAudience || '';
+            $('#autonomy-preferred-market').value = profile.preferredMarket || '';
+            $('#autonomy-focus-goal').value = profile.focusGoal || '';
+            $('#autonomy-venture-niche').value = profile.ventureNiche || '';
+            $('#autonomy-policy-list').innerHTML = renderAutonomyPolicies(state.policies || []);
+            $('#autonomy-execution-status').innerHTML = renderAutonomyExecutionStatus(state.executionStatus || {});
+            $('#autonomy-overnight-digest').innerHTML = renderAutonomyOvernightDigest(state.overnightDigest || {});
+            $('#autonomy-audit-log').innerHTML = renderAutonomyAuditLog(state.auditLog || []);
+            $('#autonomy-emergency-stop-enabled').value = state.emergencyStop?.enabled ? 'true' : 'false';
+            $('#autonomy-emergency-stop-reason').value = state.emergencyStop?.reason || '';
+            $('#autonomy-missions').innerHTML = renderAutonomyMissions(state.missions || []);
+            $('#autonomy-approvals').innerHTML = renderAutonomyApprovals(state.approvals || []);
+            $('#autonomy-suggestions').innerHTML = renderAutonomySuggestions(state.suggestions || []);
+        }
+
+        async function requestAutonomySuggestions(contextType, formData) {
+            const result = await api('/api/autonomy/suggestions/generate', {
+                method: 'POST',
+                body: JSON.stringify({ contextType, formData }),
+            });
+            autonomyState.suggestions = [...(result.suggestions || []), ...(autonomyState.suggestions || [])];
+            $('#autonomy-suggestions').innerHTML = renderAutonomySuggestions(autonomyState.suggestions || []);
+            return result.suggestions || [];
+        }
+
+        function applyAutonomySuggestionToForm(suggestion) {
+            const selector = suggestionFieldSelector(suggestion.contextType, suggestion.field);
+            if (!selector) return false;
+            const field = $(selector);
+            if (!field) return false;
+            field.value = suggestion.value;
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+            return true;
+        }
 
         function renderCodeTask(task) {
             const date = new Date(task.createdAt).toLocaleString('de-DE');
@@ -1635,6 +1832,205 @@
             setupGuide();
             setupSocialAutomation();
             setupUserWorkspace();
+            await refreshAutonomy();
+            $('#autonomy-refresh').onclick = async () => {
+                await refreshAutonomy();
+                $('#autonomy-notice').textContent = 'Autonomie-Daten aktualisiert.';
+                $('#autonomy-notice').className = 'notice ok';
+            };
+            $('#autonomy-control-check').onclick = async () => {
+                const button = $('#autonomy-control-check');
+                button.disabled = true;
+                try {
+                    const check = await api('/api/autonomy/control-checks/run', {
+                        method: 'POST',
+                        body: JSON.stringify({}),
+                    });
+                    $('#autonomy-notice').textContent = check.passed
+                        ? 'Control Check erfolgreich bestanden.'
+                        : 'Control Check fehlgeschlagen. Bitte Status prüfen.';
+                    $('#autonomy-notice').className = check.passed ? 'notice ok' : 'notice';
+                    await refreshAutonomy();
+                } catch (error) {
+                    $('#autonomy-notice').textContent = error.message;
+                    $('#autonomy-notice').className = 'notice';
+                } finally {
+                    button.disabled = false;
+                }
+            };
+            $('#autonomy-profile-form').onsubmit = async event => {
+                event.preventDefault();
+                try {
+                    await api('/api/autonomy/profile', {
+                        method: 'PUT',
+                        body: JSON.stringify({
+                            autonomyLevel: $('#autonomy-level').value,
+                            profile: {
+                                focusTopic: $('#autonomy-focus-topic').value,
+                                preferredAudience: $('#autonomy-preferred-audience').value,
+                                preferredMarket: $('#autonomy-preferred-market').value,
+                                focusGoal: $('#autonomy-focus-goal').value,
+                                ventureNiche: $('#autonomy-venture-niche').value,
+                            },
+                        }),
+                    });
+                    $('#autonomy-notice').textContent = 'Autonomieprofil gespeichert.';
+                    $('#autonomy-notice').className = 'notice ok';
+                    await refreshAutonomy();
+                } catch (error) {
+                    $('#autonomy-notice').textContent = error.message;
+                    $('#autonomy-notice').className = 'notice';
+                }
+            };
+            $('#autonomy-policy-list').onsubmit = async event => {
+                const form = event.target.closest('[data-autonomy-policy]');
+                if (!form) return;
+                event.preventDefault();
+                const actionType = form.dataset.autonomyPolicy;
+                const enabled = form.querySelector('[data-policy-field="enabled"]').value === 'true';
+                const requireHighConfidence = form.querySelector('[data-policy-field="requireHighConfidence"]').value === 'true';
+                const requireChecksPassed = form.querySelector('[data-policy-field="requireChecksPassed"]').value === 'true';
+                const expiryMode = form.querySelector('[data-policy-field="expiryMode"]').value;
+                const expiresAtInput = form.querySelector('[data-policy-field="expiresAt"]').value;
+                const payload = {
+                    enabled,
+                    scope: form.querySelector('[data-policy-field="scope"]').value,
+                    requireHighConfidence,
+                    requireChecksPassed,
+                    expiresAt: expiryMode === 'date' && expiresAtInput ? new Date(expiresAtInput).toISOString() : null,
+                };
+                const perAction = form.querySelector('[data-policy-field="paymentPerActionCapCents"]');
+                const daily = form.querySelector('[data-policy-field="paymentDailyCapCents"]');
+                if (perAction && daily) {
+                    payload.paymentPerActionCapCents = perAction.value ? Number(perAction.value) : null;
+                    payload.paymentDailyCapCents = daily.value ? Number(daily.value) : null;
+                }
+                const button = form.querySelector('button[type="submit"]');
+                button.disabled = true;
+                try {
+                    await api(`/api/autonomy/policies/${actionType}`, {
+                        method: 'PUT',
+                        body: JSON.stringify(payload),
+                    });
+                    $('#autonomy-notice').textContent = `Policy für ${actionType} gespeichert.`;
+                    $('#autonomy-notice').className = 'notice ok';
+                    await refreshAutonomy();
+                } catch (error) {
+                    $('#autonomy-notice').textContent = error.message;
+                    $('#autonomy-notice').className = 'notice';
+                } finally {
+                    button.disabled = false;
+                }
+            };
+            $('#autonomy-emergency-stop-form').onsubmit = async event => {
+                event.preventDefault();
+                const enabled = $('#autonomy-emergency-stop-enabled').value === 'true';
+                const reason = $('#autonomy-emergency-stop-reason').value;
+                try {
+                    await api('/api/autonomy/emergency-stop', {
+                        method: 'POST',
+                        body: JSON.stringify({ enabled, reason }),
+                    });
+                    $('#autonomy-notice').textContent = enabled
+                        ? 'Emergency Stop aktiviert. Autonome Ausführung pausiert.'
+                        : 'Emergency Stop deaktiviert.';
+                    $('#autonomy-notice').className = 'notice ok';
+                    await refreshAutonomy();
+                } catch (error) {
+                    $('#autonomy-notice').textContent = error.message;
+                    $('#autonomy-notice').className = 'notice';
+                }
+            };
+            $('#autonomy-run-missions').onclick = async () => {
+                const button = $('#autonomy-run-missions');
+                button.disabled = true;
+                try {
+                    await api('/api/autonomy/missions/run', { method: 'POST', body: JSON.stringify({}) });
+                    $('#autonomy-notice').textContent = 'Missionen wurden lokal neu priorisiert.';
+                    $('#autonomy-notice').className = 'notice ok';
+                    await refreshAutonomy();
+                } catch (error) {
+                    $('#autonomy-notice').textContent = error.message;
+                    $('#autonomy-notice').className = 'notice';
+                } finally {
+                    button.disabled = false;
+                }
+            };
+            $('#autonomy-approvals').onclick = async event => {
+                const button = event.target.closest('[data-autonomy-approval]');
+                if (!button) return;
+                button.disabled = true;
+                try {
+                    await api(`/api/autonomy/approvals/${button.dataset.autonomyApproval}`, {
+                        method: 'POST',
+                        body: JSON.stringify({ decision: button.dataset.autonomyDecision }),
+                    });
+                    await refreshAutonomy();
+                } catch (error) {
+                    $('#autonomy-notice').textContent = error.message;
+                    $('#autonomy-notice').className = 'notice';
+                    button.disabled = false;
+                }
+            };
+            $('#autonomy-suggestions').onclick = async event => {
+                const button = event.target.closest('[data-autonomy-suggestion]');
+                if (!button) return;
+                const suggestionId = Number(button.dataset.autonomySuggestion);
+                const action = button.dataset.autonomyAction;
+                const suggestion = (autonomyState.suggestions || []).find(item => item.id === suggestionId);
+                if (!suggestion || !action) return;
+                button.disabled = true;
+                try {
+                    if (action === 'apply') {
+                        applyAutonomySuggestionToForm(suggestion);
+                    }
+                    await api(`/api/autonomy/suggestions/${suggestionId}/${action}`, {
+                        method: 'POST',
+                        body: JSON.stringify({}),
+                    });
+                    await refreshAutonomy();
+                } catch (error) {
+                    $('#autonomy-notice').textContent = error.message;
+                    $('#autonomy-notice').className = 'notice';
+                    button.disabled = false;
+                }
+            };
+            $('#idea-suggest').onclick = async () => {
+                try {
+                    await requestAutonomySuggestions('idea-form', {
+                        topic: $('#topic').value,
+                        audience: $('#audience').value,
+                        strengths: $('#strengths').value,
+                        industry: $('#industry').value,
+                        marketCountry: $('#market-country').value,
+                        unitPrice: Number($('#unit-price').value || 0),
+                        expectedMonthlySales: Number($('#expected-monthly-sales').value || 0),
+                        variableCostPerSale: Number($('#variable-cost').value || 0),
+                        monthlyFixedCosts: Number($('#monthly-fixed-costs').value || 0),
+                    });
+                    $('#idea-notice').textContent = 'Lokale Vorschläge wurden erzeugt. Nutze „Ins Formular übernehmen“.';
+                    $('#idea-notice').className = 'notice ok';
+                    showStudioModule('autonomy');
+                } catch (error) {
+                    $('#idea-notice').textContent = error.message;
+                    $('#idea-notice').className = 'notice';
+                }
+            };
+            $('#workflow-suggest').onclick = async () => {
+                try {
+                    await requestAutonomySuggestions('workflow-form', {
+                        goal: $('#workflow-goal').value,
+                        audience: $('#workflow-audience').value,
+                        constraints: $('#workflow-constraints').value,
+                    });
+                    $('#workflow-notice').textContent = 'Lokale Vorschläge wurden erzeugt. Nutze „Ins Formular übernehmen“.';
+                    $('#workflow-notice').className = 'notice ok';
+                    showStudioModule('autonomy');
+                } catch (error) {
+                    $('#workflow-notice').textContent = error.message;
+                    $('#workflow-notice').className = 'notice';
+                }
+            };
             $('#bootstrap-workforce').onclick = async () => {
                 const button = $('#bootstrap-workforce'); button.disabled = true;
                 try { const result = await api('/api/studio/agents/bootstrap', { method: 'POST' }); $('#workforce-notice').textContent = `${result.created} neue Rollen angelegt; ${result.total} geprüfte Kernrollen verfügbar.`; $('#workforce-notice').className = 'notice ok'; await refreshStudio(); }
@@ -1884,6 +2280,7 @@
                     cachedIdeas.unshift(created.idea);
                     $('#idea-notice').textContent = 'Entwurf gespeichert.';
                     $('#idea-notice').className = 'notice ok';
+                    await refreshAutonomy();
                 } catch (error) {
                     $('#idea-notice').textContent = error.message;
                 } finally {
@@ -1908,6 +2305,7 @@
                     cachedWorkflows.unshift(created.workflow);
                     $('#workflow-notice').textContent = 'Workflow gespeichert.';
                     $('#workflow-notice').className = 'notice ok';
+                    await refreshAutonomy();
                 } catch (error) {
                     $('#workflow-notice').textContent = error.message;
                 } finally {
