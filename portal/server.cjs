@@ -81,6 +81,98 @@ const PAYMENT_SCOPE_BLOCKLIST = /\b(payout|auszahlung|bank(\s|-)?transfer|wire|i
 const AUTONOMY_CONTROL_CHECK_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const MAX_PORTAL_BUSINESS_DNA_BYTES = 48_000;
 const PORTAL_BUSINESS_SAFE_TASK_OPERATIONS = new Set(['status', 'draft', 'list', 'read']);
+const PORTAL_BUSINESS_WEBHOOK_TOKEN_PREFIX = 'nvbos';
+const PORTAL_BUSINESS_WEBHOOK_EVENT_TYPES = new Set([
+    'business_os.mission.created',
+    'business_os.mission.approval_recorded',
+    'business_os.mission.executed',
+    'business_os.mission.evidence_recorded',
+    'business_os.experiment.created',
+    'business_os.experiment.updated',
+    'business_os.outcome.ingested',
+]);
+const PORTAL_BUSINESS_OUTCOME_TYPES = new Set(['revenue', 'conversion', 'retention', 'other']);
+const PORTAL_BUSINESS_OUTCOME_STATUSES = new Set(['verified', 'pending', 'rejected']);
+const portalBusinessIndustryTemplates = Object.freeze({
+    ecommerce: {
+        id: 'ecommerce',
+        label: 'E-Commerce',
+        roles: [
+            { id: 'offer-optimizer', title: 'Offer Optimizer', objective: 'Optimiert Angebot, Preisanker und Conversion-Story je Zielsegment.' },
+            { id: 'retention-lead', title: 'Retention Lead', objective: 'Sichert Wiederkäufe, Bundles und Lifecycle-Kommunikation.' },
+            { id: 'ops-controller', title: 'Ops Controller', objective: 'Verbindet Versand, Retouren und Margenüberwachung.' },
+        ],
+        missionTemplates: [
+            { key: 'checkout-friction-sprint', title: 'Checkout Friction Sprint', objective: 'Reduziere Checkout-Abbrüche in 7 Tagen mit messbarer Baseline/Nachmessung.' },
+            { key: 'bundle-demand-test', title: 'Bundle Demand Test', objective: 'Teste Bundle-Nachfrage mit begrenztem Budget und klarer Erfolgsmetrik.' },
+        ],
+    },
+    'real-estate': {
+        id: 'real-estate',
+        label: 'Real Estate',
+        roles: [
+            { id: 'lead-qualifier', title: 'Lead Qualifier', objective: 'Priorisiert Leads nach Abschlusswahrscheinlichkeit und Objekt-Fit.' },
+            { id: 'pipeline-operator', title: 'Pipeline Operator', objective: 'Steuert Besichtigungs-, Angebots- und Follow-up-Prozesse.' },
+            { id: 'trust-compliance', title: 'Trust & Compliance', objective: 'Sichert Nachweisdokumentation und regulatorische Vollständigkeit.' },
+        ],
+        missionTemplates: [
+            { key: 'listing-response-sla', title: 'Listing Response SLA Test', objective: 'Validiere schnellere Erstreaktionen auf Listings und messe Termine.' },
+            { key: 'buyer-segment-offer-test', title: 'Buyer Segment Offer Test', objective: 'Teste Angebotsansprache für ein Käufersegment mit klarer Conversion-Metrik.' },
+        ],
+    },
+    coaching: {
+        id: 'coaching',
+        label: 'Coaching',
+        roles: [
+            { id: 'program-designer', title: 'Program Designer', objective: 'Schärft Positionierung, Nutzenversprechen und Angebotsstruktur.' },
+            { id: 'session-ops', title: 'Session Ops', objective: 'Standardisiert Intake, Terminierung und Nachfassprozesse.' },
+            { id: 'outcome-tracker', title: 'Outcome Tracker', objective: 'Dokumentiert messbare Kundenergebnisse und Testimonials konform.' },
+        ],
+        missionTemplates: [
+            { key: 'pilot-offer-validation', title: 'Pilot Offer Validation', objective: 'Teste ein bezahltes Pilotangebot mit klaren Abschlusskriterien.' },
+            { key: 'referral-loop-test', title: 'Referral Loop Test', objective: 'Validiere Empfehlungsprozess aus bestehenden Kundenbeziehungen.' },
+        ],
+    },
+    creator: {
+        id: 'creator',
+        label: 'Creator',
+        roles: [
+            { id: 'content-strategist', title: 'Content Strategist', objective: 'Plant Inhalte nach Nachfrageclustern und Conversion-Zielen.' },
+            { id: 'community-manager', title: 'Community Manager', objective: 'Steigert Interaktion und qualifiziert Rückmeldungen.' },
+            { id: 'monetization-analyst', title: 'Monetization Analyst', objective: 'Vergleicht Sponsoring-, Produkt- und Abo-Umsätze pro Kanal.' },
+        ],
+        missionTemplates: [
+            { key: 'format-demand-test', title: 'Format Demand Test', objective: 'Teste ein neues Content-Format mit Budgetlimit und Zielmetriken.' },
+            { key: 'offer-to-audience-match', title: 'Offer-to-Audience Match', objective: 'Validiere Produkt-Markt-Passung für ein Creator-Angebot.' },
+        ],
+    },
+    trades: {
+        id: 'trades',
+        label: 'Trades',
+        roles: [
+            { id: 'service-scheduler', title: 'Service Scheduler', objective: 'Optimiert Terminplanung, Einsatzfenster und Kapazitätsnutzung.' },
+            { id: 'quote-specialist', title: 'Quote Specialist', objective: 'Verbessert Angebotsqualität, Annahmequote und Marge.' },
+            { id: 'aftercare-lead', title: 'Aftercare Lead', objective: 'Steigert Folgeaufträge über strukturierte Nachbetreuung.' },
+        ],
+        missionTemplates: [
+            { key: 'quote-turnaround-test', title: 'Quote Turnaround Test', objective: 'Verkürze Angebotslaufzeiten und messe Annahmequote.' },
+            { key: 'service-package-validation', title: 'Service Package Validation', objective: 'Teste ein standardisiertes Leistungspaket in einem Mikrosegment.' },
+        ],
+    },
+    hospitality: {
+        id: 'hospitality',
+        label: 'Hospitality',
+        roles: [
+            { id: 'guest-journey-owner', title: 'Guest Journey Owner', objective: 'Verbessert Gästeerlebnis von Buchung bis Review.' },
+            { id: 'revenue-yield-operator', title: 'Revenue Yield Operator', objective: 'Optimiert Auslastung, Preisfenster und Direktbuchungsanteil.' },
+            { id: 'experience-quality-auditor', title: 'Experience Quality Auditor', objective: 'Sichert Qualitätsstandards und wiederkehrende Nachfrage.' },
+        ],
+        missionTemplates: [
+            { key: 'direct-booking-campaign', title: 'Direct Booking Campaign', objective: 'Teste Direktbuchungsanreize gegen OTA-Abhängigkeit.' },
+            { key: 'guest-feedback-loop', title: 'Guest Feedback Loop', objective: 'Etabliere messbaren Review- und Verbesserungszyklus.' },
+        ],
+    },
+});
 const marketBenchmarkUrl = process.env.PORTAL_MARKET_DATA_URL?.trim() || '';
 const marketBenchmarkToken = process.env.PORTAL_MARKET_DATA_TOKEN?.trim() || '';
 const taxProfiles = parseTaxProfiles(process.env.PORTAL_TAX_PROFILES_JSON || '[]');
@@ -958,6 +1050,127 @@ function normalizePortalBusinessPayload(input) {
     return input;
 }
 
+function normalizePortalBusinessIndustry(value) {
+    const industryId = typeof value === 'string' ? value.trim().toLowerCase() : '';
+    return Object.hasOwn(portalBusinessIndustryTemplates, industryId) ? industryId : null;
+}
+
+function listPortalBusinessIndustryTemplates() {
+    return Object.values(portalBusinessIndustryTemplates).map(template => ({
+        id: template.id,
+        label: template.label,
+        roles: template.roles.map(role => ({ ...role })),
+        missionTemplates: template.missionTemplates.map(mission => ({ ...mission })),
+    }));
+}
+
+function hashPortalWebhookSecret(input) {
+    return crypto.createHash('sha256').update(String(input), 'utf8').digest('hex');
+}
+
+function parsePortalWebhookBearerToken(authorizationHeader) {
+    if (typeof authorizationHeader !== 'string') return null;
+    const [scheme, token] = authorizationHeader.trim().split(/\s+/, 2);
+    if (!scheme || !token || scheme.toLowerCase() !== 'bearer') return null;
+    const prefix = `${PORTAL_BUSINESS_WEBHOOK_TOKEN_PREFIX}_`;
+    if (!token.startsWith(prefix)) return null;
+    const remainder = token.slice(prefix.length);
+    if (remainder.length < 38) return null;
+    const keyId = remainder.slice(0, 36);
+    if (remainder[36] !== '_') return null;
+    const secret = remainder.slice(37);
+    if (!keyId || !secret) return null;
+    if (!/^[a-f0-9-]{36}$/i.test(keyId) || !/^[A-Za-z0-9_-]{20,200}$/.test(secret)) return null;
+    return { token, keyId, secret };
+}
+
+async function authenticatePortalBusinessWebhookRequest(req) {
+    const parsed = parsePortalWebhookBearerToken(req.get('authorization'));
+    if (!parsed) {
+        const error = new Error('Ungültiger oder fehlender Bearer-Webhook-Token.');
+        error.statusCode = 401;
+        throw error;
+    }
+    const key = await get(
+        `SELECT id, user_id AS userId, tenant_id AS tenantId, key_hash AS keyHash, status
+         FROM portal_business_webhook_keys
+         WHERE id = ?`,
+        parsed.keyId,
+    );
+    if (!key || key.status !== 'active') {
+        const error = new Error('Webhook-Key ist nicht aktiv oder wurde nicht gefunden.');
+        error.statusCode = 401;
+        throw error;
+    }
+    const providedHash = hashPortalWebhookSecret(`${parsed.keyId}.${parsed.secret}`);
+    const expectedBuffer = Buffer.from(String(key.keyHash), 'utf8');
+    const providedBuffer = Buffer.from(providedHash, 'utf8');
+    if (expectedBuffer.length !== providedBuffer.length || !crypto.timingSafeEqual(expectedBuffer, providedBuffer)) {
+        const error = new Error('Webhook-Key konnte nicht verifiziert werden.');
+        error.statusCode = 401;
+        throw error;
+    }
+    await run(
+        `UPDATE portal_business_webhook_keys
+         SET last_used_at = ?
+         WHERE id = ? AND user_id = ?`,
+        Date.now(),
+        key.id,
+        key.userId,
+    );
+    return { userId: key.userId, tenantId: key.tenantId, keyId: key.id };
+}
+
+function normalizePortalOutcomeType(value) {
+    const type = typeof value === 'string' ? value.trim().toLowerCase() : '';
+    return PORTAL_BUSINESS_OUTCOME_TYPES.has(type) ? type : null;
+}
+
+function normalizePortalOutcomeStatus(value) {
+    const status = typeof value === 'string' ? value.trim().toLowerCase() : 'verified';
+    return PORTAL_BUSINESS_OUTCOME_STATUSES.has(status) ? status : null;
+}
+
+function normalizeIsoTimestamp(value) {
+    if (typeof value !== 'string') return null;
+    const raw = value.trim();
+    if (!raw) return null;
+    const parsed = Date.parse(raw);
+    if (!Number.isFinite(parsed)) return null;
+    return new Date(parsed).toISOString();
+}
+
+function normalizePortalCurrency(value, fallback = 'EUR') {
+    const currency = typeof value === 'string' ? value.trim().toUpperCase() : '';
+    if (/^[A-Z]{3}$/.test(currency)) return currency;
+    return fallback;
+}
+
+function parsePortalMinorAmount(value) {
+    if (value === null || value === undefined || value === '') return null;
+    const amount = Number(value);
+    if (!Number.isFinite(amount)) return null;
+    const minor = Math.round(amount);
+    if (!Number.isSafeInteger(minor) || minor < 0 || minor > 9_000_000_000_000) return null;
+    return minor;
+}
+
+async function appendPortalBusinessWebhookEvent({ userId, tenantId, eventType, eventKey = null, payload = {} }) {
+    if (!PORTAL_BUSINESS_WEBHOOK_EVENT_TYPES.has(eventType)) return;
+    const payloadObject = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {};
+    await run(
+        `INSERT INTO portal_business_webhook_events
+            (user_id, tenant_id, event_type, event_key, payload_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        userId,
+        tenantId,
+        eventType,
+        eventKey,
+        JSON.stringify(payloadObject),
+        Date.now(),
+    );
+}
+
 function normalizePortalMissionCommand(command) {
     const safeCommand = typeof command === 'string' ? command.trim() : '';
     if (!safeCommand || safeCommand.length > 4000) return null;
@@ -1060,13 +1273,161 @@ async function listPortalGovernedMissions(userId, tenantId) {
     return missions.map(mapPortalGovernedMission);
 }
 
+function mapPortalDemandValidationExperiment(row) {
+    return {
+        id: row.id,
+        tenantId: row.tenant_id,
+        businessDnaVersionId: row.business_dna_version_id,
+        missionId: row.mission_id,
+        hypothesis: row.hypothesis,
+        target: row.target,
+        budgetMinor: Number(row.budget_minor || 0),
+        currency: row.currency,
+        channel: row.channel,
+        status: row.status,
+        outcome: row.outcome || '',
+        evidenceMissionId: row.evidence_mission_id || null,
+        evidenceRecordId: row.evidence_record_id || null,
+        evidenceLink: row.evidence_link || '',
+        createdBy: row.created_by,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+    };
+}
+
+async function listPortalDemandValidationExperiments(userId, tenantId) {
+    const rows = await all(
+        `SELECT id, tenant_id, business_dna_version_id, mission_id, hypothesis, target, budget_minor, currency,
+                channel, status, outcome, evidence_mission_id, evidence_record_id, evidence_link,
+                created_by, created_at, updated_at
+         FROM portal_demand_validation_experiments
+         WHERE user_id = ? AND tenant_id = ?
+         ORDER BY id DESC
+         LIMIT 200`,
+        userId,
+        tenantId,
+    );
+    return rows.map(mapPortalDemandValidationExperiment);
+}
+
+async function buildPortalBusinessOutcomeAnalytics(userId, tenantId) {
+    const [overall, byVersion, revenueRows] = await Promise.all([
+        get(
+            `SELECT
+                COUNT(*) AS mission_count,
+                SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed_count,
+                SUM(CASE WHEN evidence_count > 0 THEN 1 ELSE 0 END) AS covered_count,
+                AVG(CASE WHEN status = 'completed' AND completed_at IS NOT NULL AND completed_at >= created_at THEN (completed_at - created_at) / 3600000.0 END) AS avg_hours
+             FROM (
+                SELECT mission.id, mission.status, mission.created_at, mission.completed_at,
+                       (SELECT COUNT(*) FROM portal_mission_evidence_records AS evidence
+                        WHERE evidence.user_id = mission.user_id AND evidence.mission_id = mission.id) AS evidence_count
+                FROM portal_governed_missions AS mission
+                WHERE mission.user_id = ? AND mission.tenant_id = ?
+             )`,
+            userId,
+            tenantId,
+        ),
+        all(
+            `SELECT version.id AS version_id, version.version_number AS version_number, version.label AS label,
+                    COUNT(mission.id) AS mission_count,
+                    SUM(CASE WHEN mission.status = 'completed' THEN 1 ELSE 0 END) AS completed_count,
+                    SUM(CASE WHEN (
+                        SELECT COUNT(*) FROM portal_mission_evidence_records AS evidence
+                        WHERE evidence.user_id = mission.user_id AND evidence.mission_id = mission.id
+                    ) > 0 THEN 1 ELSE 0 END) AS covered_count,
+                    AVG(CASE
+                        WHEN mission.status = 'completed' AND mission.completed_at IS NOT NULL AND mission.completed_at >= mission.created_at
+                            THEN (mission.completed_at - mission.created_at) / 3600000.0
+                        ELSE NULL
+                    END) AS avg_hours
+             FROM portal_business_dna_versions AS version
+             LEFT JOIN portal_governed_missions AS mission
+               ON mission.user_id = version.user_id
+              AND mission.tenant_id = version.tenant_id
+              AND mission.business_dna_version_id = version.id
+             WHERE version.user_id = ? AND version.tenant_id = ?
+             GROUP BY version.id, version.version_number, version.label
+             ORDER BY version.version_number DESC
+             LIMIT 100`,
+            userId,
+            tenantId,
+        ),
+        all(
+            `SELECT business_dna_version_id AS version_id,
+                    SUM(CASE WHEN outcome_type = 'revenue' AND status = 'verified' THEN amount_minor ELSE 0 END) AS verified_revenue_minor,
+                    COUNT(CASE WHEN status = 'verified' THEN 1 END) AS verified_outcome_count
+             FROM portal_verified_outcomes
+             WHERE user_id = ? AND tenant_id = ?
+             GROUP BY business_dna_version_id`,
+            userId,
+            tenantId,
+        ),
+    ]);
+
+    const revenueByVersion = new Map(revenueRows.map(row => [
+        Number(row.version_id || 0),
+        {
+            verifiedRevenueMinor: Number(row.verified_revenue_minor || 0),
+            verifiedOutcomeCount: Number(row.verified_outcome_count || 0),
+        },
+    ]));
+    const versionMetrics = byVersion.map(row => {
+        const revenue = revenueByVersion.get(Number(row.version_id || 0)) || { verifiedRevenueMinor: 0, verifiedOutcomeCount: 0 };
+        const missionCount = Number(row.mission_count || 0);
+        const completedCount = Number(row.completed_count || 0);
+        const coveredCount = Number(row.covered_count || 0);
+        return {
+            businessDnaVersionId: Number(row.version_id),
+            versionNumber: Number(row.version_number || 0),
+            label: row.label,
+            missionCount,
+            completedCount,
+            completionRate: missionCount > 0 ? Number((completedCount / missionCount).toFixed(4)) : 0,
+            evidenceCoverage: missionCount > 0 ? Number((coveredCount / missionCount).toFixed(4)) : 0,
+            avgTimeToCompletionHours: row.avg_hours == null ? null : Number(Number(row.avg_hours).toFixed(2)),
+            verifiedRevenueMinor: revenue.verifiedRevenueMinor,
+            verifiedOutcomeCount: revenue.verifiedOutcomeCount,
+        };
+    });
+
+    const totalMissions = Number(overall?.mission_count || 0);
+    const totalCompleted = Number(overall?.completed_count || 0);
+    const totalCovered = Number(overall?.covered_count || 0);
+    const totalRevenue = versionMetrics.reduce((sum, item) => sum + item.verifiedRevenueMinor, 0);
+    return {
+        completion: {
+            totalMissions,
+            completedMissions: totalCompleted,
+            completionRate: totalMissions > 0 ? Number((totalCompleted / totalMissions).toFixed(4)) : 0,
+        },
+        evidenceCoverage: {
+            coveredMissions: totalCovered,
+            coverageRate: totalMissions > 0 ? Number((totalCovered / totalMissions).toFixed(4)) : 0,
+        },
+        timeToCompletionHours: overall?.avg_hours == null ? null : Number(Number(overall.avg_hours).toFixed(2)),
+        verifiedRevenueAttributableMinor: totalRevenue,
+        currency: 'EUR',
+        byBusinessDnaVersion: versionMetrics,
+    };
+}
+
 async function buildPortalBusinessOsSnapshot(userId, tenantIdInput) {
     const tenantId = normalizePortalTenantId(tenantIdInput) || defaultPortalBusinessTenantId(userId);
-    const [versions, missions] = await Promise.all([
+    const [versions, missions, experiments, analytics] = await Promise.all([
         listPortalBusinessDnaVersions(userId, tenantId),
         listPortalGovernedMissions(userId, tenantId),
+        listPortalDemandValidationExperiments(userId, tenantId),
+        buildPortalBusinessOutcomeAnalytics(userId, tenantId),
     ]);
-    return { tenantId, versions, missions };
+    return {
+        tenantId,
+        templates: listPortalBusinessIndustryTemplates(),
+        versions,
+        missions,
+        experiments,
+        analytics,
+    };
 }
 
 function normalizeAutonomyActionType(value) {
@@ -2215,7 +2576,10 @@ app.use((req, res, next) => {
             maxAge: 24 * 60 * 60_000,
         });
     }
-    if (process.env.NODE_ENV !== 'test' && req.path.startsWith('/api/') && !req.path.startsWith('/api/portal/stripe-webhook')
+    if (process.env.NODE_ENV !== 'test'
+        && req.path.startsWith('/api/')
+        && !req.path.startsWith('/api/portal/stripe-webhook')
+        && !req.path.startsWith('/api/integrations/business-os/outcomes')
         && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)
         && req.get('x-csrf-token') !== csrfToken) {
         res.status(403).json({ error: 'Ungültiger oder fehlender CSRF-Token.' });
@@ -2366,6 +2730,17 @@ app.get('/api/autonomy/state', requireUser, async (req, res, next) => {
     }
 });
 
+app.get('/api/autonomy/business-os/templates', requireUser, (req, res) => {
+    const industry = normalizePortalBusinessIndustry(req.query?.industry);
+    const templates = listPortalBusinessIndustryTemplates();
+    if (!industry) {
+        res.json({ templates });
+        return;
+    }
+    const selected = templates.find(item => item.id === industry);
+    res.json({ templates: selected ? [selected] : [] });
+});
+
 app.get('/api/autonomy/business-os/tenants/:tenantId/business-dna/versions', requireUser, async (req, res, next) => {
     const tenantId = normalizePortalTenantId(req.params.tenantId);
     if (!tenantId) {
@@ -2449,6 +2824,519 @@ app.get('/api/autonomy/business-os/tenants/:tenantId/missions', requireUser, asy
     }
 });
 
+app.get('/api/autonomy/business-os/tenants/:tenantId/experiments', requireUser, async (req, res, next) => {
+    const tenantId = normalizePortalTenantId(req.params.tenantId);
+    if (!tenantId) {
+        res.status(400).json({ error: 'tenantId ist ungültig.' });
+        return;
+    }
+    try {
+        const experiments = await listPortalDemandValidationExperiments(req.portalUser.id, tenantId);
+        res.json({ tenantId, experiments });
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.post('/api/autonomy/business-os/tenants/:tenantId/experiments', requireUser, async (req, res, next) => {
+    const tenantId = normalizePortalTenantId(req.params.tenantId);
+    if (!tenantId) {
+        res.status(400).json({ error: 'tenantId ist ungültig.' });
+        return;
+    }
+    const hypothesis = typeof req.body?.hypothesis === 'string' ? req.body.hypothesis.trim() : '';
+    const target = typeof req.body?.target === 'string' ? req.body.target.trim() : '';
+    const channel = typeof req.body?.channel === 'string' ? req.body.channel.trim() : '';
+    const outcome = typeof req.body?.outcome === 'string' ? req.body.outcome.trim() : '';
+    const status = ['planned', 'running', 'validated', 'invalidated', 'inconclusive'].includes(req.body?.status)
+        ? req.body.status
+        : 'planned';
+    const budgetMinor = parsePortalMinorAmount(req.body?.budgetMinor);
+    const currency = normalizePortalCurrency(req.body?.currency, 'EUR');
+    const businessDnaVersionId = req.body?.businessDnaVersionId == null ? null : Number(req.body?.businessDnaVersionId);
+    const missionId = req.body?.missionId == null ? null : Number(req.body?.missionId);
+    const evidenceMissionId = req.body?.evidenceMissionId == null ? null : Number(req.body?.evidenceMissionId);
+    const evidenceRecordId = req.body?.evidenceRecordId == null ? null : Number(req.body?.evidenceRecordId);
+    const evidenceLink = typeof req.body?.evidenceLink === 'string' ? req.body.evidenceLink.trim().slice(0, 1000) : '';
+    if (!hypothesis || hypothesis.length > 1000) {
+        res.status(400).json({ error: 'hypothesis muss 1 bis 1000 Zeichen lang sein.' });
+        return;
+    }
+    if (!target || target.length > 500) {
+        res.status(400).json({ error: 'target muss 1 bis 500 Zeichen lang sein.' });
+        return;
+    }
+    if (!channel || channel.length > 160) {
+        res.status(400).json({ error: 'channel muss 1 bis 160 Zeichen lang sein.' });
+        return;
+    }
+    if (budgetMinor === null) {
+        res.status(400).json({ error: 'budgetMinor muss als Ganzzahl in Minor Units (z. B. Cent) angegeben werden.' });
+        return;
+    }
+    if (outcome.length > 2000) {
+        res.status(400).json({ error: 'outcome darf maximal 2000 Zeichen umfassen.' });
+        return;
+    }
+    if (businessDnaVersionId !== null && (!Number.isSafeInteger(businessDnaVersionId) || businessDnaVersionId < 1)) {
+        res.status(400).json({ error: 'businessDnaVersionId ist ungültig.' });
+        return;
+    }
+    if (missionId !== null && (!Number.isSafeInteger(missionId) || missionId < 1)) {
+        res.status(400).json({ error: 'missionId ist ungültig.' });
+        return;
+    }
+    if (evidenceMissionId !== null && (!Number.isSafeInteger(evidenceMissionId) || evidenceMissionId < 1)) {
+        res.status(400).json({ error: 'evidenceMissionId ist ungültig.' });
+        return;
+    }
+    if (evidenceRecordId !== null && (!Number.isSafeInteger(evidenceRecordId) || evidenceRecordId < 1)) {
+        res.status(400).json({ error: 'evidenceRecordId ist ungültig.' });
+        return;
+    }
+    try {
+        const now = Date.now();
+        const insertedId = await transaction(async tx => {
+            if (businessDnaVersionId !== null) {
+                const version = await tx.get(
+                    `SELECT id FROM portal_business_dna_versions WHERE id = ? AND user_id = ? AND tenant_id = ?`,
+                    businessDnaVersionId,
+                    req.portalUser.id,
+                    tenantId,
+                );
+                if (!version) throw Object.assign(new Error('Business-DNA-Version wurde nicht gefunden.'), { statusCode: 404 });
+            }
+            if (missionId !== null) {
+                const mission = await tx.get(
+                    `SELECT id FROM portal_governed_missions WHERE id = ? AND user_id = ? AND tenant_id = ?`,
+                    missionId,
+                    req.portalUser.id,
+                    tenantId,
+                );
+                if (!mission) throw Object.assign(new Error('Mission wurde nicht gefunden.'), { statusCode: 404 });
+            }
+            if (evidenceRecordId !== null) {
+                const evidence = await tx.get(
+                    `SELECT id FROM portal_mission_evidence_records WHERE id = ? AND user_id = ?`,
+                    evidenceRecordId,
+                    req.portalUser.id,
+                );
+                if (!evidence) throw Object.assign(new Error('Evidence-Record wurde nicht gefunden.'), { statusCode: 404 });
+            }
+            const inserted = await tx.run(
+                `INSERT INTO portal_demand_validation_experiments
+                    (user_id, tenant_id, business_dna_version_id, mission_id, hypothesis, target, budget_minor, currency,
+                     channel, status, outcome, evidence_mission_id, evidence_record_id, evidence_link,
+                     created_by, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                req.portalUser.id,
+                tenantId,
+                businessDnaVersionId,
+                missionId,
+                hypothesis,
+                target,
+                budgetMinor,
+                currency,
+                channel,
+                status,
+                outcome,
+                evidenceMissionId,
+                evidenceRecordId,
+                evidenceLink,
+                portalBusinessActor(req),
+                now,
+                now,
+            );
+            return inserted.lastID;
+        });
+        await appendPortalBusinessWebhookEvent({
+            userId: req.portalUser.id,
+            tenantId,
+            eventType: 'business_os.experiment.created',
+            eventKey: `experiment:${insertedId}`,
+            payload: {
+                experimentId: insertedId,
+                businessDnaVersionId,
+                missionId,
+                status,
+                budgetMinor,
+                currency,
+                channel,
+            },
+        });
+        const experiments = await listPortalDemandValidationExperiments(req.portalUser.id, tenantId);
+        res.status(201).json({ tenantId, experiment: experiments[0] || null });
+    } catch (error) {
+        if (error.statusCode) {
+            res.status(error.statusCode).json({ error: error.message });
+            return;
+        }
+        next(error);
+    }
+});
+
+app.patch('/api/autonomy/business-os/experiments/:id', requireUser, async (req, res, next) => {
+    const experimentId = Number(req.params.id);
+    if (!Number.isSafeInteger(experimentId) || experimentId < 1) {
+        res.status(400).json({ error: 'Ungültige Experiment-ID.' });
+        return;
+    }
+    const allowedStatus = ['planned', 'running', 'validated', 'invalidated', 'inconclusive'];
+    const updates = [];
+    const params = [];
+    const status = req.body?.status;
+    if (status !== undefined) {
+        if (!allowedStatus.includes(status)) {
+            res.status(400).json({ error: 'status ist ungültig.' });
+            return;
+        }
+        updates.push('status = ?');
+        params.push(status);
+    }
+    if (req.body?.outcome !== undefined) {
+        const outcome = typeof req.body.outcome === 'string' ? req.body.outcome.trim() : '';
+        if (outcome.length > 2000) {
+            res.status(400).json({ error: 'outcome darf maximal 2000 Zeichen umfassen.' });
+            return;
+        }
+        updates.push('outcome = ?');
+        params.push(outcome);
+    }
+    if (req.body?.evidenceMissionId !== undefined) {
+        const value = req.body.evidenceMissionId;
+        if (value !== null && (!Number.isSafeInteger(Number(value)) || Number(value) < 1)) {
+            res.status(400).json({ error: 'evidenceMissionId ist ungültig.' });
+            return;
+        }
+        updates.push('evidence_mission_id = ?');
+        params.push(value == null ? null : Number(value));
+    }
+    if (req.body?.evidenceRecordId !== undefined) {
+        const value = req.body.evidenceRecordId;
+        if (value !== null && (!Number.isSafeInteger(Number(value)) || Number(value) < 1)) {
+            res.status(400).json({ error: 'evidenceRecordId ist ungültig.' });
+            return;
+        }
+        updates.push('evidence_record_id = ?');
+        params.push(value == null ? null : Number(value));
+    }
+    if (req.body?.evidenceLink !== undefined) {
+        const evidenceLink = typeof req.body.evidenceLink === 'string' ? req.body.evidenceLink.trim().slice(0, 1000) : '';
+        updates.push('evidence_link = ?');
+        params.push(evidenceLink);
+    }
+    if (!updates.length) {
+        res.status(400).json({ error: 'Keine gültigen Felder für das Update übergeben.' });
+        return;
+    }
+    try {
+        const existing = await get(
+            `SELECT id, tenant_id AS tenantId FROM portal_demand_validation_experiments
+             WHERE id = ? AND user_id = ?`,
+            experimentId,
+            req.portalUser.id,
+        );
+        if (!existing) {
+            res.status(404).json({ error: 'Experiment wurde nicht gefunden.' });
+            return;
+        }
+        const now = Date.now();
+        await run(
+            `UPDATE portal_demand_validation_experiments
+             SET ${updates.join(', ')}, updated_at = ?
+             WHERE id = ? AND user_id = ?`,
+            ...params,
+            now,
+            experimentId,
+            req.portalUser.id,
+        );
+        const updated = await get(
+            `SELECT id, tenant_id, business_dna_version_id, mission_id, hypothesis, target, budget_minor, currency,
+                    channel, status, outcome, evidence_mission_id, evidence_record_id, evidence_link,
+                    created_by, created_at, updated_at
+             FROM portal_demand_validation_experiments
+             WHERE id = ? AND user_id = ?`,
+            experimentId,
+            req.portalUser.id,
+        );
+        await appendPortalBusinessWebhookEvent({
+            userId: req.portalUser.id,
+            tenantId: existing.tenantId,
+            eventType: 'business_os.experiment.updated',
+            eventKey: `experiment:${experimentId}`,
+            payload: { experimentId, updatedFields: updates.map(item => item.split(' = ')[0]) },
+        });
+        res.json({ experiment: mapPortalDemandValidationExperiment(updated) });
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.get('/api/autonomy/business-os/tenants/:tenantId/analytics', requireUser, async (req, res, next) => {
+    const tenantId = normalizePortalTenantId(req.params.tenantId);
+    if (!tenantId) {
+        res.status(400).json({ error: 'tenantId ist ungültig.' });
+        return;
+    }
+    try {
+        const analytics = await buildPortalBusinessOutcomeAnalytics(req.portalUser.id, tenantId);
+        res.json({ tenantId, analytics });
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.get('/api/autonomy/business-os/tenants/:tenantId/webhook-events', requireUser, async (req, res, next) => {
+    const tenantId = normalizePortalTenantId(req.params.tenantId);
+    if (!tenantId) {
+        res.status(400).json({ error: 'tenantId ist ungültig.' });
+        return;
+    }
+    try {
+        const events = await all(
+            `SELECT id, event_type AS eventType, event_key AS eventKey, payload_json AS payloadJson, created_at AS createdAt
+             FROM portal_business_webhook_events
+             WHERE user_id = ? AND tenant_id = ?
+             ORDER BY id DESC LIMIT 200`,
+            req.portalUser.id,
+            tenantId,
+        );
+        res.json({
+            tenantId,
+            events: events.map(item => ({
+                id: item.id,
+                eventType: item.eventType,
+                eventKey: item.eventKey,
+                payload: parseJsonObject(item.payloadJson),
+                createdAt: item.createdAt,
+            })),
+        });
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.get('/api/autonomy/business-os/tenants/:tenantId/webhook-keys', requireUser, async (req, res, next) => {
+    const tenantId = normalizePortalTenantId(req.params.tenantId);
+    if (!tenantId) {
+        res.status(400).json({ error: 'tenantId ist ungültig.' });
+        return;
+    }
+    try {
+        const keys = await all(
+            `SELECT id, label, status, created_at AS createdAt, last_used_at AS lastUsedAt, revoked_at AS revokedAt
+             FROM portal_business_webhook_keys
+             WHERE user_id = ? AND tenant_id = ?
+             ORDER BY created_at DESC LIMIT 50`,
+            req.portalUser.id,
+            tenantId,
+        );
+        res.json({ tenantId, keys });
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.post('/api/autonomy/business-os/tenants/:tenantId/webhook-keys', requireUser, async (req, res, next) => {
+    const tenantId = normalizePortalTenantId(req.params.tenantId);
+    if (!tenantId) {
+        res.status(400).json({ error: 'tenantId ist ungültig.' });
+        return;
+    }
+    const label = typeof req.body?.label === 'string' ? req.body.label.trim() : '';
+    if (!label || label.length > 120) {
+        res.status(400).json({ error: 'label muss 1 bis 120 Zeichen lang sein.' });
+        return;
+    }
+    try {
+        const keyId = crypto.randomUUID();
+        const secret = crypto.randomBytes(24).toString('base64url');
+        const keyHash = hashPortalWebhookSecret(`${keyId}.${secret}`);
+        const now = Date.now();
+        await run(
+            `INSERT INTO portal_business_webhook_keys
+                (id, user_id, tenant_id, label, key_hash, status, created_at, last_used_at, revoked_at)
+             VALUES (?, ?, ?, ?, ?, 'active', ?, NULL, NULL)`,
+            keyId,
+            req.portalUser.id,
+            tenantId,
+            label,
+            keyHash,
+            now,
+        );
+        res.status(201).json({
+            tenantId,
+            key: {
+                id: keyId,
+                label,
+                status: 'active',
+                createdAt: now,
+            },
+            bearerToken: `${PORTAL_BUSINESS_WEBHOOK_TOKEN_PREFIX}_${keyId}_${secret}`,
+            warning: 'Der Token wird aus Sicherheitsgründen nur einmal angezeigt.',
+        });
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.post('/api/integrations/business-os/outcomes', async (req, res, next) => {
+    try {
+        const identity = await authenticatePortalBusinessWebhookRequest(req);
+        const sourceSystem = typeof req.body?.sourceSystem === 'string' ? req.body.sourceSystem.trim().toLowerCase() : '';
+        const externalEventId = typeof req.body?.externalEventId === 'string' ? req.body.externalEventId.trim() : '';
+        const idempotencyKey = typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey.trim() : '';
+        const outcomeType = normalizePortalOutcomeType(req.body?.outcomeType);
+        const status = normalizePortalOutcomeStatus(req.body?.status);
+        const currency = normalizePortalCurrency(req.body?.currency, 'EUR');
+        const amountMinor = parsePortalMinorAmount(req.body?.amountMinor);
+        const occurredAtIso = normalizeIsoTimestamp(req.body?.occurredAt);
+        const occurredAt = occurredAtIso ? Date.parse(occurredAtIso) : Date.now();
+        const tenantIdPayload = normalizePortalTenantId(req.body?.tenantId);
+        const businessDnaVersionId = req.body?.businessDnaVersionId == null ? null : Number(req.body?.businessDnaVersionId);
+        const missionId = req.body?.missionId == null ? null : Number(req.body?.missionId);
+        const evidenceRecordId = req.body?.evidenceRecordId == null ? null : Number(req.body?.evidenceRecordId);
+        const payload = normalizePortalBusinessPayload(req.body?.payload || {});
+        if (!sourceSystem || sourceSystem.length > 120) {
+            res.status(400).json({ error: 'sourceSystem muss 1 bis 120 Zeichen lang sein.' });
+            return;
+        }
+        if (!externalEventId || externalEventId.length > 160) {
+            res.status(400).json({ error: 'externalEventId muss 1 bis 160 Zeichen lang sein.' });
+            return;
+        }
+        if (!idempotencyKey || idempotencyKey.length > 160) {
+            res.status(400).json({ error: 'idempotencyKey muss 1 bis 160 Zeichen lang sein.' });
+            return;
+        }
+        if (!outcomeType || !status) {
+            res.status(400).json({ error: 'outcomeType oder status ist ungültig.' });
+            return;
+        }
+        if (amountMinor === null) {
+            res.status(400).json({ error: 'amountMinor muss als sichere Ganzzahl angegeben werden.' });
+            return;
+        }
+        if (!payload) {
+            res.status(400).json({ error: `payload muss ein JSON-Objekt bis ${MAX_PORTAL_BUSINESS_DNA_BYTES} Bytes sein.` });
+            return;
+        }
+        if (tenantIdPayload && tenantIdPayload !== identity.tenantId) {
+            res.status(403).json({ error: 'tenantId im Payload passt nicht zur Webhook-Identität.' });
+            return;
+        }
+        if (businessDnaVersionId !== null && (!Number.isSafeInteger(businessDnaVersionId) || businessDnaVersionId < 1)) {
+            res.status(400).json({ error: 'businessDnaVersionId ist ungültig.' });
+            return;
+        }
+        if (missionId !== null && (!Number.isSafeInteger(missionId) || missionId < 1)) {
+            res.status(400).json({ error: 'missionId ist ungültig.' });
+            return;
+        }
+        if (evidenceRecordId !== null && (!Number.isSafeInteger(evidenceRecordId) || evidenceRecordId < 1)) {
+            res.status(400).json({ error: 'evidenceRecordId ist ungültig.' });
+            return;
+        }
+        const now = Date.now();
+        const upserted = await transaction(async tx => {
+            if (businessDnaVersionId !== null) {
+                const version = await tx.get(
+                    `SELECT id FROM portal_business_dna_versions WHERE id = ? AND user_id = ? AND tenant_id = ?`,
+                    businessDnaVersionId,
+                    identity.userId,
+                    identity.tenantId,
+                );
+                if (!version) throw Object.assign(new Error('Business-DNA-Version wurde nicht gefunden.'), { statusCode: 404 });
+            }
+            if (missionId !== null) {
+                const mission = await tx.get(
+                    `SELECT id FROM portal_governed_missions WHERE id = ? AND user_id = ? AND tenant_id = ?`,
+                    missionId,
+                    identity.userId,
+                    identity.tenantId,
+                );
+                if (!mission) throw Object.assign(new Error('Mission wurde nicht gefunden.'), { statusCode: 404 });
+            }
+            if (evidenceRecordId !== null) {
+                const evidence = await tx.get(
+                    `SELECT id FROM portal_mission_evidence_records WHERE id = ? AND user_id = ?`,
+                    evidenceRecordId,
+                    identity.userId,
+                );
+                if (!evidence) throw Object.assign(new Error('Evidence-Record wurde nicht gefunden.'), { statusCode: 404 });
+            }
+            const existing = await tx.get(
+                `SELECT id FROM portal_verified_outcomes
+                 WHERE user_id = ? AND tenant_id = ? AND source_system = ? AND external_event_id = ?`,
+                identity.userId,
+                identity.tenantId,
+                sourceSystem,
+                externalEventId,
+            );
+            if (existing) {
+                return { duplicate: true, id: existing.id };
+            }
+            const inserted = await tx.run(
+                `INSERT INTO portal_verified_outcomes
+                    (user_id, tenant_id, source_system, external_event_id, idempotency_key,
+                     outcome_type, status, business_dna_version_id, mission_id, evidence_record_id,
+                     amount_minor, currency, occurred_at, payload_json, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                identity.userId,
+                identity.tenantId,
+                sourceSystem,
+                externalEventId,
+                idempotencyKey,
+                outcomeType,
+                status,
+                businessDnaVersionId,
+                missionId,
+                evidenceRecordId,
+                amountMinor,
+                currency,
+                occurredAt,
+                JSON.stringify(payload),
+                now,
+                now,
+            );
+            return { duplicate: false, id: inserted.lastID };
+        });
+        if (!upserted.duplicate) {
+            await appendPortalBusinessWebhookEvent({
+                userId: identity.userId,
+                tenantId: identity.tenantId,
+                eventType: 'business_os.outcome.ingested',
+                eventKey: `${sourceSystem}:${externalEventId}`,
+                payload: {
+                    outcomeId: upserted.id,
+                    sourceSystem,
+                    outcomeType,
+                    status,
+                    amountMinor,
+                    currency,
+                    businessDnaVersionId,
+                    missionId,
+                    evidenceRecordId,
+                    sensitiveActionsTriggered: false,
+                },
+            });
+        }
+        res.status(upserted.duplicate ? 200 : 201).json({
+            success: true,
+            duplicate: upserted.duplicate,
+            outcomeId: upserted.id,
+            tenantId: identity.tenantId,
+            sensitiveActionsTriggered: false,
+        });
+    } catch (error) {
+        if (error.statusCode) {
+            res.status(error.statusCode).json({ error: error.message });
+            return;
+        }
+        next(error);
+    }
+});
+
 app.post('/api/autonomy/business-os/missions', requireUser, async (req, res, next) => {
     const tenantId = normalizePortalTenantId(req.body?.tenantId);
     if (!tenantId) {
@@ -2506,6 +3394,18 @@ app.post('/api/autonomy/business-os/missions', requireUser, async (req, res, nex
             now,
         );
         const mission = await getPortalMissionForUser(req.portalUser.id, inserted.lastID);
+        await appendPortalBusinessWebhookEvent({
+            userId: req.portalUser.id,
+            tenantId,
+            eventType: 'business_os.mission.created',
+            eventKey: `mission:${inserted.lastID}`,
+            payload: {
+                missionId: inserted.lastID,
+                businessDnaVersionId,
+                title,
+                status: 'pending_approval',
+            },
+        });
         res.status(201).json({ mission: mapPortalGovernedMission(mission) });
     } catch (error) {
         next(error);
@@ -2584,6 +3484,18 @@ app.post('/api/autonomy/business-os/missions/:id/approvals', requireUser, async 
                 Date.now(),
             );
         });
+        await appendPortalBusinessWebhookEvent({
+            userId: req.portalUser.id,
+            tenantId: mission.tenant_id,
+            eventType: 'business_os.mission.approval_recorded',
+            eventKey: `mission:${mission.id}:approval:${mission.next_action_type}`,
+            payload: {
+                missionId: mission.id,
+                actionType: mission.next_action_type,
+                decision,
+                status: nextState.status,
+            },
+        });
         res.json({ missionId: mission.id, decision, status: nextState.status });
     } catch (error) {
         if (error.statusCode) {
@@ -2650,6 +3562,18 @@ app.post('/api/autonomy/business-os/missions/:id/execute-safe-task', requireUser
                 tenantId: mission.tenant_id,
                 missionId: mission.id,
                 safeTaskCommand: command,
+            });
+            await appendPortalBusinessWebhookEvent({
+                userId: req.portalUser.id,
+                tenantId: mission.tenant_id,
+                eventType: 'business_os.mission.executed',
+                eventKey: `mission:${mission.id}:execution`,
+                payload: {
+                    missionId: mission.id,
+                    status: 'awaiting_evidence',
+                    safeTaskCommand: command,
+                    externalModelCalls: Boolean(result?.externalModelCalls),
+                },
             });
             res.json({ missionId: mission.id, status: 'awaiting_evidence', result });
         } catch (executionError) {
@@ -2730,6 +3654,18 @@ app.post('/api/autonomy/business-os/missions/:id/evidence', requireUser, async (
             mission.id,
             req.portalUser.id,
         );
+        await appendPortalBusinessWebhookEvent({
+            userId: req.portalUser.id,
+            tenantId: mission.tenant_id,
+            eventType: 'business_os.mission.evidence_recorded',
+            eventKey: `mission:${mission.id}:evidence:${created.lastID}`,
+            payload: {
+                missionId: mission.id,
+                evidenceId: created.lastID,
+                evidenceType,
+                nextActionType: 'approve_completion',
+            },
+        });
         res.status(201).json({ missionId: mission.id, evidenceId: created.lastID, nextActionType: 'approve_completion' });
     } catch (error) {
         next(error);
@@ -3293,7 +4229,7 @@ app.post('/api/auth/logout', async (req, res, next) => {
 
 app.get('/api/account/export', requireUser, async (req, res, next) => {
     try {
-        const [ideas, workflows, businessSales, socialDrafts, marketBenchmarks, validationActions, codeTasks, ventures, ventureRevenue, studioAgents, studioProductions, studioAgentRuns, orders, invoices, subscriptions, usage, autonomyProfile, autonomyMemories, autonomySuggestions, autonomyMissions, autonomyApprovals] = await Promise.all([
+        const [ideas, workflows, businessSales, socialDrafts, marketBenchmarks, validationActions, codeTasks, ventures, ventureRevenue, studioAgents, studioProductions, studioAgentRuns, orders, invoices, subscriptions, usage, autonomyProfile, autonomyMemories, autonomySuggestions, autonomyMissions, autonomyApprovals, businessDnaVersions, governedMissions, missionEvidence, missionApprovals, demandExperiments, verifiedOutcomes, webhookKeys, webhookEvents] = await Promise.all([
             all('SELECT input_json, idea_json, created_at FROM portal_ideas WHERE user_id = ? ORDER BY id', req.portalUser.id),
             all('SELECT input_json, workflow_json, created_at FROM portal_workflows WHERE user_id = ? ORDER BY id', req.portalUser.id),
             all('SELECT idea_id, amount_minor, currency, created_at FROM portal_business_sales WHERE user_id = ? ORDER BY id', req.portalUser.id),
@@ -3339,6 +4275,35 @@ app.get('/api/account/export', requireUser, async (req, res, next) => {
             all(`SELECT mission_id AS missionId, action_type AS actionType, prompt, payload_json AS payloadJson, status, note,
                         resolved_at AS resolvedAt, created_at AS createdAt, updated_at AS updatedAt
                  FROM portal_autonomy_approvals WHERE user_id = ? ORDER BY id`, req.portalUser.id),
+            all(`SELECT id, tenant_id AS tenantId, version_number AS versionNumber, label, dna_json AS dnaJson,
+                        created_by AS createdBy, created_at AS createdAt
+                 FROM portal_business_dna_versions WHERE user_id = ? ORDER BY id`, req.portalUser.id),
+            all(`SELECT id, tenant_id AS tenantId, business_dna_version_id AS businessDnaVersionId, title, objective,
+                        safe_task_command AS safeTaskCommand, status, next_action_type AS nextActionType,
+                        next_action_status AS nextActionStatus, execution_result_json AS executionResultJson,
+                        execution_error AS executionError, completed_at AS completedAt, created_by AS createdBy,
+                        created_at AS createdAt, updated_at AS updatedAt
+                 FROM portal_governed_missions WHERE user_id = ? ORDER BY id`, req.portalUser.id),
+            all(`SELECT id, mission_id AS missionId, tenant_id AS tenantId, evidence_type AS evidenceType, summary,
+                        payload_json AS payloadJson, created_by AS createdBy, created_at AS createdAt
+                 FROM portal_mission_evidence_records WHERE user_id = ? ORDER BY id`, req.portalUser.id),
+            all(`SELECT id, mission_id AS missionId, tenant_id AS tenantId, action_type AS actionType, decision,
+                        note, actor, created_at AS createdAt
+                 FROM portal_mission_action_approvals WHERE user_id = ? ORDER BY id`, req.portalUser.id),
+            all(`SELECT id, tenant_id AS tenantId, business_dna_version_id AS businessDnaVersionId, mission_id AS missionId,
+                        hypothesis, target, budget_minor AS budgetMinor, currency, channel, status, outcome,
+                        evidence_mission_id AS evidenceMissionId, evidence_record_id AS evidenceRecordId, evidence_link AS evidenceLink,
+                        created_by AS createdBy, created_at AS createdAt, updated_at AS updatedAt
+                 FROM portal_demand_validation_experiments WHERE user_id = ? ORDER BY id`, req.portalUser.id),
+            all(`SELECT id, tenant_id AS tenantId, source_system AS sourceSystem, external_event_id AS externalEventId,
+                        idempotency_key AS idempotencyKey, outcome_type AS outcomeType, status, business_dna_version_id AS businessDnaVersionId,
+                        mission_id AS missionId, evidence_record_id AS evidenceRecordId, amount_minor AS amountMinor, currency,
+                        occurred_at AS occurredAt, payload_json AS payloadJson, created_at AS createdAt, updated_at AS updatedAt
+                 FROM portal_verified_outcomes WHERE user_id = ? ORDER BY id`, req.portalUser.id),
+            all(`SELECT id, tenant_id AS tenantId, label, status, created_at AS createdAt, last_used_at AS lastUsedAt, revoked_at AS revokedAt
+                 FROM portal_business_webhook_keys WHERE user_id = ? ORDER BY created_at DESC`, req.portalUser.id),
+            all(`SELECT id, tenant_id AS tenantId, event_type AS eventType, event_key AS eventKey, payload_json AS payloadJson, created_at AS createdAt
+                 FROM portal_business_webhook_events WHERE user_id = ? ORDER BY id DESC`, req.portalUser.id),
         ]);
         res.json({
             exportedAt: new Date().toISOString(),
@@ -3399,6 +4364,36 @@ app.get('/api/account/export', requireUser, async (req, res, next) => {
                     payload: parseJsonObject(item.payloadJson),
                     payloadJson: undefined,
                 })),
+                businessOs: {
+                    businessDnaVersions: businessDnaVersions.map(item => ({
+                        ...item,
+                        dna: parseJsonObject(item.dnaJson),
+                        dnaJson: undefined,
+                    })),
+                    governedMissions: governedMissions.map(item => ({
+                        ...item,
+                        executionResult: item.executionResultJson ? parseJsonValue(item.executionResultJson, item.executionResultJson) : null,
+                        executionResultJson: undefined,
+                    })),
+                    missionEvidence: missionEvidence.map(item => ({
+                        ...item,
+                        payload: parseJsonObject(item.payloadJson),
+                        payloadJson: undefined,
+                    })),
+                    missionApprovals,
+                    demandValidationExperiments: demandExperiments,
+                    verifiedOutcomes: verifiedOutcomes.map(item => ({
+                        ...item,
+                        payload: parseJsonObject(item.payloadJson),
+                        payloadJson: undefined,
+                    })),
+                    webhookKeys,
+                    webhookEvents: webhookEvents.map(item => ({
+                        ...item,
+                        payload: parseJsonObject(item.payloadJson),
+                        payloadJson: undefined,
+                    })),
+                },
             },
         });
     } catch (error) {
@@ -5839,6 +6834,71 @@ const schema = `
         created_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS portal_mission_action_approvals_owner ON portal_mission_action_approvals(user_id, mission_id, created_at DESC);
+    CREATE TABLE IF NOT EXISTS portal_demand_validation_experiments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        tenant_id TEXT NOT NULL,
+        business_dna_version_id INTEGER REFERENCES portal_business_dna_versions(id) ON DELETE SET NULL,
+        mission_id INTEGER REFERENCES portal_governed_missions(id) ON DELETE SET NULL,
+        hypothesis TEXT NOT NULL,
+        target TEXT NOT NULL,
+        budget_minor INTEGER NOT NULL CHECK(budget_minor >= 0),
+        currency TEXT NOT NULL CHECK(length(currency) = 3),
+        channel TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'planned'
+            CHECK(status IN ('planned', 'running', 'validated', 'invalidated', 'inconclusive')),
+        outcome TEXT NOT NULL DEFAULT '',
+        evidence_mission_id INTEGER REFERENCES portal_governed_missions(id) ON DELETE SET NULL,
+        evidence_record_id INTEGER REFERENCES portal_mission_evidence_records(id) ON DELETE SET NULL,
+        evidence_link TEXT NOT NULL DEFAULT '',
+        created_by TEXT NOT NULL DEFAULT 'portal-user',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS portal_demand_validation_experiments_owner ON portal_demand_validation_experiments(user_id, tenant_id, created_at DESC);
+    CREATE TABLE IF NOT EXISTS portal_verified_outcomes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        tenant_id TEXT NOT NULL,
+        source_system TEXT NOT NULL,
+        external_event_id TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL,
+        outcome_type TEXT NOT NULL CHECK(outcome_type IN ('revenue', 'conversion', 'retention', 'other')),
+        status TEXT NOT NULL CHECK(status IN ('verified', 'pending', 'rejected')),
+        business_dna_version_id INTEGER REFERENCES portal_business_dna_versions(id) ON DELETE SET NULL,
+        mission_id INTEGER REFERENCES portal_governed_missions(id) ON DELETE SET NULL,
+        evidence_record_id INTEGER REFERENCES portal_mission_evidence_records(id) ON DELETE SET NULL,
+        amount_minor INTEGER NOT NULL CHECK(amount_minor >= 0),
+        currency TEXT NOT NULL CHECK(length(currency) = 3),
+        occurred_at INTEGER NOT NULL,
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE(user_id, tenant_id, source_system, external_event_id)
+    );
+    CREATE INDEX IF NOT EXISTS portal_verified_outcomes_owner ON portal_verified_outcomes(user_id, tenant_id, occurred_at DESC);
+    CREATE TABLE IF NOT EXISTS portal_business_webhook_keys (
+        id TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        tenant_id TEXT NOT NULL,
+        label TEXT NOT NULL,
+        key_hash TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'revoked')),
+        created_at INTEGER NOT NULL,
+        last_used_at INTEGER,
+        revoked_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS portal_business_webhook_keys_owner ON portal_business_webhook_keys(user_id, tenant_id, created_at DESC);
+    CREATE TABLE IF NOT EXISTS portal_business_webhook_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        tenant_id TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        event_key TEXT,
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS portal_business_webhook_events_owner ON portal_business_webhook_events(user_id, tenant_id, created_at DESC);
     CREATE TABLE IF NOT EXISTS portal_schema_migrations (
         version INTEGER PRIMARY KEY,
         applied_at INTEGER NOT NULL
@@ -6065,6 +7125,74 @@ db.exec(schema, error => {
                 )`);
                 await tx.run('CREATE INDEX IF NOT EXISTS portal_mission_action_approvals_owner ON portal_mission_action_approvals(user_id, mission_id, created_at DESC)');
                 await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', 22, Date.now());
+            }
+            if (!versions.has(23)) {
+                await tx.run(`CREATE TABLE IF NOT EXISTS portal_demand_validation_experiments (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+                    tenant_id TEXT NOT NULL,
+                    business_dna_version_id INTEGER REFERENCES portal_business_dna_versions(id) ON DELETE SET NULL,
+                    mission_id INTEGER REFERENCES portal_governed_missions(id) ON DELETE SET NULL,
+                    hypothesis TEXT NOT NULL,
+                    target TEXT NOT NULL,
+                    budget_minor INTEGER NOT NULL CHECK(budget_minor >= 0),
+                    currency TEXT NOT NULL CHECK(length(currency) = 3),
+                    channel TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'planned'
+                        CHECK(status IN ('planned', 'running', 'validated', 'invalidated', 'inconclusive')),
+                    outcome TEXT NOT NULL DEFAULT '',
+                    evidence_mission_id INTEGER REFERENCES portal_governed_missions(id) ON DELETE SET NULL,
+                    evidence_record_id INTEGER REFERENCES portal_mission_evidence_records(id) ON DELETE SET NULL,
+                    evidence_link TEXT NOT NULL DEFAULT '',
+                    created_by TEXT NOT NULL DEFAULT 'portal-user',
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                )`);
+                await tx.run('CREATE INDEX IF NOT EXISTS portal_demand_validation_experiments_owner ON portal_demand_validation_experiments(user_id, tenant_id, created_at DESC)');
+                await tx.run(`CREATE TABLE IF NOT EXISTS portal_verified_outcomes (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+                    tenant_id TEXT NOT NULL,
+                    source_system TEXT NOT NULL,
+                    external_event_id TEXT NOT NULL,
+                    idempotency_key TEXT NOT NULL,
+                    outcome_type TEXT NOT NULL CHECK(outcome_type IN ('revenue', 'conversion', 'retention', 'other')),
+                    status TEXT NOT NULL CHECK(status IN ('verified', 'pending', 'rejected')),
+                    business_dna_version_id INTEGER REFERENCES portal_business_dna_versions(id) ON DELETE SET NULL,
+                    mission_id INTEGER REFERENCES portal_governed_missions(id) ON DELETE SET NULL,
+                    evidence_record_id INTEGER REFERENCES portal_mission_evidence_records(id) ON DELETE SET NULL,
+                    amount_minor INTEGER NOT NULL CHECK(amount_minor >= 0),
+                    currency TEXT NOT NULL CHECK(length(currency) = 3),
+                    occurred_at INTEGER NOT NULL,
+                    payload_json TEXT NOT NULL DEFAULT '{}',
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    UNIQUE(user_id, tenant_id, source_system, external_event_id)
+                )`);
+                await tx.run('CREATE INDEX IF NOT EXISTS portal_verified_outcomes_owner ON portal_verified_outcomes(user_id, tenant_id, occurred_at DESC)');
+                await tx.run(`CREATE TABLE IF NOT EXISTS portal_business_webhook_keys (
+                    id TEXT PRIMARY KEY,
+                    user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+                    tenant_id TEXT NOT NULL,
+                    label TEXT NOT NULL,
+                    key_hash TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'revoked')),
+                    created_at INTEGER NOT NULL,
+                    last_used_at INTEGER,
+                    revoked_at INTEGER
+                )`);
+                await tx.run('CREATE INDEX IF NOT EXISTS portal_business_webhook_keys_owner ON portal_business_webhook_keys(user_id, tenant_id, created_at DESC)');
+                await tx.run(`CREATE TABLE IF NOT EXISTS portal_business_webhook_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+                    tenant_id TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    event_key TEXT,
+                    payload_json TEXT NOT NULL DEFAULT '{}',
+                    created_at INTEGER NOT NULL
+                )`);
+                await tx.run('CREATE INDEX IF NOT EXISTS portal_business_webhook_events_owner ON portal_business_webhook_events(user_id, tenant_id, created_at DESC)');
+                await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', 23, Date.now());
             }
         });
         await cleanupExpiredData();

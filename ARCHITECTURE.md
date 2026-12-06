@@ -70,3 +70,13 @@ Nächste Roadmap-Punkte:
 3. Nachweise mit extern bestätigten Umsatz- und CRM-Ereignissen verknüpfen.
 4. Genehmigte externe Tools über den vorhandenen Integration Hub statt freie Shell-/Browser-Aufrufe anbinden.
 5. Erst nach gemessener Last und Produkt-Markt-Fit eine SQLite-Migration oder Workflow-Engine bewerten.
+
+## Autonomous Business OS: Phase 3 (Portal)
+
+Die aktuelle Portal-Phase erweitert den bestehenden Phase-2-Flow ohne Architekturbruch:
+
+- **Branchenspezifische Mission-Templates & Rollen** für `ecommerce`, `real-estate`, `coaching`, `creator`, `trades`, `hospitality` (API + UI-Vorbelegung).
+- **Demand-Validation-Experimente pro Tenant/User** mit Hypothese, Zielmetrik, Budget (Minor Units), Kanal, Outcome und expliziter Evidence-Verknüpfung.
+- **Outcome-Analytics** aus verifizierten Missionen/Evidence/Outcomes: Completion-Rate, Evidence-Coverage, durchschnittliche Time-to-Completion und verifizierter, DNA-attribuierter Umsatz je Business-DNA-Version.
+- **CRM-/Integrationspfad mit idempotenter Ingestion** für extern verifizierte Outcomes über tenant-gebundene Webhook-Keys; Ereignisse werden als Business-Webhook-Events protokolliert.
+- **Sicherheitsgrenze bleibt aktiv:** keine unbeaufsichtigten sensiblen Aktionen durch Webhook-Ingestion (nur persistente Erfassung/Audit, kein Auto-Payout/Auto-Checkout/Auto-Post).

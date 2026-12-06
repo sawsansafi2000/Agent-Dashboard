@@ -368,6 +368,26 @@
                 </article>
                 <article class="card"><h3>Business DNA · Versionshistorie</h3><div id="autonomy-business-dna-versions"></div></article>
                 <article class="card">
+                    <h3>Branchenvorlagen · Missionen & Rollen</h3>
+                    <form id="autonomy-business-template-form" class="studio-form-grid">
+                        <label>Branche
+                            <select id="autonomy-business-template-industry">
+                                <option value="ecommerce">E-Commerce</option>
+                                <option value="real-estate">Real Estate</option>
+                                <option value="coaching">Coaching</option>
+                                <option value="creator">Creator</option>
+                                <option value="trades">Trades</option>
+                                <option value="hospitality">Hospitality</option>
+                            </select>
+                        </label>
+                        <label>Vorlage
+                            <select id="autonomy-business-template-key"></select>
+                        </label>
+                        <button type="submit">Vorlage in Mission übernehmen</button>
+                    </form>
+                    <div id="autonomy-business-template-roles"></div>
+                </article>
+                <article class="card">
                     <h3>Governed Mission erstellen</h3>
                     <form id="autonomy-business-mission-form" class="studio-form-grid">
                         <label>DNA-Version<select id="autonomy-business-dna-version-id"></select></label>
@@ -379,6 +399,36 @@
                 </article>
                 <article class="card"><h3>Governed Mission Flow</h3><div id="autonomy-business-missions"></div></article>
                 <article class="card"><h3>Evidence & Approvals</h3><div id="autonomy-business-evidence"></div><div id="autonomy-business-approval-log"></div></article>
+                <article class="card">
+                    <h3>Demand-Validation Experimente</h3>
+                    <form id="autonomy-business-experiment-form" class="studio-form-grid">
+                        <label>Hypothese<textarea id="autonomy-business-experiment-hypothesis" maxlength="1000" placeholder="z. B. Zielgruppe X reagiert auf Angebot Y in Kanal Z."></textarea></label>
+                        <label>Zielmetrik<input id="autonomy-business-experiment-target" maxlength="500" placeholder="z. B. 10 qualifizierte Antworten in 14 Tagen"></label>
+                        <label>Budget (Minor, z. B. Cent)<input id="autonomy-business-experiment-budget" type="number" min="0" step="1" value="0"></label>
+                        <label>Währung<input id="autonomy-business-experiment-currency" maxlength="3" value="EUR"></label>
+                        <label>Kanal<input id="autonomy-business-experiment-channel" maxlength="160" placeholder="z. B. LinkedIn Outbound"></label>
+                        <button type="submit">Experiment speichern</button>
+                    </form>
+                    <div id="autonomy-business-experiments"></div>
+                </article>
+                <article class="card">
+                    <h3>Outcome Analytics</h3>
+                    <div class="guide-controls">
+                        <button id="autonomy-business-analytics-refresh" type="button">Analytics aktualisieren</button>
+                    </div>
+                    <div id="autonomy-business-analytics"></div>
+                </article>
+                <article class="card">
+                    <h3>CRM / Integrations-Webhooks</h3>
+                    <p>Inbound-Outcomes sind idempotent, tenant-isoliert und lösen keine sensiblen Aktionen automatisch aus.</p>
+                    <form id="autonomy-business-webhook-key-form" class="studio-form-grid">
+                        <label>Key-Label<input id="autonomy-business-webhook-key-label" maxlength="120" placeholder="z. B. HubSpot Production"></label>
+                        <button type="submit">Webhook-Key erstellen</button>
+                    </form>
+                    <div id="autonomy-business-webhook-token" class="notice"></div>
+                    <div id="autonomy-business-webhook-keys"></div>
+                    <div id="autonomy-business-webhook-events"></div>
+                </article>
                 <article class="card"><h3>Lernende Vorschläge</h3><div id="autonomy-suggestions"></div></article>
             </section>
             <div class="studio-module" data-module="ideas" hidden>
@@ -1162,8 +1212,13 @@
             approvals: [],
             businessOs: {
                 tenantId: '',
+                templates: [],
                 versions: [],
                 missions: [],
+                experiments: [],
+                analytics: null,
+                webhookKeys: [],
+                webhookEvents: [],
                 selectedMissionId: null,
                 selectedMissionEvidence: [],
                 selectedMissionApprovals: [],
@@ -1266,6 +1321,72 @@
             return items.map(item => `<p><strong>${new Date(item.createdAt).toLocaleString('de-DE')}</strong> · ${escapeHtml(item.actionType)} · ${escapeHtml(item.decision)}${item.note ? ` · ${escapeHtml(item.note)}` : ''}</p>`).join('');
         }
 
+        function renderBusinessTemplates(items, selectedIndustry) {
+            const template = items.find(item => item.id === selectedIndustry) || items[0] || null;
+            const options = (template?.missionTemplates || []).map(item =>
+                `<option value="${escapeAttr(item.key)}">${escapeHtml(item.title)}</option>`).join('');
+            $('#autonomy-business-template-key').innerHTML = options || '<option value="">Keine Vorlage</option>';
+            if (!template) {
+                $('#autonomy-business-template-roles').innerHTML = '<p>Keine Branchenvorlagen verfügbar.</p>';
+                return;
+            }
+            $('#autonomy-business-template-roles').innerHTML = `
+                <p><strong>${escapeHtml(template.label)}</strong></p>
+                <p><strong>Rollen:</strong> ${(template.roles || []).map(role => `${escapeHtml(role.title)} (${escapeHtml(role.objective)})`).join(' · ') || 'Keine Rollen'}</p>
+                <p><strong>Missionen:</strong> ${(template.missionTemplates || []).map(mission => `${escapeHtml(mission.title)} (${escapeHtml(mission.objective)})`).join(' · ') || 'Keine Missionen'}</p>
+            `;
+        }
+
+        function renderBusinessExperiments(items) {
+            if (!items.length) return '<p>Noch keine Demand-Validation-Experimente.</p>';
+            return items.map(item => `<article class="card">
+                <span class="eyebrow">#${Number(item.id)} · ${escapeHtml(item.status)} · ${escapeHtml(item.channel)}</span>
+                <p><strong>Hypothese:</strong> ${escapeHtml(item.hypothesis)}</p>
+                <p><strong>Ziel:</strong> ${escapeHtml(item.target)}</p>
+                <p><strong>Budget:</strong> ${Number(item.budgetMinor).toLocaleString('de-DE')} ${escapeHtml(item.currency)}</p>
+                <p><strong>Outcome:</strong> ${escapeHtml(item.outcome || 'noch offen')}</p>
+                <p><strong>Evidence-Link:</strong> ${item.evidenceMissionId ? `Mission #${Number(item.evidenceMissionId)}` : 'kein Link'}${item.evidenceRecordId ? ` · Evidence #${Number(item.evidenceRecordId)}` : ''}${item.evidenceLink ? ` · ${escapeHtml(item.evidenceLink)}` : ''}</p>
+                <form data-business-experiment-update="${Number(item.id)}" class="studio-form-grid">
+                    <label>Status
+                        <select data-experiment-field="status">
+                            <option value="planned"${item.status === 'planned' ? ' selected' : ''}>planned</option>
+                            <option value="running"${item.status === 'running' ? ' selected' : ''}>running</option>
+                            <option value="validated"${item.status === 'validated' ? ' selected' : ''}>validated</option>
+                            <option value="invalidated"${item.status === 'invalidated' ? ' selected' : ''}>invalidated</option>
+                            <option value="inconclusive"${item.status === 'inconclusive' ? ' selected' : ''}>inconclusive</option>
+                        </select>
+                    </label>
+                    <label>Outcome<textarea data-experiment-field="outcome" maxlength="2000">${escapeHtml(item.outcome || '')}</textarea></label>
+                    <label>Evidence Mission ID<input type="number" min="1" step="1" data-experiment-field="evidenceMissionId" value="${escapeAttr(item.evidenceMissionId || '')}"></label>
+                    <label>Evidence Record ID<input type="number" min="1" step="1" data-experiment-field="evidenceRecordId" value="${escapeAttr(item.evidenceRecordId || '')}"></label>
+                    <label>Evidence Link<input maxlength="1000" data-experiment-field="evidenceLink" value="${escapeAttr(item.evidenceLink || '')}"></label>
+                    <button type="submit">Experiment aktualisieren</button>
+                </form>
+            </article>`).join('');
+        }
+
+        function renderBusinessAnalytics(analytics) {
+            if (!analytics) return '<p>Noch keine Analytics vorhanden.</p>';
+            const completion = analytics.completion || {};
+            const evidenceCoverage = analytics.evidenceCoverage || {};
+            const byVersion = Array.isArray(analytics.byBusinessDnaVersion) ? analytics.byBusinessDnaVersion : [];
+            return `<p><strong>Completion:</strong> ${Number(completion.completedMissions || 0)} / ${Number(completion.totalMissions || 0)} (${Math.round((completion.completionRate || 0) * 100)}%)</p>
+                <p><strong>Evidence Coverage:</strong> ${Number(evidenceCoverage.coveredMissions || 0)} / ${Number(completion.totalMissions || 0)} (${Math.round((evidenceCoverage.coverageRate || 0) * 100)}%)</p>
+                <p><strong>Time-to-Completion:</strong> ${analytics.timeToCompletionHours == null ? 'n/a' : `${Number(analytics.timeToCompletionHours).toFixed(2)} h`}</p>
+                <p><strong>Verified Revenue attributable:</strong> ${Number(analytics.verifiedRevenueAttributableMinor || 0).toLocaleString('de-DE')} ${escapeHtml(analytics.currency || 'EUR')}</p>
+                ${byVersion.length ? `<div>${byVersion.map(item => `<p><strong>DNA v${Number(item.versionNumber)} (${escapeHtml(item.label)}):</strong> Completion ${Math.round((item.completionRate || 0) * 100)}% · Coverage ${Math.round((item.evidenceCoverage || 0) * 100)}% · Revenue ${Number(item.verifiedRevenueMinor || 0).toLocaleString('de-DE')} ${escapeHtml(analytics.currency || 'EUR')}</p>`).join('')}</div>` : '<p>Keine DNA-spezifischen Daten.</p>'}`;
+        }
+
+        function renderBusinessWebhookKeys(keys) {
+            if (!keys.length) return '<p>Keine Webhook-Keys erstellt.</p>';
+            return keys.map(item => `<p><strong>${escapeHtml(item.label)}</strong> · ${escapeHtml(item.status)} · erstellt ${new Date(item.createdAt).toLocaleString('de-DE')}${item.lastUsedAt ? ` · zuletzt genutzt ${new Date(item.lastUsedAt).toLocaleString('de-DE')}` : ''}</p>`).join('');
+        }
+
+        function renderBusinessWebhookEvents(events) {
+            if (!events.length) return '<p>Noch keine Webhook-Events protokolliert.</p>';
+            return events.slice(0, 40).map(item => `<p><strong>${new Date(item.createdAt).toLocaleString('de-DE')}</strong> · ${escapeHtml(item.eventType)}${item.eventKey ? ` · ${escapeHtml(item.eventKey)}` : ''}</p>`).join('');
+        }
+
         function renderAutonomyPolicies(items) {
             if (!items.length) return '<p>Keine Policy-Daten verfügbar.</p>';
             return items.map(item => {
@@ -1355,6 +1476,10 @@
             }
             $('#autonomy-business-dna-versions').innerHTML = renderBusinessDnaVersions(autonomyState.businessOs?.versions || []);
             $('#autonomy-business-missions').innerHTML = renderBusinessMissions(autonomyState.businessOs?.missions || []);
+            $('#autonomy-business-experiments').innerHTML = renderBusinessExperiments(autonomyState.businessOs?.experiments || []);
+            $('#autonomy-business-analytics').innerHTML = renderBusinessAnalytics(autonomyState.businessOs?.analytics || null);
+            $('#autonomy-business-webhook-keys').innerHTML = renderBusinessWebhookKeys(autonomyState.businessOs?.webhookKeys || []);
+            $('#autonomy-business-webhook-events').innerHTML = renderBusinessWebhookEvents(autonomyState.businessOs?.webhookEvents || []);
             const dnaSelect = $('#autonomy-business-dna-version-id');
             const versions = autonomyState.businessOs?.versions || [];
             const currentValue = dnaSelect.value;
@@ -1364,6 +1489,10 @@
             if (versions.length) {
                 dnaSelect.value = versions.some(item => String(item.id) === currentValue) ? currentValue : String(versions[0].id);
             }
+            const templates = autonomyState.businessOs?.templates || [];
+            const industrySelect = $('#autonomy-business-template-industry');
+            const selectedIndustry = industrySelect.value || templates[0]?.id || 'ecommerce';
+            renderBusinessTemplates(templates, selectedIndustry);
             $('#autonomy-business-evidence').innerHTML = renderBusinessEvidence(autonomyState.businessOs?.selectedMissionEvidence || []);
             $('#autonomy-business-approval-log').innerHTML = renderBusinessApprovalLog(autonomyState.businessOs?.selectedMissionApprovals || []);
         }
@@ -1376,18 +1505,33 @@
         async function refreshBusinessOs(tenantIdInput) {
             const tenantId = (tenantIdInput || '').trim().toLowerCase();
             if (!tenantId) throw new Error('Bitte gib eine gültige Tenant-ID ein.');
-            const [versionsPayload, missionsPayload] = await Promise.all([
+            const [versionsPayload, missionsPayload, experimentsPayload, analyticsPayload, keysPayload, eventsPayload, templatesPayload] = await Promise.all([
                 api(`/api/autonomy/business-os/tenants/${encodeURIComponent(tenantId)}/business-dna/versions`),
                 api(`/api/autonomy/business-os/tenants/${encodeURIComponent(tenantId)}/missions`),
+                api(`/api/autonomy/business-os/tenants/${encodeURIComponent(tenantId)}/experiments`),
+                api(`/api/autonomy/business-os/tenants/${encodeURIComponent(tenantId)}/analytics`),
+                api(`/api/autonomy/business-os/tenants/${encodeURIComponent(tenantId)}/webhook-keys`),
+                api(`/api/autonomy/business-os/tenants/${encodeURIComponent(tenantId)}/webhook-events`),
+                api('/api/autonomy/business-os/templates'),
             ]);
             autonomyState.businessOs = {
                 ...(autonomyState.businessOs || {}),
                 tenantId,
+                templates: templatesPayload.templates || [],
                 versions: versionsPayload.versions || [],
                 missions: missionsPayload.missions || [],
+                experiments: experimentsPayload.experiments || [],
+                analytics: analyticsPayload.analytics || null,
+                webhookKeys: keysPayload.keys || [],
+                webhookEvents: eventsPayload.events || [],
             };
             $('#autonomy-business-dna-versions').innerHTML = renderBusinessDnaVersions(autonomyState.businessOs.versions);
             $('#autonomy-business-missions').innerHTML = renderBusinessMissions(autonomyState.businessOs.missions);
+            $('#autonomy-business-experiments').innerHTML = renderBusinessExperiments(autonomyState.businessOs.experiments);
+            $('#autonomy-business-analytics').innerHTML = renderBusinessAnalytics(autonomyState.businessOs.analytics);
+            $('#autonomy-business-webhook-keys').innerHTML = renderBusinessWebhookKeys(autonomyState.businessOs.webhookKeys);
+            $('#autonomy-business-webhook-events').innerHTML = renderBusinessWebhookEvents(autonomyState.businessOs.webhookEvents);
+            renderBusinessTemplates(autonomyState.businessOs.templates, $('#autonomy-business-template-industry').value);
             const dnaSelect = $('#autonomy-business-dna-version-id');
             dnaSelect.innerHTML = autonomyState.businessOs.versions.length
                 ? autonomyState.businessOs.versions.map(item => `<option value="${item.id}">v${Number(item.versionNumber)} · ${escapeHtml(item.label)}</option>`).join('')
@@ -1981,8 +2125,14 @@
             setupSocialAutomation();
             setupUserWorkspace();
             await refreshAutonomy();
+            if ($('#autonomy-business-tenant-id').value.trim()) {
+                await refreshBusinessOs($('#autonomy-business-tenant-id').value.trim());
+            }
             $('#autonomy-refresh').onclick = async () => {
                 await refreshAutonomy();
+                if ($('#autonomy-business-tenant-id').value.trim()) {
+                    await refreshBusinessOs($('#autonomy-business-tenant-id').value.trim());
+                }
                 $('#autonomy-notice').textContent = 'Autonomie-Daten aktualisiert.';
                 $('#autonomy-notice').className = 'notice ok';
             };
@@ -2164,6 +2314,23 @@
                     showBusinessNotice(error.message, false);
                 }
             };
+            $('#autonomy-business-template-industry').onchange = () => {
+                renderBusinessTemplates(autonomyState.businessOs?.templates || [], $('#autonomy-business-template-industry').value);
+            };
+            $('#autonomy-business-template-form').onsubmit = async event => {
+                event.preventDefault();
+                const industry = $('#autonomy-business-template-industry').value;
+                const templateKey = $('#autonomy-business-template-key').value;
+                const template = (autonomyState.businessOs?.templates || []).find(item => item.id === industry);
+                const missionTemplate = (template?.missionTemplates || []).find(item => item.key === templateKey);
+                if (!missionTemplate) {
+                    showBusinessNotice('Keine gültige Missionsvorlage ausgewählt.', false);
+                    return;
+                }
+                $('#autonomy-business-mission-title').value = missionTemplate.title;
+                $('#autonomy-business-mission-objective').value = missionTemplate.objective;
+                showBusinessNotice(`Vorlage „${missionTemplate.title}“ übernommen.`, true);
+            };
             $('#autonomy-business-mission-form').onsubmit = async event => {
                 event.preventDefault();
                 const tenantId = $('#autonomy-business-tenant-id').value.trim().toLowerCase();
@@ -2183,6 +2350,80 @@
                     await refreshBusinessOs(tenantId);
                 } catch (error) {
                     showBusinessNotice(error.message, false);
+                }
+            };
+            $('#autonomy-business-experiment-form').onsubmit = async event => {
+                event.preventDefault();
+                const tenantId = $('#autonomy-business-tenant-id').value.trim().toLowerCase();
+                const businessDnaVersionId = Number($('#autonomy-business-dna-version-id').value || 0);
+                try {
+                    await api(`/api/autonomy/business-os/tenants/${encodeURIComponent(tenantId)}/experiments`, {
+                        method: 'POST',
+                        body: JSON.stringify({
+                            businessDnaVersionId: Number.isSafeInteger(businessDnaVersionId) && businessDnaVersionId > 0 ? businessDnaVersionId : null,
+                            hypothesis: $('#autonomy-business-experiment-hypothesis').value.trim(),
+                            target: $('#autonomy-business-experiment-target').value.trim(),
+                            budgetMinor: Number($('#autonomy-business-experiment-budget').value || 0),
+                            currency: $('#autonomy-business-experiment-currency').value.trim(),
+                            channel: $('#autonomy-business-experiment-channel').value.trim(),
+                        }),
+                    });
+                    showBusinessNotice('Demand-Validation-Experiment gespeichert.', true);
+                    event.currentTarget.reset();
+                    $('#autonomy-business-experiment-budget').value = '0';
+                    $('#autonomy-business-experiment-currency').value = 'EUR';
+                    await refreshBusinessOs(tenantId);
+                } catch (error) {
+                    showBusinessNotice(error.message, false);
+                }
+            };
+            $('#autonomy-business-experiments').onsubmit = async event => {
+                const form = event.target.closest('[data-business-experiment-update]');
+                if (!form) return;
+                event.preventDefault();
+                const experimentId = Number(form.dataset.businessExperimentUpdate);
+                const payload = {
+                    status: form.querySelector('[data-experiment-field="status"]').value,
+                    outcome: form.querySelector('[data-experiment-field="outcome"]').value.trim(),
+                    evidenceMissionId: form.querySelector('[data-experiment-field="evidenceMissionId"]').value ? Number(form.querySelector('[data-experiment-field="evidenceMissionId"]').value) : null,
+                    evidenceRecordId: form.querySelector('[data-experiment-field="evidenceRecordId"]').value ? Number(form.querySelector('[data-experiment-field="evidenceRecordId"]').value) : null,
+                    evidenceLink: form.querySelector('[data-experiment-field="evidenceLink"]').value.trim(),
+                };
+                try {
+                    await api(`/api/autonomy/business-os/experiments/${experimentId}`, {
+                        method: 'PATCH',
+                        body: JSON.stringify(payload),
+                    });
+                    showBusinessNotice(`Experiment #${experimentId} aktualisiert.`, true);
+                    await refreshBusinessOs($('#autonomy-business-tenant-id').value.trim().toLowerCase());
+                } catch (error) {
+                    showBusinessNotice(error.message, false);
+                }
+            };
+            $('#autonomy-business-analytics-refresh').onclick = async () => {
+                try {
+                    await refreshBusinessOs($('#autonomy-business-tenant-id').value.trim().toLowerCase());
+                    showBusinessNotice('Outcome-Analytics aktualisiert.', true);
+                } catch (error) {
+                    showBusinessNotice(error.message, false);
+                }
+            };
+            $('#autonomy-business-webhook-key-form').onsubmit = async event => {
+                event.preventDefault();
+                const tenantId = $('#autonomy-business-tenant-id').value.trim().toLowerCase();
+                const label = $('#autonomy-business-webhook-key-label').value.trim();
+                try {
+                    const created = await api(`/api/autonomy/business-os/tenants/${encodeURIComponent(tenantId)}/webhook-keys`, {
+                        method: 'POST',
+                        body: JSON.stringify({ label }),
+                    });
+                    $('#autonomy-business-webhook-token').textContent =
+                        `Neuer Bearer-Token (einmal sichtbar): ${created.bearerToken} · Endpoint: ${location.origin}/api/integrations/business-os/outcomes`;
+                    $('#autonomy-business-webhook-token').className = 'notice ok';
+                    await refreshBusinessOs(tenantId);
+                } catch (error) {
+                    $('#autonomy-business-webhook-token').textContent = error.message;
+                    $('#autonomy-business-webhook-token').className = 'notice';
                 }
             };
             $('#autonomy-business-missions').onclick = async event => {

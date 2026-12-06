@@ -197,7 +197,7 @@ test('public portal generates local templates and fulfills paid workflow access 
     try {
         await waitForHealth();
         const migration = await getDatabaseRow(databasePath, 'SELECT MAX(version) AS version FROM portal_schema_migrations');
-        assert.equal(migration.version, 22);
+        assert.equal(migration.version, 23);
         const home = await fetch(baseUrl);
         assert.equal(home.status, 200);
         assert.match(await home.text(), /Konto erstellen/);
@@ -223,7 +223,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(publicStatus.status, 200);
         const publicStatusData = await publicStatus.json();
         assert.equal(publicStatusData.status, 'operational');
-        assert.equal(publicStatusData.schemaVersion, 22);
+        assert.equal(publicStatusData.schemaVersion, 23);
         assert.equal(publicStatusData.capabilities.portal, true);
         const support = await fetch(`${baseUrl}/api/support`, {
             method: 'POST',
@@ -761,6 +761,7 @@ test('public portal generates local templates and fulfills paid workflow access 
             }),
         });
         assert.equal(addEvidence.status, 201);
+        const evidenceId = (await addEvidence.json()).evidenceId;
         const listEvidence = await fetch(`${baseUrl}/api/autonomy/business-os/missions/${businessMissionId}/evidence`, {
             headers: { cookie: firstCookie },
         });
@@ -784,6 +785,94 @@ test('public portal generates local templates and fulfills paid workflow access 
         });
         assert.equal(approvalHistory.status, 200);
         assert.equal((await approvalHistory.json()).approvals.length, 2);
+        const businessTemplates = await fetch(`${baseUrl}/api/autonomy/business-os/templates?industry=ecommerce`, {
+            headers: { cookie: firstCookie },
+        });
+        assert.equal(businessTemplates.status, 200);
+        const businessTemplatesPayload = await businessTemplates.json();
+        assert.equal(businessTemplatesPayload.templates.length, 1);
+        assert.equal(Array.isArray(businessTemplatesPayload.templates[0].roles), true);
+        const createdExperiment = await fetch(`${baseUrl}/api/autonomy/business-os/tenants/${businessTenantId}/experiments`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({
+                businessDnaVersionId: dnaVersionId,
+                missionId: businessMissionId,
+                hypothesis: 'Ein konkretes Angebot im E-Mail-Kanal erzeugt in 14 Tagen 5 qualifizierte Antworten.',
+                target: '5 qualifizierte Antworten',
+                budgetMinor: 15000,
+                currency: 'EUR',
+                channel: 'email',
+            }),
+        });
+        assert.equal(createdExperiment.status, 201);
+        const createdExperimentPayload = await createdExperiment.json();
+        const experimentId = createdExperimentPayload.experiment.id;
+        const updatedExperiment = await fetch(`${baseUrl}/api/autonomy/business-os/experiments/${experimentId}`, {
+            method: 'PATCH',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({
+                status: 'validated',
+                outcome: 'Antwortquote über Zielwert; Nachfrage signalisiert.',
+                evidenceMissionId: businessMissionId,
+                evidenceRecordId: evidenceId,
+                evidenceLink: 'https://crm.example.test/deals/123',
+            }),
+        });
+        assert.equal(updatedExperiment.status, 200);
+        assert.equal((await updatedExperiment.json()).experiment.status, 'validated');
+        const listedExperiments = await fetch(`${baseUrl}/api/autonomy/business-os/tenants/${businessTenantId}/experiments`, {
+            headers: { cookie: firstCookie },
+        });
+        assert.equal(listedExperiments.status, 200);
+        assert.equal((await listedExperiments.json()).experiments.length >= 1, true);
+        const createdWebhookKey = await fetch(`${baseUrl}/api/autonomy/business-os/tenants/${businessTenantId}/webhook-keys`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({ label: 'CRM Test Key' }),
+        });
+        assert.equal(createdWebhookKey.status, 201);
+        const createdWebhookKeyPayload = await createdWebhookKey.json();
+        assert.match(createdWebhookKeyPayload.bearerToken, /^nvbos_/);
+        const inboundOutcomePayload = {
+            tenantId: businessTenantId,
+            sourceSystem: 'hubspot',
+            externalEventId: 'deal-won-123',
+            idempotencyKey: 'hubspot-deal-123-v1',
+            outcomeType: 'revenue',
+            status: 'verified',
+            businessDnaVersionId: dnaVersionId,
+            missionId: businessMissionId,
+            evidenceRecordId: evidenceId,
+            amountMinor: 420000,
+            currency: 'EUR',
+            occurredAt: '2026-12-01T10:00:00.000Z',
+            payload: { dealId: '123', stage: 'closed_won' },
+        };
+        const ingestOutcome = await fetch(`${baseUrl}/api/integrations/business-os/outcomes`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${createdWebhookKeyPayload.bearerToken}` },
+            body: JSON.stringify(inboundOutcomePayload),
+        });
+        assert.equal(ingestOutcome.status, 201);
+        const duplicateOutcome = await fetch(`${baseUrl}/api/integrations/business-os/outcomes`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${createdWebhookKeyPayload.bearerToken}` },
+            body: JSON.stringify(inboundOutcomePayload),
+        });
+        assert.equal(duplicateOutcome.status, 200);
+        assert.equal((await duplicateOutcome.json()).duplicate, true);
+        const analyticsResponse = await fetch(`${baseUrl}/api/autonomy/business-os/tenants/${businessTenantId}/analytics`, {
+            headers: { cookie: firstCookie },
+        });
+        assert.equal(analyticsResponse.status, 200);
+        const analyticsPayload = await analyticsResponse.json();
+        assert.equal(analyticsPayload.analytics.verifiedRevenueAttributableMinor >= 420000, true);
+        const webhookEvents = await fetch(`${baseUrl}/api/autonomy/business-os/tenants/${businessTenantId}/webhook-events`, {
+            headers: { cookie: firstCookie },
+        });
+        assert.equal(webhookEvents.status, 200);
+        assert.equal((await webhookEvents.json()).events.some(event => event.eventType === 'business_os.outcome.ingested'), true);
         assert.deepEqual(
             generatedIdea.idea.validationActions.map(action => action.actionText),
             generatedIdea.idea.idea.industryValidationSteps,
@@ -1281,6 +1370,18 @@ test('public portal generates local templates and fulfills paid workflow access 
         );
         assert.equal(crossAccountBusinessMissionRead.status, 200);
         assert.deepEqual((await crossAccountBusinessMissionRead.json()).missions, []);
+        const crossAccountExperimentsRead = await fetch(
+            `${baseUrl}/api/autonomy/business-os/tenants/tenant-first-company/experiments`,
+            { headers: { cookie: secondCookie } },
+        );
+        assert.equal(crossAccountExperimentsRead.status, 200);
+        assert.deepEqual((await crossAccountExperimentsRead.json()).experiments, []);
+        const crossAccountAnalyticsRead = await fetch(
+            `${baseUrl}/api/autonomy/business-os/tenants/tenant-first-company/analytics`,
+            { headers: { cookie: secondCookie } },
+        );
+        assert.equal(crossAccountAnalyticsRead.status, 200);
+        assert.equal((await crossAccountAnalyticsRead.json()).analytics.verifiedRevenueAttributableMinor, 0);
         const crossAccountBusinessEvidence = await fetch(`${baseUrl}/api/autonomy/business-os/missions/${businessMissionId}/evidence`, {
             headers: { cookie: secondCookie },
         });
