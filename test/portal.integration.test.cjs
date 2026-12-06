@@ -140,6 +140,7 @@ test('public portal generates local templates and fulfills paid workflow access 
             NODE_ENV: 'test',
             PORT: String(port),
             PORTAL_DATABASE_PATH: databasePath,
+            BUSINESS_OS_SECRET_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
             PORTAL_MARKET_DATA_URL: `http://127.0.0.1:${marketPort}/benchmarks`,
             PORTAL_MARKET_DATA_TOKEN: 'market-provider-test-token',
             PORTAL_TAX_PROFILES_JSON: JSON.stringify([{
@@ -197,7 +198,7 @@ test('public portal generates local templates and fulfills paid workflow access 
     try {
         await waitForHealth();
         const migration = await getDatabaseRow(databasePath, 'SELECT MAX(version) AS version FROM portal_schema_migrations');
-        assert.equal(migration.version, 23);
+        assert.equal(migration.version, 24);
         const home = await fetch(baseUrl);
         assert.equal(home.status, 200);
         assert.match(await home.text(), /Konto erstellen/);
@@ -223,7 +224,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(publicStatus.status, 200);
         const publicStatusData = await publicStatus.json();
         assert.equal(publicStatusData.status, 'operational');
-        assert.equal(publicStatusData.schemaVersion, 23);
+        assert.equal(publicStatusData.schemaVersion, 24);
         assert.equal(publicStatusData.capabilities.portal, true);
         const support = await fetch(`${baseUrl}/api/support`, {
             method: 'POST',
@@ -834,6 +835,128 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(createdWebhookKey.status, 201);
         const createdWebhookKeyPayload = await createdWebhookKey.json();
         assert.match(createdWebhookKeyPayload.bearerToken, /^nvbos_/);
+        const defaultIntegrationPolicy = await fetch(
+            `${baseUrl}/api/autonomy/business-os/tenants/${businessTenantId}/users/owner/integrations/policies`,
+            { headers: { cookie: firstCookie } },
+        );
+        assert.equal(defaultIntegrationPolicy.status, 200);
+        const defaultIntegrationPolicyPayload = await defaultIntegrationPolicy.json();
+        assert.equal(defaultIntegrationPolicyPayload.policy.requireExplicitConsent, true);
+        assert.equal(defaultIntegrationPolicyPayload.policy.allowOutboundEmail, false);
+        const createConnection = await fetch(
+            `${baseUrl}/api/autonomy/business-os/tenants/${businessTenantId}/integrations/connections`,
+            {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+                body: JSON.stringify({
+                    businessUserId: 'owner',
+                    provider: 'crm',
+                    status: 'active',
+                    config: { endpoint: 'https://crm.example.test/webhook', apiKey: 'sensitive-config-token' },
+                    secret: { apiKey: 'top-secret-crm-key' },
+                }),
+            },
+        );
+        assert.equal(createConnection.status, 201);
+        assert.equal((await createConnection.json()).connection.secretConfigured, true);
+        const listedConnections = await fetch(
+            `${baseUrl}/api/autonomy/business-os/tenants/${businessTenantId}/integrations/connections`,
+            { headers: { cookie: firstCookie } },
+        );
+        assert.equal(listedConnections.status, 200);
+        const listedConnectionsPayload = await listedConnections.json();
+        const crmConnection = listedConnectionsPayload.connections.find(item => item.provider === 'crm' && item.businessUserId === 'owner');
+        assert.equal(Boolean(crmConnection), true);
+        assert.equal(crmConnection.secretMasked, '***');
+        assert.equal(crmConnection.config.apiKey, '***');
+        const integrationEventPayload = {
+            provider: 'crm',
+            payload: {
+                sourceSystem: 'hubspot',
+                sourceEventId: 'hubspot-deal-123',
+                idempotencyKey: 'hubspot-deal-123-v1',
+                eventType: 'crm.deal.won',
+                summary: 'Deal won and externally verified.',
+                status: 'verified',
+                outcomeType: 'revenue',
+                amountMinor: 420000,
+                currency: 'EUR',
+                businessDnaVersionId: dnaVersionId,
+                missionId: businessMissionId,
+                evidenceRecordId: evidenceId,
+                occurredAt: '2026-12-01T10:00:00.000Z',
+                payload: { dealId: '123', stage: 'closed_won' },
+            },
+        };
+        const ingestIntegrationEvent = await fetch(
+            `${baseUrl}/api/autonomy/business-os/tenants/${businessTenantId}/users/owner/integrations/events`,
+            {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+                body: JSON.stringify(integrationEventPayload),
+            },
+        );
+        assert.equal(ingestIntegrationEvent.status, 201);
+        const ingestIntegrationEventDuplicate = await fetch(
+            `${baseUrl}/api/autonomy/business-os/tenants/${businessTenantId}/users/owner/integrations/events`,
+            {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+                body: JSON.stringify(integrationEventPayload),
+            },
+        );
+        assert.equal(ingestIntegrationEventDuplicate.status, 202);
+        assert.equal((await ingestIntegrationEventDuplicate.json()).duplicate, true);
+        const integrationHealth = await fetch(
+            `${baseUrl}/api/autonomy/business-os/tenants/${businessTenantId}/integrations/health`,
+            { headers: { cookie: firstCookie } },
+        );
+        assert.equal(integrationHealth.status, 200);
+        const integrationHealthPayload = await integrationHealth.json();
+        assert.equal(integrationHealthPayload.schemaMigrationVersion, 24);
+        assert.equal(integrationHealthPayload.conversions.verifiedOutcomeCount >= 1, true);
+        assert.equal(integrationHealthPayload.events7d.some(item => item.status === 'duplicate'), true);
+        const outboundWithoutConsent = await fetch(
+            `${baseUrl}/api/autonomy/business-os/tenants/${businessTenantId}/users/owner/integrations/outbound-actions`,
+            {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+                body: JSON.stringify({
+                    provider: 'crm',
+                    actionType: 'email_send',
+                    payload: { to: 'lead@example.test' },
+                }),
+            },
+        );
+        assert.equal(outboundWithoutConsent.status, 409);
+        const enableIntegrationPolicy = await fetch(
+            `${baseUrl}/api/autonomy/business-os/tenants/${businessTenantId}/users/owner/integrations/policies`,
+            {
+                method: 'PUT',
+                headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+                body: JSON.stringify({
+                    requireExplicitConsent: true,
+                    requireSensitiveApproval: true,
+                    allowOutboundEmail: true,
+                    allowPaymentActions: true,
+                }),
+            },
+        );
+        assert.equal(enableIntegrationPolicy.status, 201);
+        const outboundSensitiveBlocked = await fetch(
+            `${baseUrl}/api/autonomy/business-os/tenants/${businessTenantId}/users/owner/integrations/outbound-actions`,
+            {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+                body: JSON.stringify({
+                    provider: 'crm',
+                    actionType: 'payment',
+                    consentGranted: true,
+                    payload: { amountMinor: 1500 },
+                }),
+            },
+        );
+        assert.equal(outboundSensitiveBlocked.status, 403);
         const inboundOutcomePayload = {
             tenantId: businessTenantId,
             sourceSystem: 'hubspot',

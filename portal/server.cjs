@@ -80,6 +80,7 @@ const AUTONOMY_ACTION_TYPES = new Set(autonomyEngine.ACTION_TYPES || ['publishin
 const PAYMENT_SCOPE_BLOCKLIST = /\b(payout|auszahlung|bank(\s|-)?transfer|wire|iban|swift)\b/i;
 const AUTONOMY_CONTROL_CHECK_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const MAX_PORTAL_BUSINESS_DNA_BYTES = 48_000;
+const PORTAL_BUSINESS_PHASE4_MIGRATION_VERSION = 24;
 const PORTAL_BUSINESS_SAFE_TASK_OPERATIONS = new Set(['status', 'draft', 'list', 'read']);
 const PORTAL_BUSINESS_WEBHOOK_TOKEN_PREFIX = 'nvbos';
 const PORTAL_BUSINESS_WEBHOOK_EVENT_TYPES = new Set([
@@ -93,6 +94,8 @@ const PORTAL_BUSINESS_WEBHOOK_EVENT_TYPES = new Set([
 ]);
 const PORTAL_BUSINESS_OUTCOME_TYPES = new Set(['revenue', 'conversion', 'retention', 'other']);
 const PORTAL_BUSINESS_OUTCOME_STATUSES = new Set(['verified', 'pending', 'rejected']);
+const PORTAL_INTEGRATION_PROVIDERS = ['generic_webhook', 'stripe', 'crm', 'outbound_email'];
+const PORTAL_SENSITIVE_OUTBOUND_ACTIONS = new Set(['contract', 'payment', 'publishing', 'email_send']);
 const portalBusinessIndustryTemplates = Object.freeze({
     ecommerce: {
         id: 'ecommerce',
@@ -302,6 +305,43 @@ async function runTransaction(work) {
 
 function hashToken(token) {
     return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+function hashValue(input) {
+    return crypto.createHash('sha256').update(String(input || ''), 'utf8').digest('hex');
+}
+
+function sanitizeMetadata(input) {
+    if (!input || typeof input !== 'object') return {};
+    const entries = Object.entries(input).slice(0, 20).map(([key, value]) => {
+        const safeKey = String(key).trim().slice(0, 80);
+        let safeValue = null;
+        if (typeof value === 'string') safeValue = value.slice(0, 500);
+        else if (typeof value === 'number' || typeof value === 'boolean') safeValue = value;
+        else if (Array.isArray(value)) safeValue = value.slice(0, 30).map(item => String(item).slice(0, 120));
+        else if (value && typeof value === 'object') safeValue = Object.fromEntries(
+            Object.entries(value).slice(0, 20).map(([nestedKey, nestedValue]) => [
+                String(nestedKey).slice(0, 80),
+                Array.isArray(nestedValue)
+                    ? nestedValue.slice(0, 30).map(item => String(item).slice(0, 120))
+                    : typeof nestedValue === 'string'
+                        ? nestedValue.slice(0, 500)
+                        : typeof nestedValue === 'number' || typeof nestedValue === 'boolean'
+                            ? nestedValue
+                            : null,
+            ]),
+        );
+        return [safeKey, safeValue];
+    }).filter(([key]) => Boolean(key));
+    return Object.fromEntries(entries);
+}
+
+function isSqliteConstraintError(error) {
+    return Boolean(
+        error
+        && typeof error === 'object'
+        && (error.code === 'SQLITE_CONSTRAINT' || String(error.message || '').includes('UNIQUE constraint failed')),
+    );
 }
 
 function clientIp(req) {
@@ -1043,6 +1083,389 @@ function defaultPortalBusinessTenantId(userId) {
     return `tenant-${userId}`;
 }
 
+function normalizePortalBusinessUserId(value) {
+    const userId = typeof value === 'string' ? value.trim().toLowerCase() : '';
+    if (!/^[a-z0-9][a-z0-9._-]{1,79}$/.test(userId)) return null;
+    return userId;
+}
+
+function integrationEncryptionKey() {
+    const raw = String(process.env.BUSINESS_OS_SECRET_KEY || process.env.PORTAL_BACKUP_KEY || '').trim();
+    if (!raw) return null;
+    if (/^[a-f0-9]{64}$/i.test(raw)) return Buffer.from(raw, 'hex');
+    const asBase64 = Buffer.from(raw, 'base64');
+    if (asBase64.length === 32 && asBase64.toString('base64').replace(/=+$/g, '') === raw.replace(/=+$/g, '')) {
+        return asBase64;
+    }
+    return crypto.createHash('sha256').update(raw, 'utf8').digest();
+}
+
+function encryptIntegrationSecret(secretValue) {
+    const key = integrationEncryptionKey();
+    if (!key || key.length !== 32) {
+        throw new Error('BUSINESS_OS_SECRET_KEY oder PORTAL_BACKUP_KEY muss für Integration-Secrets konfiguriert sein.');
+    }
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    const ciphertext = Buffer.concat([cipher.update(secretValue, 'utf8'), cipher.final()]);
+    const authTag = cipher.getAuthTag();
+    return {
+        ciphertext: Buffer.concat([ciphertext, authTag]).toString('base64'),
+        nonce: iv.toString('base64'),
+    };
+}
+
+function normalizeIntegrationProvider(input) {
+    const provider = typeof input === 'string' ? input.trim().toLowerCase() : '';
+    return PORTAL_INTEGRATION_PROVIDERS.includes(provider) ? provider : null;
+}
+
+function normalizeIntegrationConfig(input) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
+    const payload = sanitizeMetadata(input);
+    const serialized = JSON.stringify(payload);
+    if (Buffer.byteLength(serialized, 'utf8') > 12_000) {
+        throw new Error('config ist zu groß.');
+    }
+    return payload;
+}
+
+function redactIntegrationConfig(input) {
+    const config = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+    return Object.fromEntries(Object.entries(config).map(([key, value]) => {
+        if (/secret|token|password|webhookkey|api[_-]?key/i.test(key)) {
+            return [key, value ? '***' : null];
+        }
+        return [key, value];
+    }));
+}
+
+function normalizeIntegrationSecretInput(input) {
+    if (input == null || input === '') return null;
+    if (typeof input === 'string') {
+        const value = input.trim();
+        if (!value) return null;
+        if (Buffer.byteLength(value, 'utf8') > 12_000) throw new Error('secret ist zu groß.');
+        return value;
+    }
+    if (typeof input === 'object' && !Array.isArray(input)) {
+        const value = JSON.stringify(sanitizeMetadata(input));
+        if (Buffer.byteLength(value, 'utf8') > 12_000) throw new Error('secret ist zu groß.');
+        return value;
+    }
+    throw new Error('secret muss ein String oder JSON-Objekt sein.');
+}
+
+function defaultBusinessIntegrationPolicy(tenantId, businessUserId) {
+    return {
+        tenantId,
+        businessUserId,
+        requireExplicitConsent: true,
+        requireSensitiveApproval: true,
+        allowOutboundEmail: false,
+        allowContractActions: false,
+        allowPaymentActions: false,
+        allowPublishingActions: false,
+        updatedBy: 'system-default',
+        updatedAt: null,
+    };
+}
+
+function mapBusinessIntegrationPolicy(row, tenantId, businessUserId) {
+    if (!row) return defaultBusinessIntegrationPolicy(tenantId, businessUserId);
+    return {
+        tenantId: row.tenant_id,
+        businessUserId: row.business_user_id,
+        requireExplicitConsent: Boolean(row.require_explicit_consent),
+        requireSensitiveApproval: Boolean(row.require_sensitive_approval),
+        allowOutboundEmail: Boolean(row.allow_outbound_email),
+        allowContractActions: Boolean(row.allow_contract_actions),
+        allowPaymentActions: Boolean(row.allow_payment_actions),
+        allowPublishingActions: Boolean(row.allow_publishing_actions),
+        updatedBy: row.updated_by,
+        updatedAt: row.updated_at,
+    };
+}
+
+async function getBusinessIntegrationPolicy(accountUserId, tenantId, businessUserId) {
+    const row = await get(
+        `SELECT *
+         FROM portal_business_user_integration_policies
+         WHERE user_id = ? AND tenant_id = ? AND business_user_id = ?`,
+        accountUserId,
+        tenantId,
+        businessUserId,
+    );
+    return mapBusinessIntegrationPolicy(row, tenantId, businessUserId);
+}
+
+function mapPortalIntegrationConnection(row) {
+    return {
+        id: row.id,
+        tenantId: row.tenant_id,
+        businessUserId: row.business_user_id,
+        provider: row.provider,
+        status: row.status,
+        config: redactIntegrationConfig(parseJsonObject(row.config_json)),
+        secretConfigured: Boolean(row.secret_ciphertext),
+        secretMasked: row.secret_ciphertext ? '***' : null,
+        lastError: row.last_error || null,
+        lastSuccessAt: row.last_success_at || null,
+        createdBy: row.created_by,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+    };
+}
+
+function eventDedupeKey(provider, sourceEventId, payload) {
+    if (sourceEventId) return `${provider}:${sourceEventId}`;
+    return `${provider}:${hashValue(JSON.stringify(payload || {}))}`;
+}
+
+function integrationEventFromPayload(provider, payloadInput) {
+    const payload = payloadInput && typeof payloadInput === 'object' ? payloadInput : {};
+    const eventType = typeof payload.eventType === 'string'
+        ? payload.eventType.trim()
+        : typeof payload.type === 'string'
+            ? payload.type.trim()
+            : `${provider}.event`;
+    const sourceEventId = typeof payload.sourceEventId === 'string'
+        ? payload.sourceEventId.trim()
+        : typeof payload.id === 'string'
+            ? payload.id.trim()
+            : '';
+    const summaryFallback = `Integration-Event ${eventType} verarbeitet.`;
+
+    if (provider === 'stripe') {
+        const session = payload?.data?.object || {};
+        const stripeType = typeof payload.type === 'string' ? payload.type : eventType;
+        const paid = session.payment_status === 'paid';
+        return {
+            eventType: stripeType,
+            sourceEventId: sourceEventId || (typeof payload.id === 'string' ? payload.id.trim() : ''),
+            verified: paid && ['checkout.session.completed', 'checkout.session.async_payment_succeeded'].includes(stripeType),
+            status: paid ? 'verified' : 'pending',
+            outcomeType: paid ? 'revenue' : 'other',
+            amountMinor: Number.isSafeInteger(Number(session.amount_total)) ? Number(session.amount_total) : 0,
+            currency: normalizePortalCurrency(session.currency, 'EUR'),
+            summary: paid
+                ? `Stripe-Checkout ${session.id || ''} bezahlt (${Number(session.amount_total || 0)} ${String(session.currency || 'EUR').toUpperCase()}).`
+                : `Stripe-Event ${stripeType} ohne bestätigte Zahlung.`,
+        };
+    }
+
+    const status = normalizePortalOutcomeStatus(payload.status) || (payload.verified === true ? 'verified' : 'pending');
+    const outcomeType = normalizePortalOutcomeType(payload.outcomeType) || normalizePortalOutcomeType(payload.outcome?.type) || 'other';
+    const amountMinor = parsePortalMinorAmount(payload.amountMinor ?? payload.revenue?.amountMinor ?? payload.revenue?.amountCents) || 0;
+    const currency = normalizePortalCurrency(payload.currency ?? payload.revenue?.currency, 'EUR');
+    const summary = typeof payload.summary === 'string' && payload.summary.trim()
+        ? payload.summary.trim().slice(0, 1000)
+        : summaryFallback;
+    return {
+        eventType,
+        sourceEventId,
+        verified: status === 'verified',
+        status,
+        outcomeType,
+        amountMinor,
+        currency,
+        summary,
+    };
+}
+
+async function createPortalIntegrationEvent({
+    connection,
+    tenantId,
+    businessUserId,
+    provider,
+    sourceEventId,
+    eventType,
+    direction = 'inbound',
+    payload,
+}) {
+    const dedupeKey = eventDedupeKey(provider, sourceEventId, payload);
+    const payloadJson = JSON.stringify(sanitizeMetadata(payload || {}));
+    const payloadHash = hashValue(payloadJson);
+    try {
+        const insert = await run(
+            `INSERT INTO portal_integration_events
+                (connection_id, user_id, tenant_id, business_user_id, provider, source_event_id, dedupe_key, event_type, direction, payload_json, payload_hash, status, received_at, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'received', ?, ?, ?)`,
+            connection.id,
+            connection.user_id,
+            tenantId,
+            businessUserId,
+            provider,
+            sourceEventId || null,
+            dedupeKey,
+            eventType.slice(0, 160),
+            direction,
+            payloadJson,
+            payloadHash,
+            Date.now(),
+            Date.now(),
+            Date.now(),
+        );
+        return { id: insert.lastID, duplicate: false };
+    } catch (error) {
+        if (!isSqliteConstraintError(error)) throw error;
+        const existing = await get(
+            `SELECT id, status
+             FROM portal_integration_events
+             WHERE user_id = ? AND tenant_id = ? AND dedupe_key = ?`,
+            connection.user_id,
+            tenantId,
+            dedupeKey,
+        );
+        if (!existing) throw error;
+        await run(
+            `UPDATE portal_integration_events
+             SET status = 'duplicate',
+                 processing_note = ?,
+                 processed_at = COALESCE(processed_at, ?),
+                 updated_at = ?
+             WHERE id = ?`,
+            'Event-Duplikat erkannt; keine erneute Verarbeitung.',
+            Date.now(),
+            Date.now(),
+            existing.id,
+        );
+        return { id: existing.id, duplicate: true, status: 'duplicate' };
+    }
+}
+
+async function processPortalIntegrationEventRecord(eventId) {
+    const event = await get(
+        `SELECT id, connection_id, user_id, tenant_id, business_user_id, provider, event_type, payload_json
+         FROM portal_integration_events
+         WHERE id = ?`,
+        eventId,
+    );
+    if (!event) throw new Error('Integration-Event wurde nicht gefunden.');
+    const payload = parseJsonObject(event.payload_json);
+    const normalized = integrationEventFromPayload(event.provider, payload);
+    const attempts = await run(
+        `UPDATE portal_integration_events
+         SET process_attempts = process_attempts + 1,
+             updated_at = ?
+         WHERE id = ?`,
+        Date.now(),
+        event.id,
+    );
+    if (attempts.changes !== 1) throw new Error('Integration-Event konnte nicht reserviert werden.');
+
+    if (!normalized.verified) {
+        await run(
+            `UPDATE portal_integration_events
+             SET status = 'ignored',
+                 processing_note = ?,
+                 processed_at = ?,
+                 updated_at = ?
+             WHERE id = ?`,
+            'Event ist nicht extern verifiziert und wird nur protokolliert.',
+            Date.now(),
+            Date.now(),
+            event.id,
+        );
+        return { status: 'ignored', note: 'Event nicht extern verifiziert.' };
+    }
+
+    const now = Date.now();
+    const sourceSystem = (typeof payload.sourceSystem === 'string' && payload.sourceSystem.trim()
+        ? payload.sourceSystem.trim().toLowerCase()
+        : event.provider).slice(0, 120);
+    const externalEventId = (normalized.sourceEventId || String(event.id)).slice(0, 160);
+    const idempotencyKey = (typeof payload.idempotencyKey === 'string' && payload.idempotencyKey.trim()
+        ? payload.idempotencyKey.trim()
+        : `${sourceSystem}:${externalEventId}`).slice(0, 160);
+    const occurredAtIso = normalizeIsoTimestamp(payload.occurredAt);
+    const occurredAt = occurredAtIso ? Date.parse(occurredAtIso) : now;
+    const businessDnaVersionId = payload.businessDnaVersionId == null ? null : Number(payload.businessDnaVersionId);
+    const missionId = payload.missionId == null ? null : Number(payload.missionId);
+    const evidenceRecordId = payload.evidenceRecordId == null ? null : Number(payload.evidenceRecordId);
+    const existing = await get(
+        `SELECT id FROM portal_verified_outcomes
+         WHERE user_id = ? AND tenant_id = ? AND source_system = ? AND external_event_id = ?`,
+        event.user_id,
+        event.tenant_id,
+        sourceSystem,
+        externalEventId,
+    );
+    let outcomeId = existing?.id || null;
+    if (!outcomeId) {
+        const inserted = await run(
+            `INSERT INTO portal_verified_outcomes
+                (user_id, tenant_id, source_system, external_event_id, idempotency_key,
+                 outcome_type, status, business_dna_version_id, mission_id, evidence_record_id,
+                 amount_minor, currency, occurred_at, payload_json, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, 'verified', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            event.user_id,
+            event.tenant_id,
+            sourceSystem,
+            externalEventId,
+            idempotencyKey,
+            normalized.outcomeType,
+            Number.isSafeInteger(businessDnaVersionId) && businessDnaVersionId > 0 ? businessDnaVersionId : null,
+            Number.isSafeInteger(missionId) && missionId > 0 ? missionId : null,
+            Number.isSafeInteger(evidenceRecordId) && evidenceRecordId > 0 ? evidenceRecordId : null,
+            Number.isSafeInteger(normalized.amountMinor) ? normalized.amountMinor : 0,
+            normalizePortalCurrency(normalized.currency, 'EUR'),
+            occurredAt,
+            JSON.stringify(sanitizeMetadata(payload)),
+            now,
+            now,
+        );
+        outcomeId = inserted.lastID;
+    }
+
+    await run(
+        `UPDATE portal_integration_events
+         SET status = 'processed',
+             processing_note = ?,
+             converted_outcome_id = ?,
+             processed_at = ?,
+             updated_at = ?
+         WHERE id = ?`,
+        'Verifiziertes Event wurde in ein Verified Outcome überführt.',
+        outcomeId,
+        now,
+        now,
+        event.id,
+    );
+    await run(
+        `UPDATE portal_integration_connections
+         SET status = 'active',
+             last_error = NULL,
+             last_success_at = ?,
+             updated_at = ?
+         WHERE id = ?`,
+        now,
+        now,
+        event.connection_id,
+    );
+    await appendPortalBusinessWebhookEvent({
+        userId: event.user_id,
+        tenantId: event.tenant_id,
+        eventType: 'business_os.outcome.ingested',
+        eventKey: `${sourceSystem}:${externalEventId}`,
+        payload: {
+            outcomeId,
+            sourceSystem,
+            outcomeType: normalized.outcomeType,
+            status: 'verified',
+            amountMinor: Number.isSafeInteger(normalized.amountMinor) ? normalized.amountMinor : 0,
+            currency: normalizePortalCurrency(normalized.currency, 'EUR'),
+            sensitiveActionsTriggered: false,
+        },
+    });
+
+    return {
+        status: 'processed',
+        outcomeId,
+        sensitiveActionsTriggered: false,
+    };
+}
+
 function normalizePortalBusinessPayload(input) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
     const serialized = JSON.stringify(input);
@@ -1310,6 +1733,108 @@ async function listPortalDemandValidationExperiments(userId, tenantId) {
     return rows.map(mapPortalDemandValidationExperiment);
 }
 
+async function listPortalIntegrationConnections(userId, tenantId) {
+    const rows = await all(
+        `SELECT *
+         FROM portal_integration_connections
+         WHERE user_id = ? AND tenant_id = ?
+         ORDER BY business_user_id ASC, provider ASC`,
+        userId,
+        tenantId,
+    );
+    return rows.map(mapPortalIntegrationConnection);
+}
+
+async function listPortalIntegrationEvents(userId, tenantId) {
+    const rows = await all(
+        `SELECT id, business_user_id, provider, source_event_id, dedupe_key, event_type, direction,
+                status, process_attempts, processing_note, converted_outcome_id, received_at, processed_at, created_at
+         FROM portal_integration_events
+         WHERE user_id = ? AND tenant_id = ?
+         ORDER BY id DESC
+         LIMIT 200`,
+        userId,
+        tenantId,
+    );
+    return rows.map(item => ({
+        id: item.id,
+        businessUserId: item.business_user_id,
+        provider: item.provider,
+        sourceEventId: item.source_event_id || null,
+        dedupeKey: item.dedupe_key,
+        eventType: item.event_type,
+        direction: item.direction,
+        status: item.status,
+        processAttempts: Number(item.process_attempts || 0),
+        processingNote: item.processing_note || null,
+        convertedOutcomeId: item.converted_outcome_id || null,
+        receivedAt: item.received_at,
+        processedAt: item.processed_at,
+        createdAt: item.created_at,
+    }));
+}
+
+async function buildPortalIntegrationHealth(userId, tenantId) {
+    const [connections, events7d, outcomes, customizedPolicies] = await Promise.all([
+        all(
+            `SELECT provider, status, COUNT(*) AS count
+             FROM portal_integration_connections
+             WHERE user_id = ? AND tenant_id = ?
+             GROUP BY provider, status`,
+            userId,
+            tenantId,
+        ),
+        all(
+            `SELECT status, direction, COUNT(*) AS count
+             FROM portal_integration_events
+             WHERE user_id = ? AND tenant_id = ?
+               AND received_at >= ?
+             GROUP BY status, direction`,
+            userId,
+            tenantId,
+            Date.now() - 7 * 24 * 60 * 60 * 1000,
+        ),
+        get(
+            `SELECT COUNT(*) AS outcome_count,
+                    COALESCE(SUM(CASE WHEN status = 'verified' THEN amount_minor ELSE 0 END), 0) AS revenue_minor
+             FROM portal_verified_outcomes
+             WHERE user_id = ? AND tenant_id = ?`,
+            userId,
+            tenantId,
+        ),
+        get(
+            `SELECT COUNT(*) AS customized_count
+             FROM portal_business_user_integration_policies
+             WHERE user_id = ? AND tenant_id = ?`,
+            userId,
+            tenantId,
+        ),
+    ]);
+    return {
+        schemaMigrationVersion: PORTAL_BUSINESS_PHASE4_MIGRATION_VERSION,
+        adapters: {
+            generic_webhook: { supported: true, configured: true },
+            stripe: { supported: true, configured: Boolean(stripe) && /^whsec_[A-Za-z0-9]+$/.test(process.env.STRIPE_WEBHOOK_SECRET || '') },
+            crm: { supported: true, configured: Boolean(process.env.CRM_WEBHOOK_SHARED_SECRET || process.env.CRM_API_KEY) },
+            outbound_email: {
+                supported: true,
+                configured: Boolean(process.env.BREVO_API_KEY && (process.env.SENDER_EMAIL || process.env.EMAIL_FROM)),
+            },
+        },
+        connections,
+        events7d,
+        conversions: {
+            verifiedOutcomeCount: Number(outcomes?.outcome_count || 0),
+            revenueMinor: Number(outcomes?.revenue_minor || 0),
+        },
+        policyDefaults: {
+            requireExplicitConsent: true,
+            requireSensitiveApproval: true,
+            customizedUserPolicies: Number(customizedPolicies?.customized_count || 0),
+        },
+    };
+}
+
 async function buildPortalBusinessOutcomeAnalytics(userId, tenantId) {
     const [overall, byVersion, revenueRows] = await Promise.all([
         get(
@@ -1414,11 +1939,30 @@ async function buildPortalBusinessOutcomeAnalytics(userId, tenantId) {
 
 async function buildPortalBusinessOsSnapshot(userId, tenantIdInput) {
     const tenantId = normalizePortalTenantId(tenantIdInput) || defaultPortalBusinessTenantId(userId);
-    const [versions, missions, experiments, analytics] = await Promise.all([
+    const [versions, missions, experiments, analytics, webhookKeys, webhookEvents, integrationConnections, integrationEvents, integrationHealth] = await Promise.all([
         listPortalBusinessDnaVersions(userId, tenantId),
         listPortalGovernedMissions(userId, tenantId),
         listPortalDemandValidationExperiments(userId, tenantId),
         buildPortalBusinessOutcomeAnalytics(userId, tenantId),
+        all(
+            `SELECT id, label, status, created_at AS createdAt, last_used_at AS lastUsedAt, revoked_at AS revokedAt
+             FROM portal_business_webhook_keys
+             WHERE user_id = ? AND tenant_id = ?
+             ORDER BY created_at DESC LIMIT 50`,
+            userId,
+            tenantId,
+        ),
+        all(
+            `SELECT id, event_type AS eventType, event_key AS eventKey, payload_json AS payloadJson, created_at AS createdAt
+             FROM portal_business_webhook_events
+             WHERE user_id = ? AND tenant_id = ?
+             ORDER BY id DESC LIMIT 200`,
+            userId,
+            tenantId,
+        ),
+        listPortalIntegrationConnections(userId, tenantId),
+        listPortalIntegrationEvents(userId, tenantId),
+        buildPortalIntegrationHealth(userId, tenantId),
     ]);
     return {
         tenantId,
@@ -1427,6 +1971,17 @@ async function buildPortalBusinessOsSnapshot(userId, tenantIdInput) {
         missions,
         experiments,
         analytics,
+        webhookKeys,
+        webhookEvents: webhookEvents.map(item => ({
+            id: item.id,
+            eventType: item.eventType,
+            eventKey: item.eventKey,
+            payload: parseJsonObject(item.payloadJson),
+            createdAt: item.createdAt,
+        })),
+        integrationConnections,
+        integrationEvents,
+        integrationHealth,
     };
 }
 
@@ -3180,23 +3735,318 @@ app.post('/api/autonomy/business-os/tenants/:tenantId/webhook-keys', requireUser
     }
 });
 
+app.get('/api/autonomy/business-os/tenants/:tenantId/users/:businessUserId/integrations/policies', requireUser, async (req, res, next) => {
+    const tenantId = normalizePortalTenantId(req.params.tenantId);
+    const businessUserId = normalizePortalBusinessUserId(req.params.businessUserId);
+    if (!tenantId || !businessUserId) {
+        res.status(400).json({ error: 'tenantId oder businessUserId ist ungültig.' });
+        return;
+    }
+    try {
+        const policy = await getBusinessIntegrationPolicy(req.portalUser.id, tenantId, businessUserId);
+        res.json({ tenantId, businessUserId, policy });
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.put('/api/autonomy/business-os/tenants/:tenantId/users/:businessUserId/integrations/policies', requireUser, async (req, res, next) => {
+    const tenantId = normalizePortalTenantId(req.params.tenantId);
+    const businessUserId = normalizePortalBusinessUserId(req.params.businessUserId);
+    if (!tenantId || !businessUserId) {
+        res.status(400).json({ error: 'tenantId oder businessUserId ist ungültig.' });
+        return;
+    }
+    try {
+        const now = Date.now();
+        await run(
+            `INSERT INTO portal_business_user_integration_policies
+                (user_id, tenant_id, business_user_id, require_explicit_consent, require_sensitive_approval,
+                 allow_outbound_email, allow_contract_actions, allow_payment_actions, allow_publishing_actions,
+                 updated_by, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(user_id, tenant_id, business_user_id)
+             DO UPDATE SET
+                require_explicit_consent = excluded.require_explicit_consent,
+                require_sensitive_approval = excluded.require_sensitive_approval,
+                allow_outbound_email = excluded.allow_outbound_email,
+                allow_contract_actions = excluded.allow_contract_actions,
+                allow_payment_actions = excluded.allow_payment_actions,
+                allow_publishing_actions = excluded.allow_publishing_actions,
+                updated_by = excluded.updated_by,
+                updated_at = excluded.updated_at`,
+            req.portalUser.id,
+            tenantId,
+            businessUserId,
+            req.body?.requireExplicitConsent === false ? 0 : 1,
+            req.body?.requireSensitiveApproval === false ? 0 : 1,
+            req.body?.allowOutboundEmail === true ? 1 : 0,
+            req.body?.allowContractActions === true ? 1 : 0,
+            req.body?.allowPaymentActions === true ? 1 : 0,
+            req.body?.allowPublishingActions === true ? 1 : 0,
+            portalBusinessActor(req),
+            now,
+            now,
+        );
+        const policy = await getBusinessIntegrationPolicy(req.portalUser.id, tenantId, businessUserId);
+        res.status(201).json({ tenantId, businessUserId, policy });
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.get('/api/autonomy/business-os/tenants/:tenantId/integrations/connections', requireUser, async (req, res, next) => {
+    const tenantId = normalizePortalTenantId(req.params.tenantId);
+    if (!tenantId) {
+        res.status(400).json({ error: 'tenantId ist ungültig.' });
+        return;
+    }
+    try {
+        const connections = await listPortalIntegrationConnections(req.portalUser.id, tenantId);
+        res.json({
+            tenantId,
+            schemaMigrationVersion: PORTAL_BUSINESS_PHASE4_MIGRATION_VERSION,
+            connections,
+        });
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.post('/api/autonomy/business-os/tenants/:tenantId/integrations/connections', requireUser, async (req, res, next) => {
+    const tenantId = normalizePortalTenantId(req.params.tenantId);
+    const businessUserId = normalizePortalBusinessUserId(req.body?.businessUserId || 'owner');
+    const provider = normalizeIntegrationProvider(req.body?.provider);
+    if (!tenantId || !businessUserId) {
+        res.status(400).json({ error: 'tenantId oder businessUserId ist ungültig.' });
+        return;
+    }
+    if (!provider) {
+        res.status(400).json({ error: `provider muss einer der Werte ${PORTAL_INTEGRATION_PROVIDERS.join(', ')} sein.` });
+        return;
+    }
+    const status = ['inactive', 'active', 'error', 'disabled'].includes(req.body?.status) ? req.body.status : 'inactive';
+    try {
+        const config = normalizeIntegrationConfig(req.body?.config || {});
+        if (typeof config.webhookKey === 'string' && config.webhookKey.trim()) {
+            config.webhookKeyHash = hashValue(config.webhookKey.trim());
+            delete config.webhookKey;
+        }
+        const secretInput = normalizeIntegrationSecretInput(req.body?.secret);
+        const encrypted = secretInput ? encryptIntegrationSecret(secretInput) : null;
+        const now = Date.now();
+        await run(
+            `INSERT INTO portal_integration_connections
+                (user_id, tenant_id, business_user_id, provider, status, config_json, secret_ciphertext, secret_nonce, created_by, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(user_id, tenant_id, business_user_id, provider)
+             DO UPDATE SET
+                status = excluded.status,
+                config_json = excluded.config_json,
+                secret_ciphertext = COALESCE(excluded.secret_ciphertext, portal_integration_connections.secret_ciphertext),
+                secret_nonce = COALESCE(excluded.secret_nonce, portal_integration_connections.secret_nonce),
+                created_by = excluded.created_by,
+                updated_at = excluded.updated_at`,
+            req.portalUser.id,
+            tenantId,
+            businessUserId,
+            provider,
+            status,
+            JSON.stringify(config),
+            encrypted?.ciphertext || null,
+            encrypted?.nonce || null,
+            portalBusinessActor(req),
+            now,
+            now,
+        );
+        const row = await get(
+            `SELECT *
+             FROM portal_integration_connections
+             WHERE user_id = ? AND tenant_id = ? AND business_user_id = ? AND provider = ?`,
+            req.portalUser.id,
+            tenantId,
+            businessUserId,
+            provider,
+        );
+        res.status(201).json({ connection: mapPortalIntegrationConnection(row) });
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.get('/api/autonomy/business-os/tenants/:tenantId/integrations/events', requireUser, async (req, res, next) => {
+    const tenantId = normalizePortalTenantId(req.params.tenantId);
+    if (!tenantId) {
+        res.status(400).json({ error: 'tenantId ist ungültig.' });
+        return;
+    }
+    try {
+        const events = await listPortalIntegrationEvents(req.portalUser.id, tenantId);
+        res.json({ tenantId, events });
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.get('/api/autonomy/business-os/tenants/:tenantId/integrations/health', requireUser, async (req, res, next) => {
+    const tenantId = normalizePortalTenantId(req.params.tenantId);
+    if (!tenantId) {
+        res.status(400).json({ error: 'tenantId ist ungültig.' });
+        return;
+    }
+    try {
+        const health = await buildPortalIntegrationHealth(req.portalUser.id, tenantId);
+        res.json({ tenantId, ...health });
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.post('/api/autonomy/business-os/tenants/:tenantId/users/:businessUserId/integrations/events', requireUser, async (req, res, next) => {
+    const tenantId = normalizePortalTenantId(req.params.tenantId);
+    const businessUserId = normalizePortalBusinessUserId(req.params.businessUserId);
+    const provider = normalizeIntegrationProvider(req.body?.provider);
+    if (!tenantId || !businessUserId || !provider) {
+        res.status(400).json({ error: 'tenantId, businessUserId oder provider ist ungültig.' });
+        return;
+    }
+    try {
+        const connection = await get(
+            `SELECT *
+             FROM portal_integration_connections
+             WHERE user_id = ? AND tenant_id = ? AND business_user_id = ? AND provider = ?`,
+            req.portalUser.id,
+            tenantId,
+            businessUserId,
+            provider,
+        );
+        if (!connection) {
+            res.status(404).json({ error: 'Integration-Connection wurde nicht gefunden.' });
+            return;
+        }
+        if (connection.status === 'disabled') {
+            res.status(409).json({ error: 'Integration ist deaktiviert.' });
+            return;
+        }
+        const payload = req.body?.payload && typeof req.body.payload === 'object' && !Array.isArray(req.body.payload)
+            ? req.body.payload
+            : {};
+        const normalized = integrationEventFromPayload(provider, payload);
+        const created = await createPortalIntegrationEvent({
+            connection,
+            tenantId,
+            businessUserId,
+            provider,
+            sourceEventId: normalized.sourceEventId,
+            eventType: normalized.eventType,
+            payload,
+        });
+        if (created.duplicate) {
+            res.status(202).json({ success: true, duplicate: true, eventId: created.id, status: 'duplicate' });
+            return;
+        }
+        const processed = await processPortalIntegrationEventRecord(created.id);
+        res.status(201).json({ success: true, duplicate: false, eventId: created.id, ...processed });
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.post('/api/autonomy/business-os/tenants/:tenantId/users/:businessUserId/integrations/outbound-actions', requireUser, async (req, res, next) => {
+    const tenantId = normalizePortalTenantId(req.params.tenantId);
+    const businessUserId = normalizePortalBusinessUserId(req.params.businessUserId);
+    const provider = normalizeIntegrationProvider(req.body?.provider);
+    const actionType = typeof req.body?.actionType === 'string' ? req.body.actionType.trim().toLowerCase() : '';
+    if (!tenantId || !businessUserId || !provider || !actionType) {
+        res.status(400).json({ error: 'tenantId, businessUserId, provider oder actionType ist ungültig.' });
+        return;
+    }
+    try {
+        const policy = await getBusinessIntegrationPolicy(req.portalUser.id, tenantId, businessUserId);
+        if (policy.requireExplicitConsent && req.body?.consentGranted !== true) {
+            res.status(409).json({ error: 'Explizite Zustimmung ist erforderlich.' });
+            return;
+        }
+        const sensitiveAction = PORTAL_SENSITIVE_OUTBOUND_ACTIONS.has(actionType);
+        if (provider === 'outbound_email' && !policy.allowOutboundEmail) {
+            res.status(409).json({ error: 'Outbound-E-Mail ist für diesen Benutzer standardmäßig deaktiviert.' });
+            return;
+        }
+        if (actionType === 'contract' && !policy.allowContractActions) {
+            res.status(409).json({ error: 'Vertragsaktionen sind ohne explizite Policy-Freigabe blockiert.' });
+            return;
+        }
+        if (actionType === 'payment' && !policy.allowPaymentActions) {
+            res.status(409).json({ error: 'Zahlungsaktionen sind ohne explizite Policy-Freigabe blockiert.' });
+            return;
+        }
+        if (actionType === 'publishing' && !policy.allowPublishingActions) {
+            res.status(409).json({ error: 'Publishing-Aktionen sind ohne explizite Policy-Freigabe blockiert.' });
+            return;
+        }
+        if (sensitiveAction && policy.requireSensitiveApproval) {
+            res.status(403).json({ error: 'Sensitive Aktionen erfordern eine explizite manuelle Freigabe.' });
+            return;
+        }
+        const connection = await get(
+            `SELECT *
+             FROM portal_integration_connections
+             WHERE user_id = ? AND tenant_id = ? AND business_user_id = ? AND provider = ?`,
+            req.portalUser.id,
+            tenantId,
+            businessUserId,
+            provider,
+        );
+        if (!connection) {
+            res.status(404).json({ error: 'Integration-Connection wurde nicht gefunden.' });
+            return;
+        }
+        const outboundPayload = {
+            actionType,
+            consentGranted: req.body?.consentGranted === true,
+            approvedBy: portalBusinessActor(req),
+            payload: sanitizeMetadata(req.body?.payload || {}),
+        };
+        const created = await createPortalIntegrationEvent({
+            connection,
+            tenantId,
+            businessUserId,
+            provider,
+            sourceEventId: `outbound-${crypto.randomUUID()}`,
+            eventType: `outbound.${actionType}`,
+            direction: 'outbound',
+            payload: outboundPayload,
+        });
+        await run(
+            `UPDATE portal_integration_events
+             SET status = 'blocked',
+                 processing_note = ?,
+                 processed_at = ?,
+                 updated_at = ?
+             WHERE id = ?`,
+            'Automatische Ausführung ist deaktiviert; Aktion erfordert manuelle, explizite Durchführung.',
+            Date.now(),
+            Date.now(),
+            created.id,
+        );
+        res.status(202).json({
+            success: true,
+            eventId: created.id,
+            status: 'blocked',
+            message: 'Aktion wurde protokolliert, aber nicht automatisch ausgeführt.',
+        });
+    } catch (error) {
+        next(error);
+    }
+});
+
 app.post('/api/integrations/business-os/outcomes', async (req, res, next) => {
     try {
         const identity = await authenticatePortalBusinessWebhookRequest(req);
         const sourceSystem = typeof req.body?.sourceSystem === 'string' ? req.body.sourceSystem.trim().toLowerCase() : '';
         const externalEventId = typeof req.body?.externalEventId === 'string' ? req.body.externalEventId.trim() : '';
-        const idempotencyKey = typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey.trim() : '';
-        const outcomeType = normalizePortalOutcomeType(req.body?.outcomeType);
-        const status = normalizePortalOutcomeStatus(req.body?.status);
-        const currency = normalizePortalCurrency(req.body?.currency, 'EUR');
-        const amountMinor = parsePortalMinorAmount(req.body?.amountMinor);
-        const occurredAtIso = normalizeIsoTimestamp(req.body?.occurredAt);
-        const occurredAt = occurredAtIso ? Date.parse(occurredAtIso) : Date.now();
         const tenantIdPayload = normalizePortalTenantId(req.body?.tenantId);
-        const businessDnaVersionId = req.body?.businessDnaVersionId == null ? null : Number(req.body?.businessDnaVersionId);
-        const missionId = req.body?.missionId == null ? null : Number(req.body?.missionId);
-        const evidenceRecordId = req.body?.evidenceRecordId == null ? null : Number(req.body?.evidenceRecordId);
-        const payload = normalizePortalBusinessPayload(req.body?.payload || {});
+        const businessUserId = normalizePortalBusinessUserId(req.body?.businessUserId || 'owner');
         if (!sourceSystem || sourceSystem.length > 120) {
             res.status(400).json({ error: 'sourceSystem muss 1 bis 120 Zeichen lang sein.' });
             return;
@@ -3205,126 +4055,85 @@ app.post('/api/integrations/business-os/outcomes', async (req, res, next) => {
             res.status(400).json({ error: 'externalEventId muss 1 bis 160 Zeichen lang sein.' });
             return;
         }
-        if (!idempotencyKey || idempotencyKey.length > 160) {
-            res.status(400).json({ error: 'idempotencyKey muss 1 bis 160 Zeichen lang sein.' });
-            return;
-        }
-        if (!outcomeType || !status) {
-            res.status(400).json({ error: 'outcomeType oder status ist ungültig.' });
-            return;
-        }
-        if (amountMinor === null) {
-            res.status(400).json({ error: 'amountMinor muss als sichere Ganzzahl angegeben werden.' });
-            return;
-        }
-        if (!payload) {
-            res.status(400).json({ error: `payload muss ein JSON-Objekt bis ${MAX_PORTAL_BUSINESS_DNA_BYTES} Bytes sein.` });
+        if (!businessUserId) {
+            res.status(400).json({ error: 'businessUserId ist ungültig.' });
             return;
         }
         if (tenantIdPayload && tenantIdPayload !== identity.tenantId) {
             res.status(403).json({ error: 'tenantId im Payload passt nicht zur Webhook-Identität.' });
             return;
         }
-        if (businessDnaVersionId !== null && (!Number.isSafeInteger(businessDnaVersionId) || businessDnaVersionId < 1)) {
-            res.status(400).json({ error: 'businessDnaVersionId ist ungültig.' });
-            return;
-        }
-        if (missionId !== null && (!Number.isSafeInteger(missionId) || missionId < 1)) {
-            res.status(400).json({ error: 'missionId ist ungültig.' });
-            return;
-        }
-        if (evidenceRecordId !== null && (!Number.isSafeInteger(evidenceRecordId) || evidenceRecordId < 1)) {
-            res.status(400).json({ error: 'evidenceRecordId ist ungültig.' });
-            return;
-        }
         const now = Date.now();
-        const upserted = await transaction(async tx => {
-            if (businessDnaVersionId !== null) {
-                const version = await tx.get(
-                    `SELECT id FROM portal_business_dna_versions WHERE id = ? AND user_id = ? AND tenant_id = ?`,
-                    businessDnaVersionId,
-                    identity.userId,
-                    identity.tenantId,
-                );
-                if (!version) throw Object.assign(new Error('Business-DNA-Version wurde nicht gefunden.'), { statusCode: 404 });
-            }
-            if (missionId !== null) {
-                const mission = await tx.get(
-                    `SELECT id FROM portal_governed_missions WHERE id = ? AND user_id = ? AND tenant_id = ?`,
-                    missionId,
-                    identity.userId,
-                    identity.tenantId,
-                );
-                if (!mission) throw Object.assign(new Error('Mission wurde nicht gefunden.'), { statusCode: 404 });
-            }
-            if (evidenceRecordId !== null) {
-                const evidence = await tx.get(
-                    `SELECT id FROM portal_mission_evidence_records WHERE id = ? AND user_id = ?`,
-                    evidenceRecordId,
-                    identity.userId,
-                );
-                if (!evidence) throw Object.assign(new Error('Evidence-Record wurde nicht gefunden.'), { statusCode: 404 });
-            }
-            const existing = await tx.get(
-                `SELECT id FROM portal_verified_outcomes
-                 WHERE user_id = ? AND tenant_id = ? AND source_system = ? AND external_event_id = ?`,
-                identity.userId,
-                identity.tenantId,
-                sourceSystem,
-                externalEventId,
-            );
-            if (existing) {
-                return { duplicate: true, id: existing.id };
-            }
-            const inserted = await tx.run(
-                `INSERT INTO portal_verified_outcomes
-                    (user_id, tenant_id, source_system, external_event_id, idempotency_key,
-                     outcome_type, status, business_dna_version_id, mission_id, evidence_record_id,
-                     amount_minor, currency, occurred_at, payload_json, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                identity.userId,
-                identity.tenantId,
-                sourceSystem,
-                externalEventId,
-                idempotencyKey,
-                outcomeType,
-                status,
-                businessDnaVersionId,
-                missionId,
-                evidenceRecordId,
-                amountMinor,
-                currency,
-                occurredAt,
-                JSON.stringify(payload),
-                now,
-                now,
-            );
-            return { duplicate: false, id: inserted.lastID };
-        });
-        if (!upserted.duplicate) {
-            await appendPortalBusinessWebhookEvent({
-                userId: identity.userId,
-                tenantId: identity.tenantId,
-                eventType: 'business_os.outcome.ingested',
-                eventKey: `${sourceSystem}:${externalEventId}`,
-                payload: {
-                    outcomeId: upserted.id,
-                    sourceSystem,
-                    outcomeType,
-                    status,
-                    amountMinor,
-                    currency,
-                    businessDnaVersionId,
-                    missionId,
-                    evidenceRecordId,
-                    sensitiveActionsTriggered: false,
-                },
-            });
+        await run(
+            `INSERT INTO portal_integration_connections
+                (user_id, tenant_id, business_user_id, provider, status, config_json, secret_ciphertext, secret_nonce, created_by, created_at, updated_at)
+             VALUES (?, ?, ?, 'generic_webhook', 'active', '{}', NULL, NULL, 'integration-webhook', ?, ?)
+             ON CONFLICT(user_id, tenant_id, business_user_id, provider)
+             DO UPDATE SET
+                status = CASE WHEN portal_integration_connections.status = 'disabled' THEN 'disabled' ELSE 'active' END,
+                updated_at = excluded.updated_at`,
+            identity.userId,
+            identity.tenantId,
+            businessUserId,
+            now,
+            now,
+        );
+        const connection = await get(
+            `SELECT *
+             FROM portal_integration_connections
+             WHERE user_id = ? AND tenant_id = ? AND business_user_id = ? AND provider = 'generic_webhook'`,
+            identity.userId,
+            identity.tenantId,
+            businessUserId,
+        );
+        if (!connection || connection.status === 'disabled') {
+            res.status(409).json({ error: 'Webhook-Connection ist deaktiviert.' });
+            return;
         }
-        res.status(upserted.duplicate ? 200 : 201).json({
+        const eventPayload = {
+            sourceSystem,
+            externalEventId,
+            idempotencyKey: typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey.trim() : `${sourceSystem}:${externalEventId}`,
+            outcomeType: req.body?.outcomeType,
+            status: req.body?.status,
+            amountMinor: req.body?.amountMinor,
+            currency: req.body?.currency,
+            occurredAt: req.body?.occurredAt,
+            businessDnaVersionId: req.body?.businessDnaVersionId,
+            missionId: req.body?.missionId,
+            evidenceRecordId: req.body?.evidenceRecordId,
+            payload: req.body?.payload,
+            summary: req.body?.summary,
+            eventType: req.body?.eventType || `webhook.${sourceSystem}`,
+            sourceEventId: externalEventId,
+            verified: req.body?.status === 'verified' || req.body?.verified === true,
+        };
+        const created = await createPortalIntegrationEvent({
+            connection,
+            tenantId: identity.tenantId,
+            businessUserId,
+            provider: 'generic_webhook',
+            sourceEventId: externalEventId,
+            eventType: eventPayload.eventType,
+            payload: eventPayload,
+        });
+        if (created.duplicate) {
+            res.status(200).json({
+                success: true,
+                duplicate: true,
+                eventId: created.id,
+                tenantId: identity.tenantId,
+                status: 'duplicate',
+                sensitiveActionsTriggered: false,
+            });
+            return;
+        }
+        const processed = await processPortalIntegrationEventRecord(created.id);
+        res.status(processed.status === 'processed' ? 201 : 202).json({
             success: true,
-            duplicate: upserted.duplicate,
-            outcomeId: upserted.id,
+            duplicate: false,
+            eventId: created.id,
+            outcomeId: processed.outcomeId || null,
             tenantId: identity.tenantId,
             sensitiveActionsTriggered: false,
         });
@@ -6899,6 +7708,66 @@ const schema = `
         created_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS portal_business_webhook_events_owner ON portal_business_webhook_events(user_id, tenant_id, created_at DESC);
+    CREATE TABLE IF NOT EXISTS portal_integration_connections (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        tenant_id TEXT NOT NULL,
+        business_user_id TEXT NOT NULL,
+        provider TEXT NOT NULL CHECK(provider IN ('generic_webhook', 'stripe', 'crm', 'outbound_email')),
+        status TEXT NOT NULL DEFAULT 'inactive' CHECK(status IN ('inactive', 'active', 'error', 'disabled')),
+        config_json TEXT NOT NULL DEFAULT '{}',
+        secret_ciphertext TEXT,
+        secret_nonce TEXT,
+        last_error TEXT,
+        last_success_at INTEGER,
+        created_by TEXT NOT NULL DEFAULT 'portal-user',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE(user_id, tenant_id, business_user_id, provider)
+    );
+    CREATE INDEX IF NOT EXISTS portal_integration_connections_scope ON portal_integration_connections(user_id, tenant_id, business_user_id, provider);
+    CREATE TABLE IF NOT EXISTS portal_integration_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        connection_id INTEGER NOT NULL REFERENCES portal_integration_connections(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        tenant_id TEXT NOT NULL,
+        business_user_id TEXT NOT NULL,
+        provider TEXT NOT NULL CHECK(provider IN ('generic_webhook', 'stripe', 'crm', 'outbound_email')),
+        source_event_id TEXT,
+        dedupe_key TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        direction TEXT NOT NULL DEFAULT 'inbound' CHECK(direction IN ('inbound', 'outbound')),
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        payload_hash TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'received'
+            CHECK(status IN ('received', 'processed', 'ignored', 'duplicate', 'failed', 'blocked')),
+        process_attempts INTEGER NOT NULL DEFAULT 0,
+        processing_note TEXT,
+        converted_outcome_id INTEGER REFERENCES portal_verified_outcomes(id) ON DELETE SET NULL,
+        received_at INTEGER NOT NULL,
+        processed_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE(user_id, tenant_id, dedupe_key)
+    );
+    CREATE INDEX IF NOT EXISTS portal_integration_events_scope ON portal_integration_events(user_id, tenant_id, business_user_id, provider, received_at DESC);
+    CREATE INDEX IF NOT EXISTS portal_integration_events_status ON portal_integration_events(user_id, tenant_id, status, received_at DESC);
+    CREATE TABLE IF NOT EXISTS portal_business_user_integration_policies (
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        tenant_id TEXT NOT NULL,
+        business_user_id TEXT NOT NULL,
+        require_explicit_consent INTEGER NOT NULL DEFAULT 1 CHECK(require_explicit_consent IN (0, 1)),
+        require_sensitive_approval INTEGER NOT NULL DEFAULT 1 CHECK(require_sensitive_approval IN (0, 1)),
+        allow_outbound_email INTEGER NOT NULL DEFAULT 0 CHECK(allow_outbound_email IN (0, 1)),
+        allow_contract_actions INTEGER NOT NULL DEFAULT 0 CHECK(allow_contract_actions IN (0, 1)),
+        allow_payment_actions INTEGER NOT NULL DEFAULT 0 CHECK(allow_payment_actions IN (0, 1)),
+        allow_publishing_actions INTEGER NOT NULL DEFAULT 0 CHECK(allow_publishing_actions IN (0, 1)),
+        updated_by TEXT NOT NULL DEFAULT 'portal-user',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY(user_id, tenant_id, business_user_id)
+    );
+    CREATE INDEX IF NOT EXISTS portal_business_user_integration_policies_scope ON portal_business_user_integration_policies(user_id, tenant_id, business_user_id);
     CREATE TABLE IF NOT EXISTS portal_schema_migrations (
         version INTEGER PRIMARY KEY,
         applied_at INTEGER NOT NULL
@@ -7193,6 +8062,69 @@ db.exec(schema, error => {
                 )`);
                 await tx.run('CREATE INDEX IF NOT EXISTS portal_business_webhook_events_owner ON portal_business_webhook_events(user_id, tenant_id, created_at DESC)');
                 await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', 23, Date.now());
+            }
+            if (!versions.has(24)) {
+                await tx.run(`CREATE TABLE IF NOT EXISTS portal_integration_connections (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+                    tenant_id TEXT NOT NULL,
+                    business_user_id TEXT NOT NULL,
+                    provider TEXT NOT NULL CHECK(provider IN ('generic_webhook', 'stripe', 'crm', 'outbound_email')),
+                    status TEXT NOT NULL DEFAULT 'inactive' CHECK(status IN ('inactive', 'active', 'error', 'disabled')),
+                    config_json TEXT NOT NULL DEFAULT '{}',
+                    secret_ciphertext TEXT,
+                    secret_nonce TEXT,
+                    last_error TEXT,
+                    last_success_at INTEGER,
+                    created_by TEXT NOT NULL DEFAULT 'portal-user',
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    UNIQUE(user_id, tenant_id, business_user_id, provider)
+                )`);
+                await tx.run('CREATE INDEX IF NOT EXISTS portal_integration_connections_scope ON portal_integration_connections(user_id, tenant_id, business_user_id, provider)');
+                await tx.run(`CREATE TABLE IF NOT EXISTS portal_integration_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    connection_id INTEGER NOT NULL REFERENCES portal_integration_connections(id) ON DELETE CASCADE,
+                    user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+                    tenant_id TEXT NOT NULL,
+                    business_user_id TEXT NOT NULL,
+                    provider TEXT NOT NULL CHECK(provider IN ('generic_webhook', 'stripe', 'crm', 'outbound_email')),
+                    source_event_id TEXT,
+                    dedupe_key TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    direction TEXT NOT NULL DEFAULT 'inbound' CHECK(direction IN ('inbound', 'outbound')),
+                    payload_json TEXT NOT NULL DEFAULT '{}',
+                    payload_hash TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'received'
+                        CHECK(status IN ('received', 'processed', 'ignored', 'duplicate', 'failed', 'blocked')),
+                    process_attempts INTEGER NOT NULL DEFAULT 0,
+                    processing_note TEXT,
+                    converted_outcome_id INTEGER REFERENCES portal_verified_outcomes(id) ON DELETE SET NULL,
+                    received_at INTEGER NOT NULL,
+                    processed_at INTEGER,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    UNIQUE(user_id, tenant_id, dedupe_key)
+                )`);
+                await tx.run('CREATE INDEX IF NOT EXISTS portal_integration_events_scope ON portal_integration_events(user_id, tenant_id, business_user_id, provider, received_at DESC)');
+                await tx.run('CREATE INDEX IF NOT EXISTS portal_integration_events_status ON portal_integration_events(user_id, tenant_id, status, received_at DESC)');
+                await tx.run(`CREATE TABLE IF NOT EXISTS portal_business_user_integration_policies (
+                    user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+                    tenant_id TEXT NOT NULL,
+                    business_user_id TEXT NOT NULL,
+                    require_explicit_consent INTEGER NOT NULL DEFAULT 1 CHECK(require_explicit_consent IN (0, 1)),
+                    require_sensitive_approval INTEGER NOT NULL DEFAULT 1 CHECK(require_sensitive_approval IN (0, 1)),
+                    allow_outbound_email INTEGER NOT NULL DEFAULT 0 CHECK(allow_outbound_email IN (0, 1)),
+                    allow_contract_actions INTEGER NOT NULL DEFAULT 0 CHECK(allow_contract_actions IN (0, 1)),
+                    allow_payment_actions INTEGER NOT NULL DEFAULT 0 CHECK(allow_payment_actions IN (0, 1)),
+                    allow_publishing_actions INTEGER NOT NULL DEFAULT 0 CHECK(allow_publishing_actions IN (0, 1)),
+                    updated_by TEXT NOT NULL DEFAULT 'portal-user',
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    PRIMARY KEY(user_id, tenant_id, business_user_id)
+                )`);
+                await tx.run('CREATE INDEX IF NOT EXISTS portal_business_user_integration_policies_scope ON portal_business_user_integration_policies(user_id, tenant_id, business_user_id)');
+                await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', 24, Date.now());
             }
         });
         await cleanupExpiredData();
