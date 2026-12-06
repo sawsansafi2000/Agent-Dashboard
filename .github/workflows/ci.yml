@@ -73,10 +73,12 @@ jobs:
           RUN apk add --no-cache ffmpeg
           COPY --chown=node:node portal /app/portal
           COPY --chown=node:node public /app/public
+          COPY --chown=node:node src /app/src
+          COPY --chown=node:node package.json package-lock.json /app/
           USER node
           DOCKERFILE
           docker compose --project-directory /opt/agent-dashboard --env-file "$env_file" \
-            -f /opt/agent-dashboard/compose.yaml up -d --no-build --force-recreate portal portal-backup
+            -f /opt/agent-dashboard/compose.yaml up -d --no-build --force-recreate app portal portal-backup
           for attempt in $(seq 1 12); do
             if curl --fail --silent https://naturvitale.tech/live >/dev/null \
               && curl --fail --silent https://naturvitale.tech/ready >/dev/null; then
