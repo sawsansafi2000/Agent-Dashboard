@@ -253,7 +253,7 @@ test('enforces tenant-safe integration hub defaults with masked secrets and idem
     assert.equal(listAData.connections.length, 1);
     assert.equal(listAData.connections[0].tenantId, tenantA);
     assert.equal(listAData.connections[0].userId, userA);
-    assert.equal(listAData.schemaMigrationVersion, 24);
+    assert.equal(listAData.schemaMigrationVersion, 25);
     assert.equal(JSON.stringify(listAData).includes(connectionSecret), false);
 
     const ingestionPayload = {
@@ -394,4 +394,137 @@ test('enforces tenant-safe integration hub defaults with masked secrets and idem
     assert.equal(outboundAdminApproved.status, 202);
     const outboundAdminData = await outboundAdminApproved.json();
     assert.equal(outboundAdminData.status, 'blocked');
+});
+
+test('runs phase-5 governed playbook loop with evidence linkage and closed-loop analytics', async t => {
+    const root = await mkdtemp(path.join(tmpdir(), 'dashboard-business-os-phase5-'));
+    await mkdir(path.join(root, 'data', 'agent-input'), { recursive: true });
+    await mkdir(path.join(root, 'data', 'agent-output'), { recursive: true });
+    await mkdir(path.join(root, 'data', 'reports'), { recursive: true });
+    const dashboardPort = await reservePort();
+    const child = spawn(process.execPath, ['src/server.cjs'], {
+        cwd: process.cwd(),
+        env: {
+            ...process.env,
+            PORT: String(dashboardPort),
+            DATABASE_PATH: path.join(root, 'dashboard.sqlite'),
+            AGENT_WORKSPACE_ROOT: root,
+            APP_BASIC_AUTH: 'false',
+            DASHBOARD_USERNAME: 'dashboard-test',
+            DASHBOARD_PASSWORD: 'business-os-password',
+            RUN_AGENT_WORKER: 'false',
+            BUSINESS_OS_SECRET_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let logs = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', chunk => { logs += chunk; });
+    child.stderr.on('data', chunk => { logs += chunk; });
+
+    t.after(async () => {
+        if (child.exitCode === null) child.kill('SIGTERM');
+        await new Promise(resolve => {
+            if (child.exitCode !== null) return resolve();
+            child.once('exit', resolve);
+        });
+        await removeTemporaryRoot(root);
+    });
+
+    const baseUrl = `http://127.0.0.1:${dashboardPort}`;
+    const auth = `Basic ${Buffer.from('dashboard-test:business-os-password').toString('base64')}`;
+    await waitForServer(`${baseUrl}/health`, child, () => logs);
+
+    const tenantId = 'natur-vitale-test-company';
+    const userId = 'phase5-user';
+
+    const bootstrapResponse = await fetch(`${baseUrl}/api/business-os/test-company/bootstrap`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ createdBy: 'phase5-test' }),
+    });
+    assert.equal(bootstrapResponse.status, 201);
+
+    const planResponse = await fetch(`${baseUrl}/api/business-os/tenants/${tenantId}/users/${userId}/operating-plan`, {
+        method: 'PUT',
+        headers: { authorization: auth, 'content-type': 'application/json' },
+        body: JSON.stringify({
+            goals: ['Demand Validation in geschlossenen Loops'],
+            kpis: ['Evidence Coverage >= 95%'],
+            constraints: ['No shell', 'No browser automation', 'No payment/contract/publish without policy'],
+            autonomyLevel: 'autonomous',
+            perDayRunLimit: 12,
+            minimumIntervalMinutes: 5,
+            status: 'active',
+        }),
+    });
+    assert.equal(planResponse.status, 201);
+
+    const playbookResponse = await fetch(`${baseUrl}/api/business-os/tenants/${tenantId}/users/${userId}/playbooks`, {
+        method: 'POST',
+        headers: { authorization: auth, 'content-type': 'application/json' },
+        body: JSON.stringify({
+            name: 'Demand Validation Closed Loop',
+            description: 'Erstellt Mission, führt sicher aus und schließt mit Evidence.',
+            intervalMinutes: 5,
+            requireEvidence: true,
+            stopOnFailure: true,
+            operations: [
+                {
+                    operationType: 'create_mission',
+                    payload: {
+                        title: 'Phase5 Demand Validation',
+                        objective: 'Erzeuge einen reproduzierbaren lokalen Entwurf und schließe ihn evidenzbasiert.',
+                        safeTaskCommand: '/local draft development -- Phase5 Demand Validation',
+                    },
+                },
+                { operationType: 'approve_mission_execution', payload: {} },
+                { operationType: 'execute_mission_safe_task', payload: {} },
+                {
+                    operationType: 'record_mission_evidence',
+                    payload: {
+                        evidenceType: 'proof-note',
+                        summary: 'Playbook-run evidence.',
+                        payload: { source: 'phase5-test' },
+                    },
+                },
+                { operationType: 'approve_mission_completion', payload: {} },
+            ],
+        }),
+    });
+    assert.equal(playbookResponse.status, 201);
+    const playbookData = await playbookResponse.json();
+    const playbookId = playbookData.playbook.id;
+
+    const runResponse = await fetch(`${baseUrl}/api/business-os/playbooks/${playbookId}/run`, {
+        method: 'POST',
+        headers: { authorization: auth, 'content-type': 'application/json' },
+    });
+    assert.equal(runResponse.status, 201);
+    const runData = await runResponse.json();
+    assert.equal(runData.result.run.status, 'completed');
+    assert.equal(runData.result.run.evidenceSatisfied, true);
+    assert.equal(Number.isSafeInteger(runData.result.run.evidenceRecordId), true);
+
+    const analyticsResponse = await fetch(`${baseUrl}/api/business-os/tenants/${tenantId}/users/${userId}/playbooks/analytics`);
+    assert.equal(analyticsResponse.status, 200);
+    const analyticsData = await analyticsResponse.json();
+    assert.equal(analyticsData.summary.completedRuns >= 1, true);
+    assert.equal(analyticsData.summary.evidenceCoverage > 0, true);
+    assert.equal(analyticsData.schemaMigrationVersion, 25);
+
+    const forbiddenAction = await fetch(
+        `${baseUrl}/api/business-os/tenants/${tenantId}/users/${userId}/integrations/outbound-actions`,
+        {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+                provider: 'generic_webhook',
+                actionType: 'shell',
+                consentGranted: true,
+            }),
+        },
+    );
+    assert.equal(forbiddenAction.status, 400);
 });

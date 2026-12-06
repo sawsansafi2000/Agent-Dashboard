@@ -101,3 +101,30 @@ Phase 4 erweitert den Phase-3-Vertikalschnitt ohne Architekturwechsel und führt
   - Default: explizite Zustimmung + explizite Admin-Freigabe erforderlich.
   - Kein unbeaufsichtigtes Contract-/Payment-/Publishing-Verhalten.
   - Outbound-Actions werden protokolliert, aber nicht autonom ausgeführt.
+
+## Autonomous Business OS: Phase 5 (Autonomous Operations & Closed Loop Optimization)
+
+Phase 5 baut direkt auf Phase 4 auf und führt Migration **25** für planbare, sichere Autonomie ein:
+
+- **Per-User Operating Plan (tenant-isoliert):**
+  - Ziele, KPIs, Constraints, Autonomielevel (`manual|assist|autonomous`) und harte Nutzerlimits (`per_day_run_limit`, `minimum_interval_minutes`).
+- **Recurring Governed Playbooks mit Run-Ledger:**
+  - Wiederkehrende Ausführung über einen Intervall-Worker.
+  - Jede Ausführung wird als Run mit Status, Linkage und Details protokolliert.
+  - Fehler stoppen das Playbook (Stop-on-Failure) und erzeugen Alerts.
+- **Safe Action Composition (Allowlist-only):**
+  - Playbook-Operationen sind auf bestehende interne Governance-Operationen begrenzt (Mission erstellen/freigeben/ausführen + Evidence).
+  - Direkte Shell- oder Browser-Aktionen sind verboten.
+  - Payment/Contract/Publishing bleiben ohne bestehende explizite Policy blockiert.
+- **Emergency-Stop-Integration:**
+  - Owner-/Tenant-Not-Aus sperrt Scheduler- und Outbound-Ausführung sofort.
+- **Evidence- und Analytics-Linkage:**
+  - Jeder erfolgreiche Run erfordert Evidence; ohne Evidence wird der Run als Fehler gewertet.
+  - Empfehlungen (`business_os_optimization_recommendations`) und Alerts (`business_os_playbook_alerts`) schließen den Regelkreis.
+
+### Readiness Closure Phasen 1–4
+
+- **Phase 1–2 Governance & Evidence:** weiter aktiv, da Mission-Gates und Abschlussfreigaben unverändert erzwungen werden.
+- **Phase 3 Portal-Fluss:** bleibt kompatibel; UI ergänzt Phase-5-Steuerflächen ohne Breaking Change.
+- **Phase 4 Integration Hub:** wird wiederverwendet (Connections/Events/Policies/Health), nicht dupliziert.
+- **Tests/Docs:** Business-OS-Integrationstests decken weiterhin Phase-1/4-Flow plus neue Phase-5-Run-Ledger-/Analytics-Pfade ab.

@@ -321,7 +321,7 @@
 
             <section id="business-os">
                 <div class="section-heading">
-                    <div><h2>Natur Vitale Autonomous Business OS (Phase 4)</h2><p>Tenant-DNA, sichere Missionen, controlled Integration Hub, Outcome-Revenue-Konvertierung und Policy-Gates</p></div>
+                    <div><h2>Natur Vitale Autonomous Business OS (Phase 5)</h2><p>Phase 1-4 Basis + autonome, governte Playbooks mit Closed-Loop-Optimierung, Limits und Emergency-Stop</p></div>
                     <button class="button ghost" id="business-os-refresh" type="button">Business-OS laden</button>
                 </div>
                 <div class="main-grid">
@@ -344,11 +344,75 @@
                     </article>
                     <article class="card">
                         <div class="card-header">
-                            <div><h3 class="card-title">Audit-Mapping, Integration-Health &amp; Missionsstatus</h3><p class="card-description">Capabilities: DNA · Evidence Engine · Governed Autonomy · Demand Validation · Outcome Analytics · Command Center · AI Orchestrator · Agent Teams · Integration Hub</p></div>
+                            <div><h3 class="card-title">Audit-Mapping, Integration-Health &amp; Missionsstatus</h3><p class="card-description">Readiness Closure: Phasen 1-4 kontinuierlich auditiert und gegen Phase-5-Betrieb gespiegelt</p></div>
                         </div>
                         <div class="queue-list" id="business-os-map-list"><div class="empty-state">Audit-Mapping wird geladen …</div></div>
                         <div class="queue-list" id="business-os-health-list"><div class="empty-state">Integration-Health wird geladen …</div></div>
                         <div class="queue-list" id="business-os-mission-list"><div class="empty-state">Missionsstatus wird geladen …</div></div>
+                    </article>
+                </div>
+                <div class="main-grid" style="margin-top: 12px;">
+                    <article class="card">
+                        <div class="card-header">
+                            <div><h3 class="card-title">Operating Plan (pro User)</h3><p class="card-description">Ziele, KPIs, Constraints, Autonomielevel und harte Run-Limits für autonome Ausführung.</p></div>
+                        </div>
+                        <div class="form-grid">
+                            <div><label for="business-os-user">User</label><input id="business-os-user" value="new-user" maxlength="80"></div>
+                            <div><label for="business-os-autonomy-level">Autonomielevel</label><select id="business-os-autonomy-level"><option value="manual">manual</option><option value="assist">assist</option><option value="autonomous">autonomous</option></select></div>
+                            <div><label for="business-os-run-limit">Runs pro Tag</label><input id="business-os-run-limit" type="number" min="1" max="96" value="6"></div>
+                            <div><label for="business-os-run-interval">Mindestintervall (Minuten)</label><input id="business-os-run-interval" type="number" min="5" max="10080" value="60"></div>
+                        </div>
+                        <label for="business-os-goals">Goals (eine Zeile pro Ziel)</label>
+                        <textarea id="business-os-goals" placeholder="z. B. 5 qualifizierte Leads pro Woche"></textarea>
+                        <label for="business-os-kpis">KPIs (eine Zeile pro KPI)</label>
+                        <textarea id="business-os-kpis" placeholder="z. B. Evidence-Quote > 95%"></textarea>
+                        <label for="business-os-constraints">Constraints (eine Zeile pro Constraint)</label>
+                        <textarea id="business-os-constraints" placeholder="z. B. Keine Payment-/Contract-/Publishing-Aktionen ohne Policy"></textarea>
+                        <div class="form-bottom">
+                            <span class="form-hint">Emergency Stop wirkt sofort auf Scheduler und Outbound-Aktionen.</span>
+                            <button class="button" id="business-os-save-plan" type="button">Operating Plan speichern</button>
+                        </div>
+                        <p class="notice" id="business-os-plan-notice" role="status" aria-live="polite"></p>
+                    </article>
+                    <article class="card">
+                        <div class="card-header">
+                            <div><h3 class="card-title">Recurring Governed Playbook</h3><p class="card-description">Nur erlaubte interne Operationen: Mission erstellen/freigeben/ausführen + Evidence.</p></div>
+                        </div>
+                        <div class="form-grid">
+                            <div><label for="business-os-playbook-name">Playbook-Name</label><input id="business-os-playbook-name" maxlength="180" value="Demand Validation Loop"></div>
+                            <div><label for="business-os-playbook-interval">Intervall (Minuten)</label><input id="business-os-playbook-interval" type="number" min="5" max="10080" value="60"></div>
+                        </div>
+                        <label for="business-os-playbook-description">Beschreibung</label>
+                        <textarea id="business-os-playbook-description" placeholder="Was wird in diesem Loop geschlossen?"></textarea>
+                        <label for="business-os-playbook-operations">Operationen (JSON Array)</label>
+                        <textarea id="business-os-playbook-operations">[
+  {"operationType":"create_mission","payload":{"title":"Demand Validation Sprint","objective":"Erzeuge einen reproduzierbaren lokalen Entwurf und prüfe ihn evidenzbasiert.","safeTaskCommand":"/local draft development -- Demand-Validation Loop"}},
+  {"operationType":"approve_mission_execution","payload":{}},
+  {"operationType":"execute_mission_safe_task","payload":{}},
+  {"operationType":"record_mission_evidence","payload":{"evidenceType":"proof-note","summary":"Run wurde reproduzierbar ausgeführt.","payload":{"source":"phase5-playbook"}}},
+  {"operationType":"approve_mission_completion","payload":{}}
+]</textarea>
+                        <div class="form-bottom">
+                            <span class="form-hint">Fehler stoppen das Playbook automatisch und erzeugen Alerts.</span>
+                            <div>
+                                <button class="button secondary" id="business-os-create-playbook" type="button">Playbook speichern</button>
+                                <button class="button" id="business-os-run-latest-playbook" type="button">Neuestes Playbook ausführen</button>
+                            </div>
+                        </div>
+                        <p class="notice" id="business-os-playbook-notice" role="status" aria-live="polite"></p>
+                    </article>
+                </div>
+                <div class="main-grid" style="margin-top: 12px;">
+                    <article class="card">
+                        <div class="card-header"><div><h3 class="card-title">Playbooks &amp; Run Ledger</h3><p class="card-description">Evidence-Linkage und Laufstatus pro User.</p></div></div>
+                        <div class="queue-list" id="business-os-playbook-list"><div class="empty-state">Playbooks werden geladen …</div></div>
+                        <div class="queue-list" id="business-os-run-list"><div class="empty-state">Runs werden geladen …</div></div>
+                    </article>
+                    <article class="card">
+                        <div class="card-header"><div><h3 class="card-title">Optimization &amp; Alerts</h3><p class="card-description">Closed-Loop Empfehlungen und Stopp-/Fehleralarme.</p></div></div>
+                        <div class="queue-list" id="business-os-analytics-list"><div class="empty-state">Analytics werden geladen …</div></div>
+                        <div class="queue-list" id="business-os-recommendation-list"><div class="empty-state">Empfehlungen werden geladen …</div></div>
+                        <div class="queue-list" id="business-os-alert-list"><div class="empty-state">Alerts werden geladen …</div></div>
                     </article>
                 </div>
             </section>
@@ -737,14 +801,23 @@
 
     async function loadBusinessOs() {
         const tenantId = $('#business-os-tenant').value.trim().toLowerCase();
+        const userId = $('#business-os-user').value.trim().toLowerCase();
         const mapList = $('#business-os-map-list');
         const healthList = $('#business-os-health-list');
         const missionList = $('#business-os-mission-list');
+        const playbookList = $('#business-os-playbook-list');
+        const runList = $('#business-os-run-list');
+        const recommendationList = $('#business-os-recommendation-list');
+        const analyticsList = $('#business-os-analytics-list');
+        const alertList = $('#business-os-alert-list');
         try {
-            const [audit, missionData, health] = await Promise.all([
+            const [audit, missionData, health, planData, playbookData, analyticsData] = await Promise.all([
                 api('/api/business-os/audit-map'),
                 api(`/api/business-os/tenants/${encodeURIComponent(tenantId)}/missions`),
                 api(`/api/business-os/tenants/${encodeURIComponent(tenantId)}/integrations/health`),
+                api(`/api/business-os/tenants/${encodeURIComponent(tenantId)}/users/${encodeURIComponent(userId)}/operating-plan`),
+                api(`/api/business-os/tenants/${encodeURIComponent(tenantId)}/users/${encodeURIComponent(userId)}/playbooks`),
+                api(`/api/business-os/tenants/${encodeURIComponent(tenantId)}/users/${encodeURIComponent(userId)}/playbooks/analytics`),
             ]);
             const map = Array.isArray(audit.map) ? audit.map : [];
             mapList.innerHTML = map.length ? map.map((item) => `
@@ -771,12 +844,141 @@
                     <p class="queue-content"><strong>Next Action:</strong> ${escapeHtml(mission.nextActionType)} (${escapeHtml(mission.nextActionStatus)}) · Evidence: ${escapeHtml(mission.evidenceCount)}</p>
                     ${mission.executionError ? `<p class="notice error">${escapeHtml(mission.executionError)}</p>` : ''}
                 </article>`).join('') : '<div class="empty-state">Noch keine Business-OS-Missionen vorhanden.</div>';
+            const plan = planData?.plan || {};
+            $('#business-os-autonomy-level').value = plan.autonomyLevel || 'manual';
+            $('#business-os-run-limit').value = Number(plan.perDayRunLimit || 6);
+            $('#business-os-run-interval').value = Number(plan.minimumIntervalMinutes || 60);
+            $('#business-os-goals').value = Array.isArray(plan.goals) ? plan.goals.join('\n') : '';
+            $('#business-os-kpis').value = Array.isArray(plan.kpis) ? plan.kpis.join('\n') : '';
+            $('#business-os-constraints').value = Array.isArray(plan.constraints) ? plan.constraints.join('\n') : '';
+
+            const playbooks = Array.isArray(playbookData?.playbooks) ? playbookData.playbooks : [];
+            playbookList.innerHTML = playbooks.length ? playbooks.slice(0, 8).map((item) => `
+                <article class="queue-item">
+                    <div class="queue-meta"><strong>#${escapeHtml(item.id)} · ${escapeHtml(item.name)}</strong><span class="pill neutral">${escapeHtml(item.status)}</span></div>
+                    <p class="queue-content">${escapeHtml(item.description || '')}</p>
+                    <p class="queue-content"><strong>Intervall:</strong> ${escapeHtml(item.intervalMinutes)} Min · <strong>Evidence:</strong> ${item.requireEvidence ? 'Pflicht' : 'Optional'} · <strong>Failures:</strong> ${escapeHtml(item.failureCount)}</p>
+                    <p class="queue-content"><strong>Next Run:</strong> ${escapeHtml(item.nextRunAt || 'n/a')} · <strong>Last Error:</strong> ${escapeHtml(item.lastError || '—')}</p>
+                </article>`).join('') : '<div class="empty-state">Noch keine Playbooks vorhanden.</div>';
+
+            const runs = Array.isArray(playbookData?.runs) ? playbookData.runs : [];
+            runList.innerHTML = runs.length ? runs.slice(0, 10).map((run) => `
+                <article class="queue-item">
+                    <div class="queue-meta"><strong>Run #${escapeHtml(run.id)} · Playbook ${escapeHtml(run.playbookId)}</strong><span class="pill neutral">${escapeHtml(run.status)}</span></div>
+                    <p class="queue-content"><strong>Trigger:</strong> ${escapeHtml(run.triggerType)} · <strong>Actions:</strong> ${escapeHtml(run.actionCount)} · <strong>Evidence:</strong> ${run.evidenceSatisfied ? 'ok' : 'fehlend'}</p>
+                    <p class="queue-content"><strong>Mission/Evidence:</strong> ${escapeHtml(run.evidenceMissionId || '—')} / ${escapeHtml(run.evidenceRecordId || '—')}</p>
+                    ${run.errorMessage ? `<p class="notice error">${escapeHtml(run.errorMessage)}</p>` : ''}
+                </article>`).join('') : '<div class="empty-state">Noch keine Playbook-Runs vorhanden.</div>';
+
+            const recommendations = Array.isArray(playbookData?.recommendations) ? playbookData.recommendations : [];
+            recommendationList.innerHTML = recommendations.length ? recommendations.slice(0, 8).map((item) => `
+                <article class="queue-item">
+                    <div class="queue-meta"><strong>${escapeHtml(item.category)}</strong><span class="pill neutral">${escapeHtml(item.status)}</span></div>
+                    <p class="queue-content"><strong>${escapeHtml(item.title)}</strong><br>${escapeHtml(item.recommendation)}</p>
+                    <p class="queue-content"><strong>Impact:</strong> ${escapeHtml(item.expectedImpact)}</p>
+                </article>`).join('') : '<div class="empty-state">Keine offenen Empfehlungen.</div>';
+
+            const alerts = Array.isArray(playbookData?.alerts) ? playbookData.alerts : [];
+            alertList.innerHTML = alerts.length ? alerts.slice(0, 8).map((item) => `
+                <article class="queue-item">
+                    <div class="queue-meta"><strong>Alert #${escapeHtml(item.id)}</strong><span class="pill neutral">${escapeHtml(item.severity)} · ${escapeHtml(item.status)}</span></div>
+                    <p class="queue-content">${escapeHtml(item.message)}</p>
+                </article>`).join('') : '<div class="empty-state">Keine Alerts vorhanden.</div>';
+
+            const summary = analyticsData?.summary || {};
+            const topFailures = Array.isArray(analyticsData?.topFailures) ? analyticsData.topFailures : [];
+            analyticsList.innerHTML = `
+                <article class="queue-item">
+                    <div class="queue-meta"><strong>Closed-Loop Analytics</strong><span class="pill neutral">Schema v${escapeHtml(analyticsData?.schemaMigrationVersion || 'n/a')}</span></div>
+                    <p class="queue-content"><strong>Runs:</strong> ${escapeHtml(summary.totalRuns || 0)} · Completed ${escapeHtml(summary.completedRuns || 0)} · Failed ${escapeHtml(summary.failedRuns || 0)} · Stopped ${escapeHtml(summary.stoppedRuns || 0)}</p>
+                    <p class="queue-content"><strong>Evidence Coverage:</strong> ${escapeHtml(summary.evidenceCoverage || 0)}%</p>
+                    <p class="queue-content"><strong>Top Failures:</strong> ${escapeHtml(topFailures.map(item => `${item.count}× ${item.errorMessage}`).join(' · ') || 'keine')}</p>
+                </article>`;
             setNotice($('#business-os-notice'), '');
         } catch (error) {
             mapList.innerHTML = '<div class="empty-state">Business-OS-Audit konnte nicht geladen werden.</div>';
             healthList.innerHTML = '<div class="empty-state">Integration-Health konnte nicht geladen werden.</div>';
             missionList.innerHTML = '<div class="empty-state">Business-OS-Missionen konnten nicht geladen werden.</div>';
+            playbookList.innerHTML = '<div class="empty-state">Playbooks konnten nicht geladen werden.</div>';
+            runList.innerHTML = '<div class="empty-state">Runs konnten nicht geladen werden.</div>';
+            recommendationList.innerHTML = '<div class="empty-state">Empfehlungen konnten nicht geladen werden.</div>';
+            analyticsList.innerHTML = '<div class="empty-state">Analytics konnten nicht geladen werden.</div>';
+            alertList.innerHTML = '<div class="empty-state">Alerts konnten nicht geladen werden.</div>';
             setNotice($('#business-os-notice'), error.message, 'error');
+        }
+    }
+
+    function linesToArray(value) {
+        return String(value || '')
+            .split('\n')
+            .map((item) => item.trim())
+            .filter(Boolean);
+    }
+
+    async function saveBusinessOsOperatingPlan() {
+        const tenantId = $('#business-os-tenant').value.trim().toLowerCase();
+        const userId = $('#business-os-user').value.trim().toLowerCase();
+        try {
+            await api(`/api/business-os/tenants/${encodeURIComponent(tenantId)}/users/${encodeURIComponent(userId)}/operating-plan`, {
+                method: 'PUT',
+                body: JSON.stringify({
+                    autonomyLevel: $('#business-os-autonomy-level').value,
+                    perDayRunLimit: Number($('#business-os-run-limit').value || 6),
+                    minimumIntervalMinutes: Number($('#business-os-run-interval').value || 60),
+                    goals: linesToArray($('#business-os-goals').value),
+                    kpis: linesToArray($('#business-os-kpis').value),
+                    constraints: linesToArray($('#business-os-constraints').value),
+                    status: 'active',
+                }),
+            });
+            setNotice($('#business-os-plan-notice'), 'Operating Plan gespeichert.', 'success');
+            await loadBusinessOs();
+        } catch (error) {
+            setNotice($('#business-os-plan-notice'), error.message, 'error');
+        }
+    }
+
+    async function createBusinessOsPlaybook() {
+        const tenantId = $('#business-os-tenant').value.trim().toLowerCase();
+        const userId = $('#business-os-user').value.trim().toLowerCase();
+        let operations = [];
+        try {
+            operations = JSON.parse($('#business-os-playbook-operations').value);
+        } catch {
+            setNotice($('#business-os-playbook-notice'), 'Operationen müssen valides JSON sein.', 'error');
+            return;
+        }
+        try {
+            await api(`/api/business-os/tenants/${encodeURIComponent(tenantId)}/users/${encodeURIComponent(userId)}/playbooks`, {
+                method: 'POST',
+                body: JSON.stringify({
+                    name: $('#business-os-playbook-name').value.trim(),
+                    description: $('#business-os-playbook-description').value.trim(),
+                    intervalMinutes: Number($('#business-os-playbook-interval').value || 60),
+                    requireEvidence: true,
+                    stopOnFailure: true,
+                    operations,
+                }),
+            });
+            setNotice($('#business-os-playbook-notice'), 'Playbook gespeichert.', 'success');
+            await loadBusinessOs();
+        } catch (error) {
+            setNotice($('#business-os-playbook-notice'), error.message, 'error');
+        }
+    }
+
+    async function runLatestBusinessOsPlaybook() {
+        const tenantId = $('#business-os-tenant').value.trim().toLowerCase();
+        const userId = $('#business-os-user').value.trim().toLowerCase();
+        try {
+            const list = await api(`/api/business-os/tenants/${encodeURIComponent(tenantId)}/users/${encodeURIComponent(userId)}/playbooks`);
+            const playbook = (Array.isArray(list.playbooks) ? list.playbooks : [])[0];
+            if (!playbook) throw new Error('Kein Playbook vorhanden. Bitte zuerst speichern.');
+            await api(`/api/business-os/playbooks/${playbook.id}/run`, { method: 'POST' });
+            setNotice($('#business-os-playbook-notice'), `Playbook #${playbook.id} ausgeführt.`, 'success');
+            await loadBusinessOs();
+        } catch (error) {
+            setNotice($('#business-os-playbook-notice'), error.message, 'error');
         }
     }
 
@@ -881,6 +1083,9 @@
     $('#business-os-refresh').addEventListener('click', loadBusinessOs);
     $('#business-os-bootstrap').addEventListener('click', bootstrapBusinessOsTestCompany);
     $('#business-os-advance').addEventListener('click', advanceBusinessOsFlow);
+    $('#business-os-save-plan').addEventListener('click', saveBusinessOsOperatingPlan);
+    $('#business-os-create-playbook').addEventListener('click', createBusinessOsPlaybook);
+    $('#business-os-run-latest-playbook').addEventListener('click', runLatestBusinessOsPlaybook);
     async function updateRunnerControl(action) {
         const pause = $('#runner-pause');
         const resume = $('#runner-resume');
