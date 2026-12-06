@@ -61,8 +61,22 @@ const MAX_DISPATCH_RETRY_MS = 5 * 60 * 1000;
 const DISPATCH_RETRY_INTERVAL_MS = 10 * 1000;
 const MAX_BUSINESS_DNA_BYTES = 48_000;
 const BUSINESS_OS_PHASE4_MIGRATION_VERSION = 24;
+const BUSINESS_OS_PHASE5_MIGRATION_VERSION = 25;
+const BUSINESS_OS_SCHEMA_VERSION = BUSINESS_OS_PHASE5_MIGRATION_VERSION;
+const PLAYBOOK_SCHEDULER_INTERVAL_MS = 15 * 1000;
+const PLAYBOOK_MAX_OPERATIONS_PER_RUN = 12;
 const INTEGRATION_PROVIDERS = ['generic_webhook', 'stripe', 'crm', 'outbound_email'];
 const SENSITIVE_OUTBOUND_ACTIONS = new Set(['contract', 'payment', 'publishing', 'email_send']);
+const PLAYBOOK_OPERATION_TYPES = new Set([
+    'create_mission',
+    'approve_mission_execution',
+    'execute_mission_safe_task',
+    'record_mission_evidence',
+    'approve_mission_completion',
+    'request_integration_outbound_action',
+]);
+const OUTBOUND_ACTION_ALLOWLIST = new Set(['email_send', 'crm_note', 'webhook_dispatch', 'contract', 'payment', 'publishing']);
+const FORBIDDEN_DIRECT_ACTION_TYPES = new Set(['shell', 'browser', 'arbitrary_browser', 'publish', 'payment_execute', 'contract_sign']);
 let runnerProcess = null;
 let runnerRestartTimer = null;
 let runnerRestartCount = 0;
@@ -729,7 +743,10 @@ db.serialize(() => {
                              WHERE NOT EXISTS (SELECT 1 FROM autonomy_policies WHERE policy_scope = 'tenant' AND tenant_id = 'default')`,
                             (tenantSeedError) => {
                                 if (tenantSeedError) return reject(tenantSeedError);
-                                applyBusinessOsPhase4Migration().then(resolve).catch(reject);
+                                applyBusinessOsPhase4Migration()
+                                    .then(() => applyBusinessOsPhase5Migration())
+                                    .then(resolve)
+                                    .catch(reject);
                             }
                         );
                     }
@@ -1257,6 +1274,136 @@ async function applyBusinessOsPhase4Migration() {
     }
 }
 
+async function applyBusinessOsPhase5Migration() {
+    await dbRun(`CREATE TABLE IF NOT EXISTS business_os_migrations (
+        version INTEGER PRIMARY KEY,
+        description TEXT NOT NULL,
+        applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )`);
+    const existing = await dbGet('SELECT version FROM business_os_migrations WHERE version = ?', [BUSINESS_OS_PHASE5_MIGRATION_VERSION]);
+    if (existing) return;
+
+    await dbRun('BEGIN IMMEDIATE');
+    try {
+        await dbRun(`CREATE TABLE IF NOT EXISTS business_os_operating_plans (
+            tenant_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            goals_json TEXT NOT NULL DEFAULT '[]',
+            kpis_json TEXT NOT NULL DEFAULT '[]',
+            constraints_json TEXT NOT NULL DEFAULT '[]',
+            autonomy_level TEXT NOT NULL DEFAULT 'manual' CHECK (autonomy_level IN ('manual', 'assist', 'autonomous')),
+            per_day_run_limit INTEGER NOT NULL DEFAULT 6,
+            minimum_interval_minutes INTEGER NOT NULL DEFAULT 60,
+            status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'paused', 'stopped')),
+            updated_by TEXT NOT NULL DEFAULT 'system',
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (tenant_id, user_id)
+        )`);
+        await dbRun('CREATE INDEX IF NOT EXISTS business_os_operating_plans_scope ON business_os_operating_plans(tenant_id, user_id, updated_at DESC)');
+
+        await dbRun(`CREATE TABLE IF NOT EXISTS business_os_playbooks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            tenant_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            operating_plan_tenant_id TEXT NOT NULL,
+            operating_plan_user_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'paused', 'stopped', 'failed')),
+            governed INTEGER NOT NULL DEFAULT 1 CHECK (governed IN (0, 1)),
+            stop_on_failure INTEGER NOT NULL DEFAULT 1 CHECK (stop_on_failure IN (0, 1)),
+            require_evidence INTEGER NOT NULL DEFAULT 1 CHECK (require_evidence IN (0, 1)),
+            interval_minutes INTEGER NOT NULL DEFAULT 60,
+            operations_json TEXT NOT NULL,
+            next_run_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            last_run_at DATETIME,
+            last_success_at DATETIME,
+            failure_count INTEGER NOT NULL DEFAULT 0,
+            last_error TEXT,
+            created_by TEXT NOT NULL DEFAULT 'system',
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (operating_plan_tenant_id, operating_plan_user_id)
+                REFERENCES business_os_operating_plans(tenant_id, user_id)
+        )`);
+        await dbRun('CREATE INDEX IF NOT EXISTS business_os_playbooks_due ON business_os_playbooks(status, next_run_at)');
+        await dbRun('CREATE INDEX IF NOT EXISTS business_os_playbooks_scope ON business_os_playbooks(tenant_id, user_id, updated_at DESC)');
+
+        await dbRun(`CREATE TABLE IF NOT EXISTS business_os_playbook_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            playbook_id INTEGER NOT NULL,
+            tenant_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            trigger_type TEXT NOT NULL CHECK (trigger_type IN ('scheduled', 'manual')),
+            status TEXT NOT NULL CHECK (status IN ('running', 'completed', 'failed', 'stopped', 'skipped')),
+            action_count INTEGER NOT NULL DEFAULT 0,
+            evidence_required INTEGER NOT NULL DEFAULT 1 CHECK (evidence_required IN (0, 1)),
+            evidence_satisfied INTEGER NOT NULL DEFAULT 0 CHECK (evidence_satisfied IN (0, 1)),
+            evidence_mission_id INTEGER REFERENCES governed_missions(id) ON DELETE SET NULL,
+            evidence_record_id INTEGER REFERENCES mission_evidence_records(id) ON DELETE SET NULL,
+            linked_integration_event_id INTEGER REFERENCES integration_events(id) ON DELETE SET NULL,
+            linked_outcome_id INTEGER REFERENCES business_experiment_outcomes(id) ON DELETE SET NULL,
+            run_summary TEXT NOT NULL DEFAULT '',
+            details_json TEXT NOT NULL DEFAULT '{}',
+            error_message TEXT,
+            started_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            completed_at DATETIME,
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (playbook_id) REFERENCES business_os_playbooks(id) ON DELETE CASCADE
+        )`);
+        await dbRun('CREATE INDEX IF NOT EXISTS business_os_playbook_runs_scope ON business_os_playbook_runs(playbook_id, started_at DESC)');
+        await dbRun('CREATE INDEX IF NOT EXISTS business_os_playbook_runs_user_scope ON business_os_playbook_runs(tenant_id, user_id, started_at DESC)');
+
+        await dbRun(`CREATE TABLE IF NOT EXISTS business_os_optimization_recommendations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            tenant_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            playbook_id INTEGER,
+            run_id INTEGER,
+            category TEXT NOT NULL CHECK (category IN ('throughput', 'evidence', 'kpi', 'safety')),
+            title TEXT NOT NULL,
+            recommendation TEXT NOT NULL,
+            expected_impact TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'applied', 'dismissed')),
+            evidence_json TEXT NOT NULL DEFAULT '{}',
+            created_by TEXT NOT NULL DEFAULT 'system',
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (playbook_id) REFERENCES business_os_playbooks(id) ON DELETE SET NULL,
+            FOREIGN KEY (run_id) REFERENCES business_os_playbook_runs(id) ON DELETE SET NULL
+        )`);
+        await dbRun('CREATE INDEX IF NOT EXISTS business_os_recommendations_scope ON business_os_optimization_recommendations(tenant_id, user_id, status, created_at DESC)');
+
+        await dbRun(`CREATE TABLE IF NOT EXISTS business_os_playbook_alerts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            tenant_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            playbook_id INTEGER,
+            run_id INTEGER,
+            severity TEXT NOT NULL CHECK (severity IN ('warning', 'critical')),
+            message TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'acknowledged')),
+            metadata_json TEXT NOT NULL DEFAULT '{}',
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            acknowledged_at DATETIME,
+            FOREIGN KEY (playbook_id) REFERENCES business_os_playbooks(id) ON DELETE SET NULL,
+            FOREIGN KEY (run_id) REFERENCES business_os_playbook_runs(id) ON DELETE SET NULL
+        )`);
+        await dbRun('CREATE INDEX IF NOT EXISTS business_os_playbook_alerts_scope ON business_os_playbook_alerts(tenant_id, user_id, status, created_at DESC)');
+
+        await dbRun(
+            'INSERT INTO business_os_migrations (version, description) VALUES (?, ?)',
+            [BUSINESS_OS_PHASE5_MIGRATION_VERSION, 'Business OS Phase 5: autonomous operations and closed-loop optimization'],
+        );
+        await dbRun('COMMIT');
+    } catch (error) {
+        await dbRun('ROLLBACK').catch(() => {});
+        throw error;
+    }
+}
+
 function normalizeTenantId(input) {
     const tenantId = typeof input === 'string' ? input.trim().toLowerCase() : '';
     if (!/^[a-z0-9][a-z0-9_-]{1,79}$/.test(tenantId)) {
@@ -1310,6 +1457,189 @@ function mapGovernedMission(row) {
         updatedAt: row.updated_at,
         evidenceCount: Number(row.evidence_count || 0),
     };
+}
+
+function formatSqliteDate(value) {
+    const date = value instanceof Date ? value : new Date(value);
+    if (Number.isNaN(date.getTime())) return null;
+    return date.toISOString().replace('T', ' ').slice(0, 19);
+}
+
+function nextSqliteDateMinutes(minutes) {
+    return formatSqliteDate(Date.now() + Math.max(1, Number(minutes) || 1) * 60 * 1000);
+}
+
+function normalizeStringList(input, maxItems = 12, maxLength = 220) {
+    if (!Array.isArray(input)) return [];
+    return input
+        .map((item) => typeof item === 'string' ? item.trim() : '')
+        .filter(Boolean)
+        .slice(0, maxItems)
+        .map((item) => item.slice(0, maxLength));
+}
+
+function defaultOperatingPlan(tenantId, userId) {
+    return {
+        tenantId,
+        userId,
+        goals: [],
+        kpis: [],
+        constraints: [],
+        autonomyLevel: 'manual',
+        perDayRunLimit: 6,
+        minimumIntervalMinutes: 60,
+        status: 'active',
+        updatedBy: 'system-default',
+        updatedAt: null,
+    };
+}
+
+function mapOperatingPlan(row, tenantId, userId) {
+    if (!row) return defaultOperatingPlan(tenantId, userId);
+    return {
+        tenantId: row.tenant_id,
+        userId: row.user_id,
+        goals: normalizeStringList(parseJsonOrDefault(row.goals_json, [])),
+        kpis: normalizeStringList(parseJsonOrDefault(row.kpis_json, [])),
+        constraints: normalizeStringList(parseJsonOrDefault(row.constraints_json, []), 20, 260),
+        autonomyLevel: row.autonomy_level,
+        perDayRunLimit: Number(row.per_day_run_limit || 6),
+        minimumIntervalMinutes: Number(row.minimum_interval_minutes || 60),
+        status: row.status,
+        updatedBy: row.updated_by,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+    };
+}
+
+async function getOperatingPlan(tenantId, userId) {
+    const row = await dbGet(
+        `SELECT *
+         FROM business_os_operating_plans
+         WHERE tenant_id = ? AND user_id = ?`,
+        [tenantId, userId],
+    );
+    return mapOperatingPlan(row, tenantId, userId);
+}
+
+function normalizePlaybookOperations(input) {
+    if (!Array.isArray(input) || input.length < 1 || input.length > PLAYBOOK_MAX_OPERATIONS_PER_RUN) {
+        throw new Error(`operations muss 1 bis ${PLAYBOOK_MAX_OPERATIONS_PER_RUN} Einträge enthalten.`);
+    }
+    return input.map((item, index) => {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) {
+            throw new Error(`Operation #${index + 1} muss ein Objekt sein.`);
+        }
+        const operationType = typeof item.operationType === 'string' ? item.operationType.trim() : '';
+        if (!PLAYBOOK_OPERATION_TYPES.has(operationType)) {
+            throw new Error(`Operation #${index + 1} verwendet keinen erlaubten internen Typ.`);
+        }
+        const payload = item.payload && typeof item.payload === 'object' && !Array.isArray(item.payload)
+            ? sanitizeMetadata(item.payload)
+            : {};
+        const label = typeof item.label === 'string' ? item.label.trim().slice(0, 180) : operationType;
+        return { operationType, payload, label };
+    });
+}
+
+function mapPlaybook(row) {
+    return {
+        id: row.id,
+        tenantId: row.tenant_id,
+        userId: row.user_id,
+        name: row.name,
+        description: row.description,
+        status: row.status,
+        governed: Boolean(row.governed),
+        stopOnFailure: Boolean(row.stop_on_failure),
+        requireEvidence: Boolean(row.require_evidence),
+        intervalMinutes: Number(row.interval_minutes || 60),
+        operations: parseJsonOrDefault(row.operations_json, []),
+        nextRunAt: row.next_run_at,
+        lastRunAt: row.last_run_at,
+        lastSuccessAt: row.last_success_at,
+        failureCount: Number(row.failure_count || 0),
+        lastError: row.last_error,
+        createdBy: row.created_by,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+    };
+}
+
+function mapPlaybookRun(row) {
+    return {
+        id: row.id,
+        playbookId: row.playbook_id,
+        tenantId: row.tenant_id,
+        userId: row.user_id,
+        triggerType: row.trigger_type,
+        status: row.status,
+        actionCount: Number(row.action_count || 0),
+        evidenceRequired: Boolean(row.evidence_required),
+        evidenceSatisfied: Boolean(row.evidence_satisfied),
+        evidenceMissionId: row.evidence_mission_id,
+        evidenceRecordId: row.evidence_record_id,
+        linkedIntegrationEventId: row.linked_integration_event_id,
+        linkedOutcomeId: row.linked_outcome_id,
+        runSummary: row.run_summary,
+        details: parseJsonOrDefault(row.details_json, {}),
+        errorMessage: row.error_message,
+        startedAt: row.started_at,
+        completedAt: row.completed_at,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+    };
+}
+
+function mapOptimizationRecommendation(row) {
+    return {
+        id: row.id,
+        tenantId: row.tenant_id,
+        userId: row.user_id,
+        playbookId: row.playbook_id,
+        runId: row.run_id,
+        category: row.category,
+        title: row.title,
+        recommendation: row.recommendation,
+        expectedImpact: row.expected_impact,
+        status: row.status,
+        evidence: parseJsonOrDefault(row.evidence_json, {}),
+        createdBy: row.created_by,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+    };
+}
+
+async function createPlaybookAlert({ tenantId, userId, playbookId = null, runId = null, severity = 'critical', message, metadata = {} }) {
+    const result = await dbRun(
+        `INSERT INTO business_os_playbook_alerts
+            (tenant_id, user_id, playbook_id, run_id, severity, message, metadata_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [tenantId, userId, playbookId, runId, severity, String(message || '').slice(0, 1000), JSON.stringify(sanitizeMetadata(metadata))],
+    );
+    kernel.logAudit('BUSINESS_OS_PLAYBOOK_ALERT', `${tenantId}/${userId} playbook=${playbookId || 'n/a'} severity=${severity}: ${String(message || '').slice(0, 200)}`);
+    return result.lastID;
+}
+
+async function isBusinessOsEmergencyStopActive(tenantId) {
+    const ownerPolicy = await dbGet(
+        `SELECT emergency_stop
+         FROM autonomy_policies
+         WHERE policy_scope = 'owner'
+         ORDER BY updated_at DESC
+         LIMIT 1`,
+        [],
+    );
+    if (Boolean(ownerPolicy?.emergency_stop)) return true;
+    const tenantPolicy = await dbGet(
+        `SELECT emergency_stop
+         FROM autonomy_policies
+         WHERE policy_scope = 'tenant' AND tenant_id = ?
+         ORDER BY updated_at DESC
+         LIMIT 1`,
+        [tenantId],
+    );
+    return Boolean(tenantPolicy?.emergency_stop);
 }
 
 async function processIntegrationEventRecord(eventId) {
@@ -1466,6 +1796,514 @@ async function processIntegrationEventRecord(eventId) {
     };
 }
 
+async function createOptimizationRecommendation({
+    tenantId,
+    userId,
+    playbookId = null,
+    runId = null,
+    category,
+    title,
+    recommendation,
+    expectedImpact,
+    evidence = {},
+    createdBy = 'playbook-worker',
+}) {
+    const existing = await dbGet(
+        `SELECT id
+         FROM business_os_optimization_recommendations
+         WHERE tenant_id = ? AND user_id = ? AND category = ? AND title = ? AND status = 'open'
+         ORDER BY created_at DESC
+         LIMIT 1`,
+        [tenantId, userId, category, title],
+    );
+    if (existing) return existing.id;
+    const inserted = await dbRun(
+        `INSERT INTO business_os_optimization_recommendations
+            (tenant_id, user_id, playbook_id, run_id, category, title, recommendation, expected_impact, evidence_json, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+            tenantId,
+            userId,
+            playbookId,
+            runId,
+            category,
+            title.slice(0, 180),
+            recommendation.slice(0, 1200),
+            expectedImpact.slice(0, 600),
+            JSON.stringify(sanitizeMetadata(evidence)),
+            createdBy.slice(0, 120),
+        ],
+    );
+    return inserted.lastID;
+}
+
+async function executePlaybookOperation({ playbook, operation, context, actor }) {
+    if (operation.operationType === 'create_mission') {
+        const title = typeof operation.payload.title === 'string' ? operation.payload.title.trim() : '';
+        const objective = typeof operation.payload.objective === 'string' ? operation.payload.objective.trim() : '';
+        const safeTaskCommand = normalizeMissionCommand(operation.payload.safeTaskCommand);
+        if (!title || title.length > 160) throw new Error('create_mission: title muss 1 bis 160 Zeichen haben.');
+        if (!objective || objective.length < 10 || objective.length > 2000) throw new Error('create_mission: objective muss 10 bis 2000 Zeichen haben.');
+        if (!safeTaskCommand || !isSafeTaskCommandAllowed(safeTaskCommand)) {
+            throw new Error('create_mission: safeTaskCommand muss ein erlaubter /local-Befehl sein.');
+        }
+        let businessDnaVersionId = Number(operation.payload.businessDnaVersionId);
+        if (!Number.isSafeInteger(businessDnaVersionId) || businessDnaVersionId < 1) {
+            const latestDna = await dbGet(
+                `SELECT id
+                 FROM business_dna_versions
+                 WHERE tenant_id = ?
+                 ORDER BY version_number DESC
+                 LIMIT 1`,
+                [playbook.tenant_id],
+            );
+            businessDnaVersionId = Number(latestDna?.id || 0);
+        }
+        if (!Number.isSafeInteger(businessDnaVersionId) || businessDnaVersionId < 1) {
+            throw new Error('create_mission: Keine Business-DNA-Version für den Tenant verfügbar.');
+        }
+        const inserted = await dbRun(
+            `INSERT INTO governed_missions
+                (tenant_id, business_dna_version_id, title, objective, safe_task_command, status, next_action_type, next_action_status, created_by)
+             VALUES (?, ?, ?, ?, ?, 'pending_approval', 'approve_execution', 'pending', ?)`,
+            [playbook.tenant_id, businessDnaVersionId, title, objective, safeTaskCommand, actor],
+        );
+        context.lastMissionId = inserted.lastID;
+        return { missionId: inserted.lastID };
+    }
+
+    if (operation.operationType === 'approve_mission_execution' || operation.operationType === 'approve_mission_completion') {
+        const missionId = Number(operation.payload.missionId || context.lastMissionId);
+        if (!Number.isSafeInteger(missionId) || missionId < 1) throw new Error(`${operation.operationType}: missionId fehlt.`);
+        const mission = await dbGet(
+            `SELECT mission.*,
+                    (SELECT COUNT(*) FROM mission_evidence_records evidence WHERE evidence.mission_id = mission.id) AS evidence_count
+             FROM governed_missions mission
+             WHERE mission.id = ? AND mission.tenant_id = ?`,
+            [missionId, playbook.tenant_id],
+        );
+        if (!mission) throw new Error(`${operation.operationType}: Mission wurde nicht gefunden.`);
+        const expectedType = operation.operationType === 'approve_mission_execution' ? 'approve_execution' : 'approve_completion';
+        if (mission.next_action_type !== expectedType || mission.next_action_status !== 'pending') {
+            throw new Error(`${operation.operationType}: Mission ist nicht freigabefähig.`);
+        }
+        if (expectedType === 'approve_completion' && Number(mission.evidence_count || 0) < 1) {
+            throw new Error('approve_mission_completion: Mindestens ein Evidence-Eintrag ist erforderlich.');
+        }
+        const nextState = expectedType === 'approve_execution'
+            ? { status: 'approved_for_execution', nextActionType: 'approve_execution', nextActionStatus: 'completed', complete: 0 }
+            : { status: 'completed', nextActionType: 'none', nextActionStatus: 'completed', complete: 1 };
+        const updated = await dbRun(
+            `UPDATE governed_missions
+             SET status = ?,
+                 next_action_type = ?,
+                 next_action_status = ?,
+                 completed_at = CASE WHEN ? = 1 THEN CURRENT_TIMESTAMP ELSE completed_at END,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = ? AND next_action_type = ? AND next_action_status = 'pending'`,
+            [nextState.status, nextState.nextActionType, nextState.nextActionStatus, nextState.complete, mission.id, expectedType],
+        );
+        if (updated.changes !== 1) throw new Error(`${operation.operationType}: Mission konnte nicht freigegeben werden.`);
+        await dbRun(
+            `INSERT INTO mission_action_approvals (mission_id, tenant_id, action_type, decision, note, actor)
+             VALUES (?, ?, ?, 'approved', ?, ?)`,
+            [mission.id, playbook.tenant_id, expectedType, `Auto-Approval via playbook ${playbook.id}`, actor],
+        );
+        context.lastMissionId = mission.id;
+        return { missionId: mission.id };
+    }
+
+    if (operation.operationType === 'execute_mission_safe_task') {
+        const missionId = Number(operation.payload.missionId || context.lastMissionId);
+        if (!Number.isSafeInteger(missionId) || missionId < 1) throw new Error('execute_mission_safe_task: missionId fehlt.');
+        const mission = await dbGet(
+            `SELECT *
+             FROM governed_missions
+             WHERE id = ? AND tenant_id = ?`,
+            [missionId, playbook.tenant_id],
+        );
+        if (!mission) throw new Error('execute_mission_safe_task: Mission wurde nicht gefunden.');
+        if (mission.status !== 'approved_for_execution' || mission.next_action_type !== 'approve_execution' || mission.next_action_status !== 'completed') {
+            throw new Error('execute_mission_safe_task: Mission ist nicht freigegeben.');
+        }
+        if (!isSafeTaskCommandAllowed(mission.safe_task_command)) {
+            throw new Error('execute_mission_safe_task: safe_task_command ist nicht zulässig.');
+        }
+        const claim = await dbRun(
+            `UPDATE governed_missions
+             SET status = 'running',
+                 execution_error = NULL,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = ? AND status = 'approved_for_execution'`,
+            [mission.id],
+        );
+        if (claim.changes !== 1) throw new Error('execute_mission_safe_task: Mission wurde bereits gestartet.');
+        try {
+            const result = await executeLocalTaskCommand(mission.safe_task_command, readWorkspaceRoot());
+            await dbRun(
+                `UPDATE governed_missions
+                 SET status = 'awaiting_evidence',
+                     next_action_type = 'record_evidence',
+                     next_action_status = 'pending',
+                     execution_result_json = ?,
+                     execution_error = NULL,
+                     updated_at = CURRENT_TIMESTAMP
+                 WHERE id = ?`,
+                [JSON.stringify(result), mission.id],
+            );
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            await dbRun(
+                `UPDATE governed_missions
+                 SET status = 'failed',
+                     execution_error = ?,
+                     updated_at = CURRENT_TIMESTAMP
+                 WHERE id = ?`,
+                [message, mission.id],
+            );
+            throw error;
+        }
+        context.lastMissionId = mission.id;
+        return { missionId: mission.id };
+    }
+
+    if (operation.operationType === 'record_mission_evidence') {
+        const missionId = Number(operation.payload.missionId || context.lastMissionId);
+        if (!Number.isSafeInteger(missionId) || missionId < 1) throw new Error('record_mission_evidence: missionId fehlt.');
+        const mission = await dbGet('SELECT * FROM governed_missions WHERE id = ? AND tenant_id = ?', [missionId, playbook.tenant_id]);
+        if (!mission) throw new Error('record_mission_evidence: Mission wurde nicht gefunden.');
+        if (!['awaiting_evidence', 'awaiting_completion_approval'].includes(mission.status)) {
+            throw new Error('record_mission_evidence: Mission akzeptiert aktuell keine Evidence-Einträge.');
+        }
+        const evidenceType = typeof operation.payload.evidenceType === 'string' ? operation.payload.evidenceType.trim() : '';
+        const summary = typeof operation.payload.summary === 'string' ? operation.payload.summary.trim() : '';
+        if (!/^[a-z0-9][a-z0-9_-]{1,39}$/i.test(evidenceType)) throw new Error('record_mission_evidence: evidenceType ist ungültig.');
+        if (!summary || summary.length > 1000) throw new Error('record_mission_evidence: summary muss 1 bis 1000 Zeichen lang sein.');
+        const payload = normalizeDnaPayload(operation.payload.payload || {});
+        if (payload == null) throw new Error(`record_mission_evidence: payload muss ein JSON-Objekt bis ${MAX_BUSINESS_DNA_BYTES} Bytes sein.`);
+        const inserted = await dbRun(
+            `INSERT INTO mission_evidence_records
+                (mission_id, tenant_id, evidence_type, summary, payload_json, created_by)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+            [mission.id, playbook.tenant_id, evidenceType, summary, JSON.stringify(payload), actor],
+        );
+        await dbRun(
+            `UPDATE governed_missions
+             SET status = 'awaiting_completion_approval',
+                 next_action_type = 'approve_completion',
+                 next_action_status = 'pending',
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = ?`,
+            [mission.id],
+        );
+        context.lastMissionId = mission.id;
+        context.evidenceMissionId = mission.id;
+        context.evidenceRecordId = inserted.lastID;
+        return { missionId: mission.id, evidenceRecordId: inserted.lastID };
+    }
+
+    if (operation.operationType === 'request_integration_outbound_action') {
+        const provider = normalizeIntegrationProvider(operation.payload.provider);
+        const actionType = typeof operation.payload.actionType === 'string' ? operation.payload.actionType.trim().toLowerCase() : '';
+        if (!provider || !actionType) {
+            throw new Error('request_integration_outbound_action: provider und actionType sind erforderlich.');
+        }
+        if (FORBIDDEN_DIRECT_ACTION_TYPES.has(actionType) || actionType.includes('shell') || actionType.includes('browser')) {
+            throw new Error('request_integration_outbound_action: Direkte Shell- oder Browser-Aktionen sind verboten.');
+        }
+        if (!OUTBOUND_ACTION_ALLOWLIST.has(actionType)) {
+            throw new Error('request_integration_outbound_action: actionType ist nicht auf der Allowlist.');
+        }
+        if (['contract', 'payment', 'publishing'].includes(actionType)) {
+            throw new Error(`request_integration_outbound_action: ${actionType} ist in autonomen Playbooks nur mit expliziter Policy zulässig.`);
+        }
+        const policy = await getBusinessOsUserPolicy(playbook.tenant_id, playbook.user_id);
+        if (policy.requireExplicitConsent && operation.payload.consentGranted !== true) {
+            throw new Error('request_integration_outbound_action: Explizite Zustimmung ist erforderlich.');
+        }
+        if (provider === 'outbound_email' && !policy.allowOutboundEmail) {
+            throw new Error('request_integration_outbound_action: Outbound-E-Mail ist für den Benutzer deaktiviert.');
+        }
+        if (actionType === 'contract' && !policy.allowContractActions) throw new Error('request_integration_outbound_action: Vertragsaktionen sind blockiert.');
+        if (actionType === 'payment' && !policy.allowPaymentActions) throw new Error('request_integration_outbound_action: Zahlungsaktionen sind blockiert.');
+        if (actionType === 'publishing' && !policy.allowPublishingActions) throw new Error('request_integration_outbound_action: Publishing ist blockiert.');
+        if (SENSITIVE_OUTBOUND_ACTIONS.has(actionType) && policy.requireSensitiveApproval) {
+            throw new Error('request_integration_outbound_action: Sensitive Aktion benötigt manuelle Admin-Freigabe.');
+        }
+        const connection = await dbGet(
+            `SELECT *
+             FROM integration_connections
+             WHERE tenant_id = ? AND user_id = ? AND provider = ?`,
+            [playbook.tenant_id, playbook.user_id, provider],
+        );
+        if (!connection) throw new Error('request_integration_outbound_action: Integration-Connection fehlt.');
+        const created = await createIntegrationEvent({
+            connection,
+            tenantId: playbook.tenant_id,
+            userId: playbook.user_id,
+            provider,
+            sourceEventId: `playbook-outbound-${randomUUID()}`,
+            eventType: `outbound.${actionType}`,
+            direction: 'outbound',
+            payload: {
+                actionType,
+                consentGranted: operation.payload.consentGranted === true,
+                approvedBy: operation.payload.approvedBy || null,
+                payload: sanitizeMetadata(operation.payload.payload || {}),
+            },
+        });
+        await dbRun(
+            `UPDATE integration_events
+             SET status = 'blocked',
+                 processing_note = ?,
+                 processed_at = CURRENT_TIMESTAMP,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = ?`,
+            ['Automatische Ausführung in Playbooks ist deaktiviert; Aktion bleibt manuell.', created.id],
+        );
+        context.linkedIntegrationEventId = created.id;
+        return { integrationEventId: created.id };
+    }
+
+    throw new Error(`Unbekannte Playbook-Operation: ${operation.operationType}`);
+}
+
+async function runBusinessOsPlaybook(playbookId, triggerType = 'scheduled') {
+    const playbook = await dbGet(
+        `SELECT *
+         FROM business_os_playbooks
+         WHERE id = ?`,
+        [playbookId],
+    );
+    if (!playbook) return { skipped: true, reason: 'Playbook nicht gefunden.' };
+    const operations = normalizePlaybookOperations(parseJsonOrDefault(playbook.operations_json, []));
+    const operatingPlan = await getOperatingPlan(playbook.tenant_id, playbook.user_id);
+    if (triggerType === 'scheduled' && operatingPlan.autonomyLevel === 'manual') {
+        return { skipped: true, reason: 'Autonomie-Level ist manuell.' };
+    }
+    const runInsert = await dbRun(
+        `INSERT INTO business_os_playbook_runs
+            (playbook_id, tenant_id, user_id, trigger_type, status, evidence_required)
+         VALUES (?, ?, ?, ?, 'running', ?)`,
+        [playbook.id, playbook.tenant_id, playbook.user_id, triggerType, playbook.require_evidence ? 1 : 0],
+    );
+    const runId = runInsert.lastID;
+    const nowDate = formatSqliteDate(new Date());
+    const runContext = { outputs: [] };
+    const startedAtMs = Date.now();
+
+    try {
+        if (operatingPlan.status !== 'active') {
+            throw new Error(`Operating Plan ist ${operatingPlan.status}.`);
+        }
+        if (await isBusinessOsEmergencyStopActive(playbook.tenant_id)) {
+            throw new Error('Emergency Stop ist aktiv.');
+        }
+        const todayRuns = await dbGet(
+            `SELECT COUNT(*) AS count
+             FROM business_os_playbook_runs
+             WHERE tenant_id = ? AND user_id = ? AND date(started_at) = date('now')`,
+            [playbook.tenant_id, playbook.user_id],
+        );
+        if (Number(todayRuns?.count || 0) > Number(operatingPlan.perDayRunLimit || 6)) {
+            await dbRun(
+                `UPDATE business_os_playbook_runs
+                 SET status = 'skipped',
+                     run_summary = ?,
+                     details_json = ?,
+                     completed_at = CURRENT_TIMESTAMP,
+                     updated_at = CURRENT_TIMESTAMP
+                 WHERE id = ?`,
+                ['Tageslimit erreicht.', JSON.stringify({ perDayRunLimit: operatingPlan.perDayRunLimit }), runId],
+            );
+            await createPlaybookAlert({
+                tenantId: playbook.tenant_id,
+                userId: playbook.user_id,
+                playbookId: playbook.id,
+                runId,
+                severity: 'warning',
+                message: `Playbook ${playbook.name} wurde wegen Tageslimit übersprungen.`,
+                metadata: { perDayRunLimit: operatingPlan.perDayRunLimit },
+            });
+            return { runId, status: 'skipped' };
+        }
+
+        for (const operation of operations) {
+            const output = await executePlaybookOperation({
+                playbook,
+                operation,
+                context: runContext,
+                actor: `playbook-worker#${playbook.id}`,
+            });
+            runContext.outputs.push({
+                operationType: operation.operationType,
+                label: operation.label,
+                output: sanitizeMetadata(output || {}),
+            });
+        }
+
+        if (playbook.require_evidence && !Number.isSafeInteger(runContext.evidenceRecordId)) {
+            throw new Error('Run ohne Evidence ist nicht zulässig.');
+        }
+
+        const durationMs = Date.now() - startedAtMs;
+        await dbRun(
+            `UPDATE business_os_playbook_runs
+             SET status = 'completed',
+                 action_count = ?,
+                 evidence_satisfied = ?,
+                 evidence_mission_id = ?,
+                 evidence_record_id = ?,
+                 linked_integration_event_id = ?,
+                 linked_outcome_id = ?,
+                 run_summary = ?,
+                 details_json = ?,
+                 completed_at = CURRENT_TIMESTAMP,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = ?`,
+            [
+                operations.length,
+                playbook.require_evidence ? 1 : Number.isSafeInteger(runContext.evidenceRecordId) ? 1 : 0,
+                runContext.evidenceMissionId || runContext.lastMissionId || null,
+                runContext.evidenceRecordId || null,
+                runContext.linkedIntegrationEventId || null,
+                runContext.linkedOutcomeId || null,
+                'Playbook erfolgreich ausgeführt.',
+                JSON.stringify({ outputs: runContext.outputs, durationMs }),
+                runId,
+            ],
+        );
+        await dbRun(
+            `UPDATE business_os_playbooks
+             SET last_run_at = ?,
+                 last_success_at = ?,
+                 next_run_at = ?,
+                 last_error = NULL,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = ?`,
+            [nowDate, nowDate, nextSqliteDateMinutes(playbook.interval_minutes), playbook.id],
+        );
+        return { runId, status: 'completed' };
+    } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        await dbRun(
+            `UPDATE business_os_playbook_runs
+             SET status = CASE
+                    WHEN ? LIKE 'Emergency Stop%' THEN 'stopped'
+                    WHEN ? LIKE 'Operating Plan ist %' THEN 'stopped'
+                    ELSE 'failed'
+                 END,
+                 action_count = ?,
+                 evidence_satisfied = 0,
+                 evidence_mission_id = ?,
+                 evidence_record_id = ?,
+                 linked_integration_event_id = ?,
+                 linked_outcome_id = ?,
+                 run_summary = ?,
+                 details_json = ?,
+                 error_message = ?,
+                 completed_at = CURRENT_TIMESTAMP,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = ?`,
+            [
+                message,
+                message,
+                runContext.outputs.length,
+                runContext.evidenceMissionId || runContext.lastMissionId || null,
+                runContext.evidenceRecordId || null,
+                runContext.linkedIntegrationEventId || null,
+                runContext.linkedOutcomeId || null,
+                'Playbook abgebrochen.',
+                JSON.stringify({ outputs: runContext.outputs }),
+                message.slice(0, 1000),
+                runId,
+            ],
+        );
+        if (playbook.stop_on_failure) {
+            await dbRun(
+                `UPDATE business_os_playbooks
+                 SET status = 'failed',
+                     failure_count = failure_count + 1,
+                     last_error = ?,
+                     last_run_at = ?,
+                     next_run_at = ?,
+                     updated_at = CURRENT_TIMESTAMP
+                 WHERE id = ?`,
+                [message.slice(0, 1000), nowDate, nextSqliteDateMinutes(playbook.interval_minutes), playbook.id],
+            );
+        } else {
+            await dbRun(
+                `UPDATE business_os_playbooks
+                 SET failure_count = failure_count + 1,
+                     last_error = ?,
+                     last_run_at = ?,
+                     next_run_at = ?,
+                     updated_at = CURRENT_TIMESTAMP
+                 WHERE id = ?`,
+                [message.slice(0, 1000), nowDate, nextSqliteDateMinutes(playbook.interval_minutes), playbook.id],
+            );
+        }
+        await createPlaybookAlert({
+            tenantId: playbook.tenant_id,
+            userId: playbook.user_id,
+            playbookId: playbook.id,
+            runId,
+            severity: 'critical',
+            message: `Playbook ${playbook.name} gestoppt: ${message}`,
+            metadata: { triggerType },
+        });
+        await createOptimizationRecommendation({
+            tenantId: playbook.tenant_id,
+            userId: playbook.user_id,
+            playbookId: playbook.id,
+            runId,
+            category: message.includes('Evidence') ? 'evidence' : message.includes('Emergency Stop') ? 'safety' : 'throughput',
+            title: message.includes('Evidence')
+                ? 'Evidence-Gap im Playbook geschlossen'
+                : message.includes('Emergency Stop')
+                    ? 'Emergency-Stop-Playbook-Protokoll verifizieren'
+                    : 'Playbook-Fehlerursache absichern',
+            recommendation: message.includes('Evidence')
+                ? 'Füge zwingend record_mission_evidence + approve_mission_completion in die Operationen ein.'
+                : message.includes('Emergency Stop')
+                    ? 'Emergency Stop aufheben und Freigabeprozess prüfen, bevor das Playbook reaktiviert wird.'
+                    : 'Validiere die Operationen lokal und reduziere riskante Schritte vor erneuter Aktivierung.',
+            expectedImpact: 'Höhere Zuverlässigkeit und weniger Autonomie-Abbrüche.',
+            evidence: { error: message },
+        });
+        throw error;
+    }
+}
+
+async function runDueBusinessOsPlaybooks() {
+    const duePlaybooks = await dbAll(
+        `SELECT id, interval_minutes
+         FROM business_os_playbooks
+         WHERE status = 'active'
+           AND next_run_at <= CURRENT_TIMESTAMP
+         ORDER BY next_run_at ASC
+         LIMIT 12`,
+        [],
+    );
+    for (const candidate of duePlaybooks) {
+        const claimed = await dbRun(
+            `UPDATE business_os_playbooks
+             SET next_run_at = ?,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = ?
+               AND status = 'active'
+               AND next_run_at <= CURRENT_TIMESTAMP`,
+            [nextSqliteDateMinutes(candidate.interval_minutes), candidate.id],
+        );
+        if (claimed.changes !== 1) continue;
+        try {
+            await runBusinessOsPlaybook(candidate.id, 'scheduled');
+        } catch (error) {
+            console.error('[BUSINESS OS PLAYBOOK]', error instanceof Error ? error.message : String(error));
+        }
+    }
+}
+
 async function createIntegrationEvent({
     connection,
     tenantId,
@@ -1537,8 +2375,8 @@ function businessOsAuditMap() {
         {
             capability: 'Governed Autonomy',
             status: 'present',
-            existing: ['src/localTaskExecutor.ts', 'mission_action_approvals', 'governed_missions'],
-            gap: 'Nächste Phase: freigegebene externe Integrationen statt ausschließlich lokaler Aktionen.',
+            existing: ['src/localTaskExecutor.ts', 'mission_action_approvals', 'governed_missions', 'business_os_playbooks', 'business_os_playbook_runs'],
+            gap: 'Keine - Phase 5 ergänzt recurring governed Playbooks inklusive Stop-on-Failure.',
         },
         {
             capability: 'Demand Validation',
@@ -1548,9 +2386,9 @@ function businessOsAuditMap() {
         },
         {
             capability: 'Outcome Analytics',
-            status: 'partial',
-            existing: ['src/server.cjs#/api/funnel/summary', 'src/server.cjs#/api/dashboard-stats'],
-            gap: 'Keine rollup-Metrik über DNA-Version, Mission, Evidence und Completion-Gates.',
+            status: 'present',
+            existing: ['src/server.cjs#/api/funnel/summary', 'src/server.cjs#/api/dashboard-stats', 'business_os_playbook_runs', 'business_os_optimization_recommendations'],
+            gap: 'Keine - Run-Ledger und Recommendations liefern den Closed-Loop-Rollup.',
         },
         {
             capability: 'Command Center',
@@ -1574,7 +2412,7 @@ function businessOsAuditMap() {
             capability: 'Integration Hub',
             status: 'present',
             existing: ['integration_connections', 'integration_events', 'business_os_user_policies'],
-            gap: 'Provider-spezifische bidirektionale Aktionen bleiben aus Sicherheitsgründen manuell freizugeben.',
+            gap: 'Provider-spezifische bidirektionale Aktionen bleiben bewusst manuell freizugeben.',
         },
     ];
 }
@@ -3107,6 +3945,333 @@ app.get('/api/business-os/audit-map', (_req, res) => {
         }
     });
 
+    app.get('/api/business-os/tenants/:tenantId/users/:userId/operating-plan', async (req, res) => {
+        try {
+            const tenantId = normalizeTenantId(req.params.tenantId);
+            const userId = normalizeBusinessOsUserId(req.params.userId);
+            if (!tenantId || !userId) return res.status(400).json({ success: false, error: 'tenantId oder userId ist ungültig.' });
+            const plan = await getOperatingPlan(tenantId, userId);
+            res.json({ success: true, plan });
+        } catch (error) {
+            res.status(500).json({ success: false, error: error.message });
+        }
+    });
+
+    app.put('/api/business-os/tenants/:tenantId/users/:userId/operating-plan', async (req, res) => {
+        if (!isDashboardAuthenticated(req)) {
+            return res.status(403).json({ success: false, error: 'Operating-Plan-Änderungen sind nur im Admin-Bereich verfügbar.' });
+        }
+        try {
+            const tenantId = normalizeTenantId(req.params.tenantId);
+            const userId = normalizeBusinessOsUserId(req.params.userId);
+            if (!tenantId || !userId) return res.status(400).json({ success: false, error: 'tenantId oder userId ist ungültig.' });
+            const goals = normalizeStringList(req.body?.goals, 16, 280);
+            const kpis = normalizeStringList(req.body?.kpis, 16, 280);
+            const constraints = normalizeStringList(req.body?.constraints, 20, 320);
+            const autonomyLevel = typeof req.body?.autonomyLevel === 'string' ? req.body.autonomyLevel.trim() : 'manual';
+            const status = typeof req.body?.status === 'string' ? req.body.status.trim() : 'active';
+            const perDayRunLimit = Number(req.body?.perDayRunLimit);
+            const minimumIntervalMinutes = Number(req.body?.minimumIntervalMinutes);
+            if (!['manual', 'assist', 'autonomous'].includes(autonomyLevel)) {
+                return res.status(400).json({ success: false, error: 'autonomyLevel muss manual, assist oder autonomous sein.' });
+            }
+            if (!['active', 'paused', 'stopped'].includes(status)) {
+                return res.status(400).json({ success: false, error: 'status muss active, paused oder stopped sein.' });
+            }
+            if (!Number.isInteger(perDayRunLimit) || perDayRunLimit < 1 || perDayRunLimit > 96) {
+                return res.status(400).json({ success: false, error: 'perDayRunLimit muss zwischen 1 und 96 liegen.' });
+            }
+            if (!Number.isInteger(minimumIntervalMinutes) || minimumIntervalMinutes < 5 || minimumIntervalMinutes > 10_080) {
+                return res.status(400).json({ success: false, error: 'minimumIntervalMinutes muss zwischen 5 und 10080 liegen.' });
+            }
+            const updatedBy = (req.dashboardActor || DASHBOARD_USERNAME || 'admin').slice(0, 120);
+            await dbRun(
+                `INSERT INTO business_os_operating_plans
+                    (tenant_id, user_id, goals_json, kpis_json, constraints_json, autonomy_level, per_day_run_limit, minimum_interval_minutes, status, updated_by, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                 ON CONFLICT(tenant_id, user_id)
+                 DO UPDATE SET
+                    goals_json = excluded.goals_json,
+                    kpis_json = excluded.kpis_json,
+                    constraints_json = excluded.constraints_json,
+                    autonomy_level = excluded.autonomy_level,
+                    per_day_run_limit = excluded.per_day_run_limit,
+                    minimum_interval_minutes = excluded.minimum_interval_minutes,
+                    status = excluded.status,
+                    updated_by = excluded.updated_by,
+                    updated_at = CURRENT_TIMESTAMP`,
+                [
+                    tenantId,
+                    userId,
+                    JSON.stringify(goals),
+                    JSON.stringify(kpis),
+                    JSON.stringify(constraints),
+                    autonomyLevel,
+                    perDayRunLimit,
+                    minimumIntervalMinutes,
+                    status,
+                    updatedBy,
+                ],
+            );
+            const plan = await getOperatingPlan(tenantId, userId);
+            res.status(201).json({ success: true, plan });
+        } catch (error) {
+            res.status(500).json({ success: false, error: error.message });
+        }
+    });
+
+    app.get('/api/business-os/tenants/:tenantId/users/:userId/playbooks', async (req, res) => {
+        try {
+            const tenantId = normalizeTenantId(req.params.tenantId);
+            const userId = normalizeBusinessOsUserId(req.params.userId);
+            if (!tenantId || !userId) return res.status(400).json({ success: false, error: 'tenantId oder userId ist ungültig.' });
+            const playbooks = await dbAll(
+                `SELECT *
+                 FROM business_os_playbooks
+                 WHERE tenant_id = ? AND user_id = ?
+                 ORDER BY id DESC
+                 LIMIT 100`,
+                [tenantId, userId],
+            );
+            const runs = await dbAll(
+                `SELECT *
+                 FROM business_os_playbook_runs
+                 WHERE tenant_id = ? AND user_id = ?
+                 ORDER BY id DESC
+                 LIMIT 50`,
+                [tenantId, userId],
+            );
+            const recommendations = await dbAll(
+                `SELECT *
+                 FROM business_os_optimization_recommendations
+                 WHERE tenant_id = ? AND user_id = ?
+                 ORDER BY id DESC
+                 LIMIT 30`,
+                [tenantId, userId],
+            );
+            const alerts = await dbAll(
+                `SELECT *
+                 FROM business_os_playbook_alerts
+                 WHERE tenant_id = ? AND user_id = ?
+                 ORDER BY id DESC
+                 LIMIT 30`,
+                [tenantId, userId],
+            );
+            res.json({
+                success: true,
+                playbooks: playbooks.map(mapPlaybook),
+                runs: runs.map(mapPlaybookRun),
+                recommendations: recommendations.map(mapOptimizationRecommendation),
+                alerts: alerts.map((row) => ({
+                    id: row.id,
+                    tenantId: row.tenant_id,
+                    userId: row.user_id,
+                    playbookId: row.playbook_id,
+                    runId: row.run_id,
+                    severity: row.severity,
+                    message: row.message,
+                    status: row.status,
+                    metadata: parseJsonOrDefault(row.metadata_json, {}),
+                    createdAt: row.created_at,
+                    acknowledgedAt: row.acknowledged_at,
+                })),
+            });
+        } catch (error) {
+            res.status(500).json({ success: false, error: error.message });
+        }
+    });
+
+    app.post('/api/business-os/tenants/:tenantId/users/:userId/playbooks', async (req, res) => {
+        if (!isDashboardAuthenticated(req)) {
+            return res.status(403).json({ success: false, error: 'Playbook-Änderungen sind nur im Admin-Bereich verfügbar.' });
+        }
+        try {
+            const tenantId = normalizeTenantId(req.params.tenantId);
+            const userId = normalizeBusinessOsUserId(req.params.userId);
+            if (!tenantId || !userId) return res.status(400).json({ success: false, error: 'tenantId oder userId ist ungültig.' });
+            const plan = await getOperatingPlan(tenantId, userId);
+            const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+            const description = typeof req.body?.description === 'string' ? req.body.description.trim() : '';
+            const intervalMinutesInput = Number(req.body?.intervalMinutes);
+            const intervalMinutes = Math.max(
+                Number(plan.minimumIntervalMinutes || 60),
+                Number.isInteger(intervalMinutesInput) ? intervalMinutesInput : Number(plan.minimumIntervalMinutes || 60),
+            );
+            if (!name || name.length > 180) return res.status(400).json({ success: false, error: 'name muss 1 bis 180 Zeichen lang sein.' });
+            if (description.length > 1200) return res.status(400).json({ success: false, error: 'description darf maximal 1200 Zeichen lang sein.' });
+            if (!Number.isInteger(intervalMinutes) || intervalMinutes < 5 || intervalMinutes > 10_080) {
+                return res.status(400).json({ success: false, error: 'intervalMinutes muss zwischen 5 und 10080 liegen.' });
+            }
+            const operations = normalizePlaybookOperations(req.body?.operations);
+            const createdBy = (req.dashboardActor || DASHBOARD_USERNAME || 'admin').slice(0, 120);
+            const inserted = await dbRun(
+                `INSERT INTO business_os_playbooks
+                    (tenant_id, user_id, operating_plan_tenant_id, operating_plan_user_id, name, description, status, governed, stop_on_failure, require_evidence, interval_minutes, operations_json, next_run_at, created_by)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
+                [
+                    tenantId,
+                    userId,
+                    tenantId,
+                    userId,
+                    name,
+                    description,
+                    req.body?.status === 'paused' ? 'paused' : 'active',
+                    req.body?.stopOnFailure === false ? 0 : 1,
+                    req.body?.requireEvidence === false ? 0 : 1,
+                    intervalMinutes,
+                    JSON.stringify(operations),
+                    nextSqliteDateMinutes(intervalMinutes),
+                    createdBy,
+                ],
+            );
+            const playbook = await dbGet('SELECT * FROM business_os_playbooks WHERE id = ?', [inserted.lastID]);
+            res.status(201).json({ success: true, playbook: mapPlaybook(playbook) });
+        } catch (error) {
+            if (String(error.message || '').includes('operations muss')) {
+                return res.status(400).json({ success: false, error: error.message });
+            }
+            res.status(500).json({ success: false, error: error.message });
+        }
+    });
+
+    app.post('/api/business-os/playbooks/:id/status', async (req, res) => {
+        if (!isDashboardAuthenticated(req)) {
+            return res.status(403).json({ success: false, error: 'Playbook-Status ist nur im Admin-Bereich änderbar.' });
+        }
+        try {
+            const playbookId = Number(req.params.id);
+            if (!Number.isSafeInteger(playbookId) || playbookId < 1) {
+                return res.status(400).json({ success: false, error: 'Ungültige Playbook-ID.' });
+            }
+            const status = typeof req.body?.status === 'string' ? req.body.status.trim() : '';
+            if (!['active', 'paused', 'stopped'].includes(status)) {
+                return res.status(400).json({ success: false, error: 'status muss active, paused oder stopped sein.' });
+            }
+            const updated = await dbRun(
+                `UPDATE business_os_playbooks
+                 SET status = ?,
+                     last_error = CASE WHEN ? = 'active' THEN NULL ELSE last_error END,
+                     next_run_at = CASE WHEN ? = 'active' THEN ? ELSE next_run_at END,
+                     updated_at = CURRENT_TIMESTAMP
+                 WHERE id = ?`,
+                [status, status, status, nextSqliteDateMinutes(1), playbookId],
+            );
+            if (updated.changes !== 1) return res.status(404).json({ success: false, error: 'Playbook wurde nicht gefunden.' });
+            const playbook = await dbGet('SELECT * FROM business_os_playbooks WHERE id = ?', [playbookId]);
+            res.json({ success: true, playbook: mapPlaybook(playbook) });
+        } catch (error) {
+            res.status(500).json({ success: false, error: error.message });
+        }
+    });
+
+    app.post('/api/business-os/playbooks/:id/run', async (req, res) => {
+        if (!isDashboardAuthenticated(req)) {
+            return res.status(403).json({ success: false, error: 'Manuelle Playbook-Runs sind nur im Admin-Bereich verfügbar.' });
+        }
+        try {
+            const playbookId = Number(req.params.id);
+            if (!Number.isSafeInteger(playbookId) || playbookId < 1) {
+                return res.status(400).json({ success: false, error: 'Ungültige Playbook-ID.' });
+            }
+            const playbook = await dbGet('SELECT * FROM business_os_playbooks WHERE id = ?', [playbookId]);
+            if (!playbook) return res.status(404).json({ success: false, error: 'Playbook wurde nicht gefunden.' });
+            if (playbook.status === 'stopped') {
+                return res.status(409).json({ success: false, error: 'Gestoppte Playbooks müssen zuerst reaktiviert werden.' });
+            }
+            const result = await runBusinessOsPlaybook(playbookId, 'manual');
+            const run = result.runId
+                ? await dbGet('SELECT * FROM business_os_playbook_runs WHERE id = ?', [result.runId])
+                : null;
+            res.status(201).json({
+                success: true,
+                result: {
+                    ...result,
+                    run: run ? mapPlaybookRun(run) : null,
+                },
+            });
+        } catch (error) {
+            res.status(500).json({ success: false, error: error.message });
+        }
+    });
+
+    app.post('/api/business-os/playbook-alerts/:id/ack', async (req, res) => {
+        if (!isDashboardAuthenticated(req)) {
+            return res.status(403).json({ success: false, error: 'Alert-Acknowledge ist nur im Admin-Bereich verfügbar.' });
+        }
+        try {
+            const alertId = Number(req.params.id);
+            if (!Number.isSafeInteger(alertId) || alertId < 1) {
+                return res.status(400).json({ success: false, error: 'Ungültige Alert-ID.' });
+            }
+            const updated = await dbRun(
+                `UPDATE business_os_playbook_alerts
+                 SET status = 'acknowledged',
+                     acknowledged_at = CURRENT_TIMESTAMP
+                 WHERE id = ? AND status = 'open'`,
+                [alertId],
+            );
+            if (updated.changes !== 1) return res.status(404).json({ success: false, error: 'Alert wurde nicht gefunden oder ist bereits bestätigt.' });
+            res.json({ success: true, alertId, status: 'acknowledged' });
+        } catch (error) {
+            res.status(500).json({ success: false, error: error.message });
+        }
+    });
+
+    app.get('/api/business-os/tenants/:tenantId/users/:userId/playbooks/analytics', async (req, res) => {
+        try {
+            const tenantId = normalizeTenantId(req.params.tenantId);
+            const userId = normalizeBusinessOsUserId(req.params.userId);
+            if (!tenantId || !userId) return res.status(400).json({ success: false, error: 'tenantId oder userId ist ungültig.' });
+            const runSummary = await dbGet(
+                `SELECT COUNT(*) AS total_runs,
+                        SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed_runs,
+                        SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed_runs,
+                        SUM(CASE WHEN status = 'stopped' THEN 1 ELSE 0 END) AS stopped_runs,
+                        SUM(CASE WHEN evidence_satisfied = 1 THEN 1 ELSE 0 END) AS evidence_runs
+                 FROM business_os_playbook_runs
+                 WHERE tenant_id = ? AND user_id = ?`,
+                [tenantId, userId],
+            );
+            const topFailures = await dbAll(
+                `SELECT error_message, COUNT(*) AS count
+                 FROM business_os_playbook_runs
+                 WHERE tenant_id = ? AND user_id = ? AND status IN ('failed', 'stopped') AND error_message IS NOT NULL
+                 GROUP BY error_message
+                 ORDER BY count DESC
+                 LIMIT 5`,
+                [tenantId, userId],
+            );
+            const recommendations = await dbAll(
+                `SELECT *
+                 FROM business_os_optimization_recommendations
+                 WHERE tenant_id = ? AND user_id = ? AND status = 'open'
+                 ORDER BY id DESC
+                 LIMIT 10`,
+                [tenantId, userId],
+            );
+            res.json({
+                success: true,
+                schemaMigrationVersion: BUSINESS_OS_SCHEMA_VERSION,
+                summary: {
+                    totalRuns: Number(runSummary?.total_runs || 0),
+                    completedRuns: Number(runSummary?.completed_runs || 0),
+                    failedRuns: Number(runSummary?.failed_runs || 0),
+                    stoppedRuns: Number(runSummary?.stopped_runs || 0),
+                    evidenceCoverage: Number(runSummary?.total_runs || 0) > 0
+                        ? Number(((Number(runSummary?.evidence_runs || 0) / Number(runSummary.total_runs)) * 100).toFixed(2))
+                        : 0,
+                },
+                topFailures: topFailures.map((item) => ({
+                    errorMessage: item.error_message,
+                    count: Number(item.count || 0),
+                })),
+                recommendations: recommendations.map(mapOptimizationRecommendation),
+            });
+        } catch (error) {
+            res.status(500).json({ success: false, error: error.message });
+        }
+    });
+
     app.get('/api/business-os/tenants/:tenantId/users/:userId/integrations/connections', async (req, res) => {
         try {
             const tenantId = normalizeTenantId(req.params.tenantId);
@@ -3121,8 +4286,8 @@ app.get('/api/business-os/audit-map', (_req, res) => {
             );
             res.json({
                 success: true,
-                migrationVersion: BUSINESS_OS_PHASE4_MIGRATION_VERSION,
-                schemaMigrationVersion: BUSINESS_OS_PHASE4_MIGRATION_VERSION,
+                migrationVersion: BUSINESS_OS_SCHEMA_VERSION,
+                schemaMigrationVersion: BUSINESS_OS_SCHEMA_VERSION,
                 connections: rows.map(mapIntegrationConnection),
             });
         } catch (error) {
@@ -3315,7 +4480,7 @@ app.get('/api/business-os/audit-map', (_req, res) => {
             res.json({
                 success: true,
                 tenantId,
-                schemaMigrationVersion: BUSINESS_OS_PHASE4_MIGRATION_VERSION,
+                schemaMigrationVersion: BUSINESS_OS_SCHEMA_VERSION,
                 adapters: {
                     generic_webhook: { supported: true, configured: true },
                     stripe: { supported: true, configured: Boolean(stripe) && /^whsec_[A-Za-z0-9]+$/.test(process.env.STRIPE_WEBHOOK_SECRET || '') },
@@ -3353,6 +4518,15 @@ app.get('/api/business-os/audit-map', (_req, res) => {
             const actionType = typeof req.body?.actionType === 'string' ? req.body.actionType.trim().toLowerCase() : '';
             if (!provider) return res.status(400).json({ success: false, error: 'provider ist ungültig.' });
             if (!actionType) return res.status(400).json({ success: false, error: 'actionType ist erforderlich.' });
+            if (FORBIDDEN_DIRECT_ACTION_TYPES.has(actionType) || actionType.includes('shell') || actionType.includes('browser')) {
+                return res.status(400).json({ success: false, error: 'Direkte Shell- oder Browser-Aktionen sind nicht zulässig.' });
+            }
+            if (!OUTBOUND_ACTION_ALLOWLIST.has(actionType)) {
+                return res.status(400).json({ success: false, error: `actionType muss in der Allowlist sein: ${Array.from(OUTBOUND_ACTION_ALLOWLIST).join(', ')}` });
+            }
+            if (await isBusinessOsEmergencyStopActive(tenantId)) {
+                return res.status(409).json({ success: false, error: 'Emergency Stop ist aktiv; Outbound-Aktionen sind blockiert.' });
+            }
             const policy = await getBusinessOsUserPolicy(tenantId, userId);
             if (policy.requireExplicitConsent && req.body?.consentGranted !== true) {
                 return res.status(409).json({ success: false, error: 'Explizite Zustimmung ist erforderlich.' });
@@ -4030,11 +5204,18 @@ async function dispatchAutonomousMarketing() {
 
 const dispatchRetryTimer = setInterval(() => { void retryPendingMissions(); void dispatchAutonomousMarketing().catch(error => console.error('[OWNER MARKETING]', error.message)); }, DISPATCH_RETRY_INTERVAL_MS);
 dispatchRetryTimer.unref();
+const playbookSchedulerTimer = setInterval(() => {
+    void runDueBusinessOsPlaybooks().catch((error) => {
+        console.error('[BUSINESS OS PLAYBOOK]', error instanceof Error ? error.message : String(error));
+    });
+}, PLAYBOOK_SCHEDULER_INTERVAL_MS);
+playbookSchedulerTimer.unref();
 
 function shutdown() {
     if (shuttingDown) return;
     shuttingDown = true;
     clearInterval(dispatchRetryTimer);
+    clearInterval(playbookSchedulerTimer);
     clearTimeout(runnerRestartTimer);
     const closeServer = () => server.close(() => db.close());
     if (!runnerProcess) {
