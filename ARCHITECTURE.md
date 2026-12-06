@@ -49,3 +49,24 @@ Der aktive Guardrail `INFRASTRUCTURE_READY` sperrt Runner-Ausführung zentral, s
   - Owner-Policy kann in einem freigegebenen Rahmen autonome Marketing-Ausführung erlauben (Kanäle, Budgets, Consent, Allowlist, Emergency Stop).
   - Tenant-Policy bleibt separat (manual/approval/autonomous) ohne privilegierten Owner-Bypass.
 - Selbstoptimierung läuft nur über Proposal → Test → Approval → Apply (`/api/growth/optimization/proposals*`), nicht als unbeaufsichtigte Code-Selbstmodifikation.
+
+## Autonomous Business OS: Bestand und Phase-1-Vertikalschnitt
+
+Die neue Phase nutzt den bestehenden Node/SQLite-Stack und erweitert ihn; es wird weder Next.js noch PostgreSQL als Voraussetzung eingeführt.
+
+- **Business DNA:** versionierte, tenant-isolierte Unternehmensprofile mit Geschäftsziel, Angebot, Kunden, Prozessen und Regeln in der internen SQLite-Datenbank.
+- **Evidence Engine:** Missionen können erst als abgeschlossen gelten, wenn eine Ergebnisakte mit Typ, Zusammenfassung, Payload und Zeitstempel vorliegt und die Abschlussfreigabe erteilt ist.
+- **Governed Autonomy:** Business-OS-Missionen nutzen eine eng begrenzte `/local`-Allowlist sowie getrennte Ausführungs- und Abschlussfreigaben; Budget-, Not-Aus- und bestehende Tenant-Policy bleiben für externe Aktionen verbindlich.
+- **Demand Validation:** sichere lokale Entwurfsaufgaben erzeugen reproduzierbare Validierungsartefakte; externe Nachfrage- oder Kontaktaktionen bleiben gesperrt, bis sie freigegeben sind.
+- **Outcome Analytics:** Missionen, Status, Nachweise und verifizierte Umsätze bleiben in prüfbaren Tabellen verknüpft; Monetarisierung setzt weiterhin externe Stripe-/CRM-Nachweise voraus.
+- **Command Center / Orchestrator:** bestehende Missions- und Agentenoberfläche erhält den reproduzierbaren Ablauf Ziel → Plan → sichere Ausführung → Evidence → nächste Freigabe.
+- **Agent Teams / Integration Hub:** vorhandene Ideen-, Venture-, Social-, Workflow- und Payment-Agenten werden als Werkzeuge wiederverwendet statt dupliziert.
+
+Vertikaler Phase-1-Prototyp: ein Testunternehmen kann per API gebootstrapped, eine Business-DNA-Version angelegt, eine Demand-Validation-Mission geplant und nur nach separater Ausführungsfreigabe lokal verarbeitet werden. Danach erzwingt das System Evidence und eine weitere Abschlussfreigabe. Der Ablauf ist durch `test/businessOs.integration.test.cjs` reproduzierbar.
+
+Nächste Roadmap-Punkte:
+1. Business-DNA im Portal-Benutzerkonto produktiv zugänglich machen und Versionen vergleichen.
+2. Branche-/Rollenmodelle für Missionen und Evidence-Schemata ergänzen.
+3. Nachweise mit extern bestätigten Umsatz- und CRM-Ereignissen verknüpfen.
+4. Genehmigte externe Tools über den vorhandenen Integration Hub statt freie Shell-/Browser-Aufrufe anbinden.
+5. Erst nach gemessener Last und Produkt-Markt-Fit eine SQLite-Migration oder Workflow-Engine bewerten.
