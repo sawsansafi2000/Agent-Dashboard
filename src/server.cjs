@@ -1493,7 +1493,12 @@ app.post('/api/marketing/autonomous-draft', (req, res) => {
                 kernel.generateMarketingDraft({ platform, industry, offer, audience }, (draftError, queueId) => {
                     if (draftError) return res.status(500).json({ success: false, error: draftError.message });
                     const contentForPolicy = `${industry} ${offer} ${audience}`;
-                    const policyViolation = violatesPolicy(contentForPolicy, ownerAutonomousAllowed ? ownerPolicy : tenantPolicy);
+                    const activePolicy = ownerAutonomousAllowed ? ownerPolicy : tenantPolicy;
+                    const platformAllowed = !Array.isArray(activePolicy.allowlist) || !activePolicy.allowlist.length
+                        || activePolicy.allowlist.map(value => String(value).toLowerCase()).includes(String(platform).toLowerCase());
+                    const policyViolation = !platformAllowed
+                        ? `Plattform ${platform} ist nicht in der Allowlist.`
+                        : violatesPolicy(contentForPolicy, activePolicy);
                     const requireApproval = ownerAutonomousAllowed
                         ? Boolean(ownerPolicy.requirePostApproval) || Boolean(policyViolation)
                         : tenantPolicy.mode !== 'autonomous' || Boolean(tenantPolicy.requirePostApproval) || Boolean(policyViolation);
@@ -1598,7 +1603,7 @@ app.post('/api/marketing/schedule/:queueId/reject', (req, res) => {
     );
 });
 
-app.post('/api/marketing/schedule/:queueId/dispatch', (req, res) => {
+app.post('/api/marketing/schedule/:queueId/dispatch', async (req, res) => {
     if (!isDashboardAuthenticated(req)) {
         return res.status(403).json({ success: false, error: 'Dispatch ist nur im Admin-Bereich möglich.' });
     }
@@ -1611,29 +1616,40 @@ app.post('/api/marketing/schedule/:queueId/dispatch', (req, res) => {
             return res.status(409).json({ success: false, error: 'Emergency Stop aktiv: kein Dispatch möglich.' });
         }
         db.get(
-            `SELECT * FROM marketing_publication_schedule WHERE queue_id = ?`,
+            `SELECT schedule.*, queue.content, queue.platform
+             FROM marketing_publication_schedule AS schedule
+             JOIN pending_marketing_queue AS queue ON queue.id = schedule.queue_id
+             WHERE schedule.queue_id = ?`,
             [queueId],
-            (lookupError, item) => {
+            async (lookupError, item) => {
                 if (lookupError) return res.status(500).json({ success: false, error: lookupError.message });
                 if (!item) return res.status(404).json({ success: false, error: 'Eintrag nicht gefunden.' });
-                if (item.approval_status !== 'approved') {
-                    return res.status(409).json({ success: false, error: 'Nur freigegebene Einträge dürfen dispatcht werden.' });
+                if (item.approval_status !== 'approved') return res.status(409).json({ success: false, error: 'Nur freigegebene Einträge dürfen dispatcht werden.' });
+                if (item.scheduled_for && Date.parse(item.scheduled_for) > Date.now()) return res.status(409).json({ success: false, error: 'Geplanter Zeitpunkt noch nicht erreicht.' });
+                try {
+                    const internalToken = String(process.env.INTERNAL_AGENT_API_TOKEN || '');
+                    if (!internalToken) return res.status(503).json({ success: false, error: 'Interner Publishing-Connector ist nicht konfiguriert.' });
+                    const response = await fetch('http://portal:3200/internal/social/owner-publish', {
+                        method: 'POST',
+                        headers: { 'content-type': 'application/json', 'x-internal-agent-token': internalToken },
+                        body: JSON.stringify({ platform: item.platform, content: item.content, scheduledAt: item.scheduled_for }),
+                        signal: AbortSignal.timeout(30_000),
+                    });
+                    const result = await response.json().catch(() => ({}));
+                    if (!response.ok) return res.status(502).json({ success: false, error: result.error || 'Publishing-Connector fehlgeschlagen.' });
+                    db.run(
+                        `UPDATE marketing_publication_schedule
+                         SET publish_status = 'dispatched', updated_at = CURRENT_TIMESTAMP, publish_note = ?
+                         WHERE queue_id = ?`,
+                        [`Portal-Post ${result.postId || ''} wurde zur Veröffentlichung übergeben.`, queueId],
+                        (updateError) => {
+                            if (updateError) return res.status(500).json({ success: false, error: updateError.message });
+                            db.run('UPDATE pending_marketing_queue SET status = ? WHERE id = ?', ['dispatched', queueId], () => res.json({ success: true, portalPostId: result.postId }));
+                        }
+                    );
+                } catch (error) {
+                    res.status(502).json({ success: false, error: `Publishing-Connector nicht erreichbar: ${error.message}` });
                 }
-                if (item.scheduled_for && Date.parse(item.scheduled_for) > Date.now()) {
-                    return res.status(409).json({ success: false, error: 'Geplanter Zeitpunkt noch nicht erreicht.' });
-                }
-                db.run(
-                    `UPDATE marketing_publication_schedule
-                     SET publish_status = 'dispatched', updated_at = CURRENT_TIMESTAMP, publish_note = ?
-                     WHERE queue_id = ?`,
-                    ['Dispatch ausgelöst; externe Veröffentlichung bleibt durch Integrations- und Policy-Guardrails gesteuert.', queueId],
-                    (updateError) => {
-                        if (updateError) return res.status(500).json({ success: false, error: updateError.message });
-                        db.run('UPDATE pending_marketing_queue SET status = ? WHERE id = ?', ['dispatched', queueId], () => {
-                            res.json({ success: true });
-                        });
-                    }
-                );
             }
         );
     });
@@ -2357,7 +2373,64 @@ const server = app.listen(PORT, '0.0.0.0', () => {
     startRunnerProcess();
 });
 
-const dispatchRetryTimer = setInterval(() => { void retryPendingMissions(); }, DISPATCH_RETRY_INTERVAL_MS);
+async function dispatchAutonomousMarketing() {
+    const owner = await new Promise((resolve, reject) => getOwnerAutonomyPolicy((error, row) => error ? reject(error) : resolve(effectivePolicy(row, null))));
+    if (!owner || owner.mode !== 'autonomous' || owner.emergencyStop || !owner.allowExternalContact) return;
+    const campaign = owner.metadataJson?.campaign;
+    if (campaign?.autoGenerate === true && campaign?.industry && campaign?.offer && campaign?.audience) {
+        const recentCount = await new Promise((resolve, reject) => db.get(
+            `SELECT COUNT(*) AS count FROM pending_marketing_queue WHERE created_at >= datetime('now', '-18 hours')`,
+            [],
+            (error, row) => error ? reject(error) : resolve(Number(row?.count || 0)),
+        ));
+        if (!recentCount) {
+            const platforms = Array.isArray(campaign.platforms) && campaign.platforms.length ? campaign.platforms.slice(0, 4) : ['facebook', 'instagram'];
+            const response = await fetch('http://127.0.0.1:3000/api/marketing/autonomous-draft', {
+                method: 'POST', headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ industry: campaign.industry, offer: campaign.offer, audience: campaign.audience, tenantId: 'owner', platforms }),
+                signal: AbortSignal.timeout(30_000),
+            });
+            if (!response.ok) throw new Error(`Autonome Entwurfsplanung fehlgeschlagen: HTTP ${response.status}`);
+        }
+    }
+    const rows = await new Promise((resolve, reject) => db.all(
+        `SELECT schedule.queue_id, schedule.platform, schedule.scheduled_for, queue.content
+         FROM marketing_publication_schedule AS schedule
+         JOIN pending_marketing_queue AS queue ON queue.id = schedule.queue_id
+         WHERE schedule.publish_status = 'ready_for_dispatch'
+           AND schedule.approval_status = 'approved'
+           AND schedule.approved_by = 'owner-standing-policy'
+           AND (schedule.scheduled_for IS NULL OR schedule.scheduled_for <= CURRENT_TIMESTAMP)
+         ORDER BY schedule.id LIMIT 10`,
+        [],
+        (error, items) => error ? reject(error) : resolve(items),
+    ));
+    for (const item of rows) {
+        try {
+            const response = await fetch('http://portal:3200/internal/social/owner-publish', {
+                method: 'POST', headers: { 'content-type': 'application/json', 'x-internal-agent-token': process.env.INTERNAL_AGENT_API_TOKEN || '' },
+                body: JSON.stringify({ platform: item.platform, content: item.content, scheduledAt: item.scheduled_for }),
+                signal: AbortSignal.timeout(30_000),
+            });
+            const result = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
+            await new Promise((resolve, reject) => db.run(
+                `UPDATE marketing_publication_schedule SET publish_status = 'dispatched', publish_note = ?, updated_at = CURRENT_TIMESTAMP WHERE queue_id = ?`,
+                [`Automatisch über Betreiber-Policy an Portal-Post ${result.postId || ''} übergeben.`, item.queue_id],
+                error => error ? reject(error) : resolve(),
+            ));
+            await new Promise((resolve, reject) => db.run('UPDATE pending_marketing_queue SET status = ? WHERE id = ?', ['dispatched', item.queue_id], error => error ? reject(error) : resolve()));
+        } catch (error) {
+            await new Promise(resolve => db.run(
+                `UPDATE marketing_publication_schedule SET publish_note = ?, updated_at = CURRENT_TIMESTAMP WHERE queue_id = ?`,
+                [String(error.message).slice(0, 1000), item.queue_id],
+                () => resolve(),
+            ));
+        }
+    }
+}
+
+const dispatchRetryTimer = setInterval(() => { void retryPendingMissions(); void dispatchAutonomousMarketing().catch(error => console.error('[OWNER MARKETING]', error.message)); }, DISPATCH_RETRY_INTERVAL_MS);
 dispatchRetryTimer.unref();
 
 function shutdown() {

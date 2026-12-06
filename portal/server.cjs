@@ -4452,6 +4452,38 @@ app.post('/api/social/posts/:id/approve', requireUser, async (req, res, next) =>
     } catch (error) { next(error); }
 });
 
+app.post('/internal/social/owner-publish', async (req, res, next) => {
+    try {
+        const expectedToken = String(process.env.INTERNAL_AGENT_API_TOKEN || '');
+        const receivedToken = String(req.get('x-internal-agent-token') || '');
+        if (!expectedToken || receivedToken !== expectedToken) return res.status(403).json({ error: 'Interne Veröffentlichung ist nicht autorisiert.' });
+        if (process.env.SOCIAL_PUBLISHING_ENABLED !== 'true') return res.status(409).json({ error: 'Social Publishing ist derzeit deaktiviert.' });
+        const platform = String(req.body?.platform || '').toLowerCase();
+        const content = String(req.body?.content || '').trim();
+        if (!socialAutomation.platforms.has(platform) || !content || content.length > 5000) return res.status(400).json({ error: 'Ungültige Plattform oder Beitragstext.' });
+        const configuredOwnerId = Number(process.env.PORTAL_SOCIAL_OWNER_USER_ID || 0);
+        const query = `SELECT a.*, u.id AS owner_user_id FROM portal_social_accounts a JOIN portal_users u ON u.id = a.user_id
+             WHERE a.platform = ? AND a.status = 'active' ${configuredOwnerId ? 'AND a.user_id = ?' : ''}
+             ORDER BY a.updated_at DESC`;
+        const candidates = configuredOwnerId
+            ? await all(query, platform, configuredOwnerId)
+            : await all(query, platform);
+        const account = configuredOwnerId ? candidates[0] : candidates.length === 1 ? candidates[0] : null;
+        if (!account) return res.status(409).json({ error: 'Für die automatische Veröffentlichung wurde kein eindeutiges aktives Betreiberkonto gefunden.' });
+        const scheduledAt = req.body?.scheduledAt ? Date.parse(req.body.scheduledAt) : Date.now();
+        if (!Number.isFinite(scheduledAt)) return res.status(400).json({ error: 'Ungültiger Veröffentlichungszeitpunkt.' });
+        const now = Date.now();
+        const result = await run(
+            `INSERT INTO portal_social_posts(user_id, account_id, clip_id, title, content, status, scheduled_at, approved_at, created_at, updated_at)
+             VALUES (?, ?, NULL, ?, ?, 'approved', ?, ?, ?, ?)`,
+            account.owner_user_id, account.id, String(req.body?.title || content).slice(0, 120), content, scheduledAt, now, now, now,
+        );
+        await auditAccountEvent(account.owner_user_id, 'social_post.owner_automation_approved', { postId: Number(result.lastID), platform });
+        if (scheduledAt <= now) setImmediate(publishDueSocialPosts);
+        res.status(201).json({ postId: Number(result.lastID), status: scheduledAt <= now ? 'queued_for_publishing' : 'scheduled' });
+    } catch (error) { next(error); }
+});
+
 async function publishDueSocialPosts() {
     if (process.env.SOCIAL_PUBLISHING_ENABLED !== 'true') return;
     const posts = await all(`SELECT p.*, a.platform, a.provider_account_id, a.token_ciphertext, a.expires_at, a.status AS account_status, c.file_path AS clip_path, c.public_token FROM portal_social_posts p JOIN portal_social_accounts a ON a.id = p.account_id LEFT JOIN portal_social_clips c ON c.id = p.clip_id WHERE p.status = 'approved' AND (p.scheduled_at IS NULL OR p.scheduled_at <= ?) AND a.status = 'active' LIMIT 10`, Date.now());
