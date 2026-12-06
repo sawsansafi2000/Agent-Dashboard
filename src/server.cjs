@@ -21,6 +21,7 @@ const {
 const { executeCodingTask, executeAutonomously } = require('./codingAgent.cjs');
 const { rollbackPromotion } = require('./gitCodingWorkspace.cjs');
 const { systemReadiness } = require('./systemReadiness.cjs');
+const { parseLocalTaskCommand, executeLocalTaskCommand, LocalTaskInputError } = require('./localTaskExecutor.cjs');
 const {
     funnelEvents,
     isValidFunnelEvent,
@@ -58,6 +59,7 @@ const TASK_API_PORT = Number.parseInt(process.env.INTERNAL_AGENT_API_PORT || '31
 const TASK_API_URL = `http://127.0.0.1:${TASK_API_PORT}`;
 const MAX_DISPATCH_RETRY_MS = 5 * 60 * 1000;
 const DISPATCH_RETRY_INTERVAL_MS = 10 * 1000;
+const MAX_BUSINESS_DNA_BYTES = 48_000;
 let runnerProcess = null;
 let runnerRestartTimer = null;
 let runnerRestartCount = 0;
@@ -616,6 +618,66 @@ db.serialize(() => {
         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
         updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
     )`);
+    db.run(`CREATE TABLE IF NOT EXISTS business_dna_versions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        tenant_id TEXT NOT NULL,
+        version_number INTEGER NOT NULL,
+        label TEXT NOT NULL,
+        dna_json TEXT NOT NULL,
+        created_by TEXT NOT NULL DEFAULT 'system',
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE (tenant_id, version_number)
+    )`);
+    db.run('CREATE INDEX IF NOT EXISTS business_dna_tenant_created ON business_dna_versions(tenant_id, created_at DESC)');
+
+    db.run(`CREATE TABLE IF NOT EXISTS governed_missions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        tenant_id TEXT NOT NULL,
+        business_dna_version_id INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        objective TEXT NOT NULL,
+        safe_task_command TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending_approval'
+            CHECK (status IN ('pending_approval', 'approved_for_execution', 'running', 'awaiting_evidence', 'awaiting_completion_approval', 'completed', 'failed', 'rejected')),
+        next_action_type TEXT NOT NULL DEFAULT 'approve_execution'
+            CHECK (next_action_type IN ('approve_execution', 'record_evidence', 'approve_completion', 'none')),
+        next_action_status TEXT NOT NULL DEFAULT 'pending'
+            CHECK (next_action_status IN ('pending', 'completed', 'rejected', 'not_required')),
+        execution_result_json TEXT,
+        execution_error TEXT,
+        completed_at DATETIME,
+        created_by TEXT NOT NULL DEFAULT 'system',
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (business_dna_version_id) REFERENCES business_dna_versions(id)
+    )`);
+    db.run('CREATE INDEX IF NOT EXISTS governed_missions_tenant_status ON governed_missions(tenant_id, status, created_at DESC)');
+
+    db.run(`CREATE TABLE IF NOT EXISTS mission_evidence_records (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        mission_id INTEGER NOT NULL,
+        tenant_id TEXT NOT NULL,
+        evidence_type TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        created_by TEXT NOT NULL DEFAULT 'system',
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (mission_id) REFERENCES governed_missions(id)
+    )`);
+    db.run('CREATE INDEX IF NOT EXISTS mission_evidence_by_mission ON mission_evidence_records(mission_id, created_at DESC)');
+
+    db.run(`CREATE TABLE IF NOT EXISTS mission_action_approvals (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        mission_id INTEGER NOT NULL,
+        tenant_id TEXT NOT NULL,
+        action_type TEXT NOT NULL,
+        decision TEXT NOT NULL CHECK (decision IN ('approved', 'rejected')),
+        note TEXT NOT NULL DEFAULT '',
+        actor TEXT NOT NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (mission_id) REFERENCES governed_missions(id)
+    )`);
+    db.run('CREATE INDEX IF NOT EXISTS mission_approvals_by_mission ON mission_action_approvals(mission_id, created_at DESC)');
 
     databaseReady = new Promise((resolve, reject) => {
         db.all('PRAGMA table_info(pending_missions)', [], (error, columns) => {
@@ -795,6 +857,141 @@ function parseJsonOrDefault(input, fallback) {
     } catch {
         return fallback;
     }
+}
+
+function dbRun(sql, values = []) {
+    return new Promise((resolve, reject) => {
+        db.run(sql, values, function onRun(error) {
+            if (error) return reject(error);
+            resolve(this);
+        });
+    });
+}
+
+function dbGet(sql, values = []) {
+    return new Promise((resolve, reject) => {
+        db.get(sql, values, (error, row) => error ? reject(error) : resolve(row || null));
+    });
+}
+
+function dbAll(sql, values = []) {
+    return new Promise((resolve, reject) => {
+        db.all(sql, values, (error, rows) => error ? reject(error) : resolve(rows || []));
+    });
+}
+
+function normalizeTenantId(input) {
+    const tenantId = typeof input === 'string' ? input.trim().toLowerCase() : '';
+    if (!/^[a-z0-9][a-z0-9_-]{1,79}$/.test(tenantId)) {
+        return null;
+    }
+    return tenantId;
+}
+
+function normalizeMissionCommand(command) {
+    const safeCommand = typeof command === 'string' ? command.trim() : '';
+    if (!safeCommand || safeCommand.length > 4000) return null;
+    try {
+        parseLocalTaskCommand(safeCommand);
+    } catch {
+        return null;
+    }
+    return safeCommand;
+}
+
+function isSafeTaskCommandAllowed(command) {
+    return Boolean(normalizeMissionCommand(command));
+}
+
+function normalizeDnaPayload(input) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+    const serialized = JSON.stringify(input);
+    if (Buffer.byteLength(serialized, 'utf8') > MAX_BUSINESS_DNA_BYTES) return null;
+    return input;
+}
+
+function readWorkspaceRoot() {
+    return process.env.AGENT_WORKSPACE_ROOT || path.join(__dirname, '..');
+}
+
+function mapGovernedMission(row) {
+    return {
+        id: row.id,
+        tenantId: row.tenant_id,
+        businessDnaVersionId: row.business_dna_version_id,
+        title: row.title,
+        objective: row.objective,
+        safeTaskCommand: row.safe_task_command,
+        status: row.status,
+        nextActionType: row.next_action_type,
+        nextActionStatus: row.next_action_status,
+        executionResult: row.execution_result_json ? parseJsonOrDefault(row.execution_result_json, row.execution_result_json) : null,
+        executionError: row.execution_error,
+        completedAt: row.completed_at,
+        createdBy: row.created_by,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+        evidenceCount: Number(row.evidence_count || 0),
+    };
+}
+
+function businessOsAuditMap() {
+    return [
+        {
+            capability: 'Business DNA',
+            status: 'present',
+            existing: ['business_dna_versions', 'src/server.cjs#/api/business-os/tenants/:tenantId/business-dna/versions'],
+            gap: 'Branchenspezifische Schemata und Versionsvergleich stehen noch aus.',
+        },
+        {
+            capability: 'Evidence Engine',
+            status: 'present',
+            existing: ['mission_evidence_records', 'src/server.cjs#/api/business-os/missions/:id/evidence'],
+            gap: 'Externe CRM- und Umsatznachweise sind noch nicht verknüpft.',
+        },
+        {
+            capability: 'Governed Autonomy',
+            status: 'present',
+            existing: ['src/localTaskExecutor.ts', 'mission_action_approvals', 'governed_missions'],
+            gap: 'Nächste Phase: freigegebene externe Integrationen statt ausschließlich lokaler Aktionen.',
+        },
+        {
+            capability: 'Demand Validation',
+            status: 'present',
+            existing: ['src/revenueFoundation.cjs', 'src/server.cjs#/api/business-os/test-company/bootstrap'],
+            gap: 'Echte Kunden- und CRM-Signale fehlen noch; der Vertikalschnitt bleibt lokal deterministisch.',
+        },
+        {
+            capability: 'Outcome Analytics',
+            status: 'partial',
+            existing: ['src/server.cjs#/api/funnel/summary', 'src/server.cjs#/api/dashboard-stats'],
+            gap: 'Keine rollup-Metrik über DNA-Version, Mission, Evidence und Completion-Gates.',
+        },
+        {
+            capability: 'Command Center',
+            status: 'present',
+            existing: ['public/index.html#business-os', 'src/server.cjs#/api/business-os', 'src/server.cjs#/api/runner/control'],
+            gap: 'Tenant-Wechsel, Versionsvergleich und operative Rollups sind Phase-2-Themen.',
+        },
+        {
+            capability: 'AI Orchestrator',
+            status: 'present',
+            existing: ['src/agentLoop.ts', 'src/taskQueue.ts', 'src/agentWorker.ts'],
+            gap: 'Kein DNA-gebundener Orchestrierungsvertrag für tenant-spezifische Ziele.',
+        },
+        {
+            capability: 'Agent Teams',
+            status: 'partial',
+            existing: ['src/businessAgents.ts', 'portal/agentCatalog.cjs'],
+            gap: 'Team-Output wird nicht über missionsspezifische Evidence-Gates harmonisiert.',
+        },
+        {
+            capability: 'Integration Hub',
+            status: 'partial',
+            existing: ['src/server.cjs#Stripe', 'portal/socialAutomation.cjs', 'src/server.cjs#marketing dispatch'],
+            gap: 'Integrationen sind vorhanden, aber nicht pro DNA-Version/tenant orchestriert.',
+        },
+    ];
 }
 
 function getOwnerAutonomyPolicy(callback) {
@@ -1821,6 +2018,455 @@ app.get('/api/dashboard-stats', (req, res) => {
         });
     });
 });
+
+app.get('/api/business-os/audit-map', (_req, res) => {
+        res.json({
+            success: true,
+            generatedAt: new Date().toISOString(),
+            map: businessOsAuditMap(),
+        });
+    });
+
+    app.post('/api/business-os/tenants/:tenantId/business-dna/versions', async (req, res) => {
+        try {
+            const tenantId = normalizeTenantId(req.params.tenantId);
+            if (!tenantId) return res.status(400).json({ success: false, error: 'tenantId ist ungültig.' });
+            const payload = normalizeDnaPayload(req.body?.dna);
+            if (!payload) {
+                return res.status(400).json({ success: false, error: `dna muss ein JSON-Objekt bis ${MAX_BUSINESS_DNA_BYTES} Bytes sein.` });
+            }
+            const label = typeof req.body?.label === 'string' ? req.body.label.trim() : '';
+            if (!label || label.length > 120) {
+                return res.status(400).json({ success: false, error: 'label muss 1 bis 120 Zeichen lang sein.' });
+            }
+            const createdBy = (req.dashboardActor || req.body?.createdBy || 'system').toString().slice(0, 120);
+            await dbRun('BEGIN IMMEDIATE');
+            const latest = await dbGet(
+                'SELECT COALESCE(MAX(version_number), 0) AS maxVersion FROM business_dna_versions WHERE tenant_id = ?',
+                [tenantId],
+            );
+            const versionNumber = Number(latest?.maxVersion || 0) + 1;
+            const inserted = await dbRun(
+                `INSERT INTO business_dna_versions (tenant_id, version_number, label, dna_json, created_by)
+                 VALUES (?, ?, ?, ?, ?)`,
+                [tenantId, versionNumber, label, JSON.stringify(payload), createdBy],
+            );
+            await dbRun('COMMIT');
+            res.status(201).json({
+                success: true,
+                businessDnaVersion: {
+                    id: inserted.lastID,
+                    tenantId,
+                    versionNumber,
+                    label,
+                    dna: payload,
+                    createdBy,
+                },
+            });
+        } catch (error) {
+            await dbRun('ROLLBACK').catch(() => {});
+            res.status(500).json({ success: false, error: error.message });
+        }
+    });
+
+    app.get('/api/business-os/tenants/:tenantId/business-dna/versions', async (req, res) => {
+        try {
+            const tenantId = normalizeTenantId(req.params.tenantId);
+            if (!tenantId) return res.status(400).json({ success: false, error: 'tenantId ist ungültig.' });
+            const versions = await dbAll(
+                `SELECT id, tenant_id, version_number, label, dna_json, created_by, created_at
+                 FROM business_dna_versions
+                 WHERE tenant_id = ?
+                 ORDER BY version_number DESC
+                 LIMIT 30`,
+                [tenantId],
+            );
+            res.json({
+                success: true,
+                versions: versions.map((item) => ({
+                    id: item.id,
+                    tenantId: item.tenant_id,
+                    versionNumber: item.version_number,
+                    label: item.label,
+                    dna: parseJsonOrDefault(item.dna_json, {}),
+                    createdBy: item.created_by,
+                    createdAt: item.created_at,
+                })),
+            });
+        } catch (error) {
+            res.status(500).json({ success: false, error: error.message });
+        }
+    });
+
+    app.post('/api/business-os/missions', async (req, res) => {
+        try {
+            const tenantId = normalizeTenantId(req.body?.tenantId);
+            if (!tenantId) return res.status(400).json({ success: false, error: 'tenantId ist ungültig.' });
+            const businessDnaVersionId = Number(req.body?.businessDnaVersionId);
+            if (!Number.isSafeInteger(businessDnaVersionId) || businessDnaVersionId < 1) {
+                return res.status(400).json({ success: false, error: 'businessDnaVersionId ist ungültig.' });
+            }
+            const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+            const objective = typeof req.body?.objective === 'string' ? req.body.objective.trim() : '';
+            const safeTaskCommand = normalizeMissionCommand(req.body?.safeTaskCommand);
+            if (!title || title.length > 160) return res.status(400).json({ success: false, error: 'title muss 1 bis 160 Zeichen lang sein.' });
+            if (!objective || objective.length < 10 || objective.length > 2000) {
+                return res.status(400).json({ success: false, error: 'objective muss 10 bis 2000 Zeichen lang sein.' });
+            }
+            if (!safeTaskCommand || !isSafeTaskCommandAllowed(safeTaskCommand)) {
+                return res.status(400).json({ success: false, error: 'safeTaskCommand muss ein erlaubter /local-Befehl sein.' });
+            }
+            const dnaVersion = await dbGet(
+                'SELECT id FROM business_dna_versions WHERE id = ? AND tenant_id = ?',
+                [businessDnaVersionId, tenantId],
+            );
+            if (!dnaVersion) return res.status(404).json({ success: false, error: 'Business-DNA-Version wurde nicht gefunden.' });
+            const createdBy = (req.dashboardActor || req.body?.createdBy || 'system').toString().slice(0, 120);
+            const inserted = await dbRun(
+                `INSERT INTO governed_missions
+                    (tenant_id, business_dna_version_id, title, objective, safe_task_command, status, next_action_type, next_action_status, created_by)
+                 VALUES (?, ?, ?, ?, ?, 'pending_approval', 'approve_execution', 'pending', ?)`,
+                [tenantId, businessDnaVersionId, title, objective, safeTaskCommand, createdBy],
+            );
+            const mission = await dbGet(
+                `SELECT mission.*, 0 AS evidence_count
+                 FROM governed_missions AS mission
+                 WHERE mission.id = ?`,
+                [inserted.lastID],
+            );
+            res.status(201).json({ success: true, mission: mapGovernedMission(mission) });
+        } catch (error) {
+            res.status(500).json({ success: false, error: error.message });
+        }
+    });
+
+    app.get('/api/business-os/tenants/:tenantId/missions', async (req, res) => {
+        try {
+            const tenantId = normalizeTenantId(req.params.tenantId);
+            if (!tenantId) return res.status(400).json({ success: false, error: 'tenantId ist ungültig.' });
+            const missions = await dbAll(
+                `SELECT mission.*,
+                        (SELECT COUNT(*) FROM mission_evidence_records evidence WHERE evidence.mission_id = mission.id) AS evidence_count
+                 FROM governed_missions AS mission
+                 WHERE mission.tenant_id = ?
+                 ORDER BY mission.id DESC
+                 LIMIT 100`,
+                [tenantId],
+            );
+            res.json({ success: true, missions: missions.map(mapGovernedMission) });
+        } catch (error) {
+            res.status(500).json({ success: false, error: error.message });
+        }
+    });
+
+    app.post('/api/business-os/missions/:id/approvals', async (req, res) => {
+        if (!isDashboardAuthenticated(req)) {
+            return res.status(403).json({ success: false, error: 'Freigaben sind nur im authentifizierten Admin-Bereich verfügbar.' });
+        }
+        try {
+            const missionId = Number(req.params.id);
+            if (!Number.isSafeInteger(missionId) || missionId < 1) {
+                return res.status(400).json({ success: false, error: 'Ungültige Mission-ID.' });
+            }
+            const requestedDecision = typeof req.body?.decision === 'string' ? req.body.decision.trim().toLowerCase() : '';
+            if (!['approve', 'reject'].includes(requestedDecision)) {
+                return res.status(400).json({ success: false, error: 'decision muss approve oder reject sein.' });
+            }
+            const decision = requestedDecision === 'reject' ? 'rejected' : 'approved';
+            const note = typeof req.body?.note === 'string' ? req.body.note.slice(0, 500) : '';
+            const mission = await dbGet(
+                `SELECT mission.*,
+                        (SELECT COUNT(*) FROM mission_evidence_records evidence WHERE evidence.mission_id = mission.id) AS evidence_count
+                 FROM governed_missions AS mission
+                 WHERE mission.id = ?`,
+                [missionId],
+            );
+            if (!mission) return res.status(404).json({ success: false, error: 'Mission wurde nicht gefunden.' });
+            if (mission.next_action_status !== 'pending') {
+                return res.status(409).json({ success: false, error: 'Für diese Mission liegt keine offene Freigabe vor.' });
+            }
+
+            const actor = (req.dashboardActor || DASHBOARD_USERNAME || 'admin').slice(0, 120);
+            if (decision === 'approved' && mission.next_action_type === 'approve_completion' && Number(mission.evidence_count || 0) < 1) {
+                return res.status(409).json({ success: false, error: 'Mindestens ein Evidence-Eintrag ist für den Abschluss erforderlich.' });
+            }
+
+            const nextState = decision === 'rejected'
+                ? { status: 'rejected', nextActionType: mission.next_action_type, nextActionStatus: 'rejected', completedAt: false }
+                : mission.next_action_type === 'approve_execution'
+                    ? { status: 'approved_for_execution', nextActionType: 'approve_execution', nextActionStatus: 'completed', completedAt: false }
+                    : mission.next_action_type === 'approve_completion'
+                        ? { status: 'completed', nextActionType: 'none', nextActionStatus: 'completed', completedAt: true }
+                        : null;
+            if (!nextState) return res.status(409).json({ success: false, error: 'Diese Action ist nicht freigabefähig.' });
+
+            await dbRun('BEGIN IMMEDIATE');
+            try {
+                const updated = await dbRun(
+                    `UPDATE governed_missions
+                     SET status = ?,
+                         next_action_type = ?,
+                         next_action_status = ?,
+                         completed_at = CASE WHEN ? THEN CURRENT_TIMESTAMP ELSE completed_at END,
+                         updated_at = CURRENT_TIMESTAMP
+                     WHERE id = ?
+                       AND next_action_type = ?
+                       AND next_action_status = 'pending'`,
+                    [
+                        nextState.status,
+                        nextState.nextActionType,
+                        nextState.nextActionStatus,
+                        nextState.completedAt ? 1 : 0,
+                        mission.id,
+                        mission.next_action_type,
+                    ],
+                );
+                if (updated.changes !== 1) {
+                    await dbRun('ROLLBACK');
+                    return res.status(409).json({ success: false, error: 'Für diese Mission liegt keine offene Freigabe mehr vor.' });
+                }
+                await dbRun(
+                    `INSERT INTO mission_action_approvals (mission_id, tenant_id, action_type, decision, note, actor)
+                     VALUES (?, ?, ?, ?, ?, ?)`,
+                    [mission.id, mission.tenant_id, mission.next_action_type, decision, note, actor],
+                );
+                await dbRun('COMMIT');
+            } catch (error) {
+                await dbRun('ROLLBACK').catch(() => {});
+                throw error;
+            }
+
+            return res.json({ success: true, missionId: mission.id, decision, status: nextState.status });
+        } catch (error) {
+            res.status(500).json({ success: false, error: error.message });
+        }
+    });
+
+    app.post('/api/business-os/missions/:id/execute-safe-task', async (req, res) => {
+        try {
+            const missionId = Number(req.params.id);
+            if (!Number.isSafeInteger(missionId) || missionId < 1) {
+                return res.status(400).json({ success: false, error: 'Ungültige Mission-ID.' });
+            }
+            const mission = await dbGet(
+                `SELECT *
+                 FROM governed_missions
+                 WHERE id = ?`,
+                [missionId],
+            );
+            if (!mission) return res.status(404).json({ success: false, error: 'Mission wurde nicht gefunden.' });
+            if (mission.status !== 'approved_for_execution' || mission.next_action_type !== 'approve_execution' || mission.next_action_status !== 'completed') {
+                return res.status(409).json({ success: false, error: 'Mission ist nicht zur sicheren Ausführung freigegeben.' });
+            }
+            if (!isSafeTaskCommandAllowed(mission.safe_task_command)) {
+                return res.status(400).json({ success: false, error: 'safe_task_command ist nicht sicher/zulässig.' });
+            }
+            const executionClaim = await dbRun(
+                `UPDATE governed_missions
+                 SET status = 'running',
+                     execution_error = NULL,
+                     updated_at = CURRENT_TIMESTAMP
+                 WHERE id = ?
+                   AND status = 'approved_for_execution'
+                   AND next_action_type = 'approve_execution'
+                   AND next_action_status = 'completed'`,
+                [mission.id],
+            );
+            if (executionClaim.changes !== 1) {
+                return res.status(409).json({ success: false, error: 'Mission wurde bereits gestartet oder ist nicht mehr freigegeben.' });
+            }
+            try {
+                const result = await executeLocalTaskCommand(mission.safe_task_command, readWorkspaceRoot());
+                await dbRun(
+                    `UPDATE governed_missions
+                     SET status = 'awaiting_evidence',
+                         next_action_type = 'record_evidence',
+                         next_action_status = 'pending',
+                         execution_result_json = ?,
+                         execution_error = NULL,
+                         updated_at = CURRENT_TIMESTAMP
+                     WHERE id = ?`,
+                    [JSON.stringify(result), mission.id],
+                );
+                res.json({ success: true, missionId: mission.id, status: 'awaiting_evidence', result });
+            } catch (executionError) {
+                const message = executionError instanceof Error ? executionError.message : String(executionError);
+                await dbRun(
+                    `UPDATE governed_missions
+                     SET status = 'failed',
+                         execution_error = ?,
+                         updated_at = CURRENT_TIMESTAMP
+                     WHERE id = ?`,
+                    [message, mission.id],
+                );
+                const status = executionError instanceof LocalTaskInputError ? 400 : 500;
+                res.status(status).json({ success: false, error: message });
+            }
+        } catch (error) {
+            res.status(500).json({ success: false, error: error.message });
+        }
+    });
+
+    app.post('/api/business-os/missions/:id/evidence', async (req, res) => {
+        try {
+            const missionId = Number(req.params.id);
+            if (!Number.isSafeInteger(missionId) || missionId < 1) {
+                return res.status(400).json({ success: false, error: 'Ungültige Mission-ID.' });
+            }
+            const mission = await dbGet('SELECT * FROM governed_missions WHERE id = ?', [missionId]);
+            if (!mission) return res.status(404).json({ success: false, error: 'Mission wurde nicht gefunden.' });
+            if (!['awaiting_evidence', 'awaiting_completion_approval'].includes(mission.status)) {
+                return res.status(409).json({ success: false, error: 'Mission erwartet derzeit keine Evidence-Einträge.' });
+            }
+            const evidenceType = typeof req.body?.evidenceType === 'string' ? req.body.evidenceType.trim() : '';
+            const summary = typeof req.body?.summary === 'string' ? req.body.summary.trim() : '';
+            if (!/^[a-z0-9][a-z0-9_-]{1,39}$/i.test(evidenceType)) {
+                return res.status(400).json({ success: false, error: 'evidenceType ist ungültig.' });
+            }
+            if (!summary || summary.length > 1000) {
+                return res.status(400).json({ success: false, error: 'summary muss 1 bis 1000 Zeichen lang sein.' });
+            }
+            const payload = normalizeDnaPayload(req.body?.payload || {});
+            if (payload == null) {
+                return res.status(400).json({ success: false, error: `payload muss ein JSON-Objekt bis ${MAX_BUSINESS_DNA_BYTES} Bytes sein.` });
+            }
+            const createdBy = (req.dashboardActor || req.body?.createdBy || 'system').toString().slice(0, 120);
+            const inserted = await dbRun(
+                `INSERT INTO mission_evidence_records
+                    (mission_id, tenant_id, evidence_type, summary, payload_json, created_by)
+                 VALUES (?, ?, ?, ?, ?, ?)`,
+                [mission.id, mission.tenant_id, evidenceType, summary, JSON.stringify(payload), createdBy],
+            );
+            await dbRun(
+                `UPDATE governed_missions
+                 SET status = 'awaiting_completion_approval',
+                     next_action_type = 'approve_completion',
+                     next_action_status = 'pending',
+                     updated_at = CURRENT_TIMESTAMP
+                 WHERE id = ?`,
+                [mission.id],
+            );
+            res.status(201).json({ success: true, missionId: mission.id, evidenceId: inserted.lastID, nextActionType: 'approve_completion' });
+        } catch (error) {
+            res.status(500).json({ success: false, error: error.message });
+        }
+    });
+
+    app.get('/api/business-os/missions/:id/evidence', async (req, res) => {
+        try {
+            const missionId = Number(req.params.id);
+            if (!Number.isSafeInteger(missionId) || missionId < 1) {
+                return res.status(400).json({ success: false, error: 'Ungültige Mission-ID.' });
+            }
+            const evidence = await dbAll(
+                `SELECT id, mission_id, tenant_id, evidence_type, summary, payload_json, created_by, created_at
+                 FROM mission_evidence_records
+                 WHERE mission_id = ?
+                 ORDER BY id DESC`,
+                [missionId],
+            );
+            res.json({
+                success: true,
+                evidence: evidence.map((item) => ({
+                    id: item.id,
+                    missionId: item.mission_id,
+                    tenantId: item.tenant_id,
+                    evidenceType: item.evidence_type,
+                    summary: item.summary,
+                    payload: parseJsonOrDefault(item.payload_json, {}),
+                    createdBy: item.created_by,
+                    createdAt: item.created_at,
+                })),
+            });
+        } catch (error) {
+            res.status(500).json({ success: false, error: error.message });
+        }
+    });
+
+    app.post('/api/business-os/test-company/bootstrap', async (req, res) => {
+        try {
+            const tenantId = 'natur-vitale-test-company';
+            const actor = (req.dashboardActor || req.body?.createdBy || 'system').toString().slice(0, 120);
+            await dbRun('BEGIN IMMEDIATE');
+            let dnaVersion = await dbGet(
+                `SELECT id, tenant_id, version_number, label, dna_json, created_by, created_at
+                 FROM business_dna_versions
+                 WHERE tenant_id = ?
+                 ORDER BY version_number DESC
+                 LIMIT 1`,
+                [tenantId],
+            );
+            if (!dnaVersion) {
+                const dnaSeed = {
+                    businessModel: 'B2B service + recurring growth support',
+                    promise: 'Keine Umsatzgarantie; evidenzbasierte operative Verbesserung.',
+                    constraints: ['Keine irreversiblen Aktionen ohne Freigabe', 'Keine Zahlungs-/Vertragsausführung ohne Freigabe', 'Evidence-Pflicht für Abschluss'],
+                    demandValidation: ['Lead-Hypothese', 'Aktivierungsmetrik', 'Erstumsatznachweis extern verifiziert'],
+                    missionTemplate: 'Lokal deterministische Analyse- und Entwurfsaufgaben',
+                };
+                const insertedDna = await dbRun(
+                    `INSERT INTO business_dna_versions (tenant_id, version_number, label, dna_json, created_by)
+                     VALUES (?, 1, 'Phase1-Test-Baseline', ?, ?)`,
+                    [tenantId, JSON.stringify(dnaSeed), actor],
+                );
+                dnaVersion = await dbGet(
+                    `SELECT id, tenant_id, version_number, label, dna_json, created_by, created_at
+                     FROM business_dna_versions WHERE id = ?`,
+                    [insertedDna.lastID],
+                );
+            }
+            let mission = await dbGet(
+                `SELECT *
+                 FROM governed_missions
+                 WHERE tenant_id = ?
+                 ORDER BY id DESC
+                 LIMIT 1`,
+                [tenantId],
+            );
+            if (!mission || mission.status === 'completed' || mission.status === 'failed' || mission.status === 'rejected') {
+                const insertedMission = await dbRun(
+                    `INSERT INTO governed_missions
+                        (tenant_id, business_dna_version_id, title, objective, safe_task_command, status, next_action_type, next_action_status, created_by)
+                     VALUES (?, ?, ?, ?, ?, 'pending_approval', 'approve_execution', 'pending', ?)`,
+                    [
+                        tenantId,
+                        dnaVersion.id,
+                        'Demand-Validation Sprint',
+                        'Erzeuge einen reproduzierbaren lokalen Entwicklungsentwurf zur Demand-Validation ohne externe Nebenwirkungen.',
+                        '/local draft development -- Demand-Validation für Natur Vitale Test Company',
+                        actor,
+                    ],
+                );
+                mission = await dbGet('SELECT * FROM governed_missions WHERE id = ?', [insertedMission.lastID]);
+            }
+            await dbRun('COMMIT');
+            res.status(201).json({
+                success: true,
+                tenantId,
+                businessDnaVersion: {
+                    id: dnaVersion.id,
+                    versionNumber: dnaVersion.version_number,
+                    label: dnaVersion.label,
+                    dna: parseJsonOrDefault(dnaVersion.dna_json, {}),
+                },
+                mission: {
+                    id: mission.id,
+                    status: mission.status,
+                    nextActionType: mission.next_action_type,
+                    nextActionStatus: mission.next_action_status,
+                },
+                nextSteps: [
+                    '1) POST /api/business-os/missions/:id/approvals mit decision=approve',
+                    '2) POST /api/business-os/missions/:id/execute-safe-task',
+                    '3) POST /api/business-os/missions/:id/evidence',
+                    '4) POST /api/business-os/missions/:id/approvals mit decision=approve',
+                ],
+            });
+        } catch (error) {
+            await dbRun('ROLLBACK').catch(() => {});
+            res.status(500).json({ success: false, error: error.message });
+        }
+    });
 
 app.get('/api/missions', async (req, res) => {
     try {

@@ -163,6 +163,7 @@
         <div class="nav-label">Arbeitsbereich</div>
         <nav class="nav-list">
             <a class="nav-item active" href="#overview"><span class="nav-icon">◈</span>360° Übersicht</a>
+            <a class="nav-item" href="#business-os"><span class="nav-icon">⧉</span>Business OS</a>
             <a class="nav-item" href="#sales"><span class="nav-icon">↗</span>Autonomer Sales &amp; Inbound</a>
             <a class="nav-item" href="#content"><span class="nav-icon">✎</span>Social &amp; Content</a>
             <a class="nav-item" href="#avatars"><span class="nav-icon">◉</span>KI-Avatare &amp; Sprache</a>
@@ -314,6 +315,39 @@
                         </div>
                         <p class="notice" id="runner-control-notice" role="status" aria-live="polite"></p>
                         <div class="queue-list" id="mission-list"><div class="empty-state">Missionen werden geladen …</div></div>
+                    </article>
+                </div>
+            </section>
+
+            <section id="business-os">
+                <div class="section-heading">
+                    <div><h2>Natur Vitale Autonomous Business OS (Phase 1)</h2><p>Tenant-DNA, sichere Missionen, Evidence und explizite Next-Action-Freigaben</p></div>
+                    <button class="button ghost" id="business-os-refresh" type="button">Business-OS laden</button>
+                </div>
+                <div class="main-grid">
+                    <article class="card">
+                        <div class="card-header">
+                            <div><h3 class="card-title">Test-Company Flow</h3><p class="card-description">Reproduzierbarer End-to-End-Ablauf mit <code>natur-vitale-test-company</code> ohne irreversible Nebenwirkungen.</p></div>
+                            <span class="pill">Governed Autonomy</span>
+                        </div>
+                        <div class="form-grid">
+                            <div><label for="business-os-tenant">Tenant</label><input id="business-os-tenant" value="natur-vitale-test-company" maxlength="80"></div>
+                        </div>
+                        <div class="form-bottom" style="margin-top: 12px;">
+                            <span class="form-hint">Schritte: Bootstrap → Approve → Execute → Evidence → Approve completion</span>
+                            <div>
+                                <button class="button secondary" id="business-os-bootstrap" type="button">Bootstrap Test Company</button>
+                                <button class="button" id="business-os-advance" type="button">Nächste Aktion ausführen</button>
+                            </div>
+                        </div>
+                        <p class="notice" id="business-os-notice" role="status" aria-live="polite"></p>
+                    </article>
+                    <article class="card">
+                        <div class="card-header">
+                            <div><h3 class="card-title">Audit-Mapping &amp; Missionsstatus</h3><p class="card-description">Capabilities: DNA · Evidence Engine · Governed Autonomy · Demand Validation · Outcome Analytics · Command Center · AI Orchestrator · Agent Teams · Integration Hub</p></div>
+                        </div>
+                        <div class="queue-list" id="business-os-map-list"><div class="empty-state">Audit-Mapping wird geladen …</div></div>
+                        <div class="queue-list" id="business-os-mission-list"><div class="empty-state">Missionsstatus wird geladen …</div></div>
                     </article>
                 </div>
             </section>
@@ -700,6 +734,92 @@
         }
     }
 
+    async function loadBusinessOs() {
+        const tenantId = $('#business-os-tenant').value.trim().toLowerCase();
+        const mapList = $('#business-os-map-list');
+        const missionList = $('#business-os-mission-list');
+        try {
+            const [audit, missionData] = await Promise.all([
+                api('/api/business-os/audit-map'),
+                api(`/api/business-os/tenants/${encodeURIComponent(tenantId)}/missions`),
+            ]);
+            const map = Array.isArray(audit.map) ? audit.map : [];
+            mapList.innerHTML = map.length ? map.map((item) => `
+                <article class="queue-item">
+                    <div class="queue-meta"><strong>${escapeHtml(item.capability)}</strong><span class="pill neutral">${escapeHtml(item.status)}</span></div>
+                    <p class="queue-content"><strong>Bestehend:</strong> ${escapeHtml((item.existing || []).join(', '))}</p>
+                    <p class="queue-content"><strong>Gap:</strong> ${escapeHtml(item.gap || '')}</p>
+                </article>`).join('') : '<div class="empty-state">Kein Audit-Mapping verfügbar.</div>';
+            const missions = Array.isArray(missionData.missions) ? missionData.missions : [];
+            missionList.innerHTML = missions.length ? missions.slice(0, 8).map((mission) => `
+                <article class="queue-item">
+                    <div class="queue-meta"><strong>Mission #${escapeHtml(mission.id)}</strong><span class="pill neutral">${escapeHtml(mission.status)}</span></div>
+                    <p class="queue-content"><strong>${escapeHtml(mission.title)}</strong><br>${escapeHtml(mission.objective)}</p>
+                    <p class="queue-content"><strong>Next Action:</strong> ${escapeHtml(mission.nextActionType)} (${escapeHtml(mission.nextActionStatus)}) · Evidence: ${escapeHtml(mission.evidenceCount)}</p>
+                    ${mission.executionError ? `<p class="notice error">${escapeHtml(mission.executionError)}</p>` : ''}
+                </article>`).join('') : '<div class="empty-state">Noch keine Business-OS-Missionen vorhanden.</div>';
+            setNotice($('#business-os-notice'), '');
+        } catch (error) {
+            mapList.innerHTML = '<div class="empty-state">Business-OS-Audit konnte nicht geladen werden.</div>';
+            missionList.innerHTML = '<div class="empty-state">Business-OS-Missionen konnten nicht geladen werden.</div>';
+            setNotice($('#business-os-notice'), error.message, 'error');
+        }
+    }
+
+    async function bootstrapBusinessOsTestCompany() {
+        try {
+            const data = await api('/api/business-os/test-company/bootstrap', {
+                method: 'POST',
+                body: JSON.stringify({ createdBy: 'dashboard-ui' }),
+            });
+            setNotice($('#business-os-notice'), `Bootstrap abgeschlossen. Mission #${data.mission?.id || 'n/a'} bereit.`, 'success');
+            await loadBusinessOs();
+        } catch (error) {
+            setNotice($('#business-os-notice'), error.message, 'error');
+        }
+    }
+
+    async function advanceBusinessOsFlow() {
+        const tenantId = $('#business-os-tenant').value.trim().toLowerCase();
+        try {
+            const missionsData = await api(`/api/business-os/tenants/${encodeURIComponent(tenantId)}/missions`);
+            const mission = (Array.isArray(missionsData.missions) ? missionsData.missions : [])[0];
+            if (!mission) throw new Error('Keine Mission vorhanden. Bitte zuerst bootstrap ausführen.');
+
+            if (mission.status === 'pending_approval' && mission.nextActionType === 'approve_execution') {
+                await api(`/api/business-os/missions/${mission.id}/approvals`, {
+                    method: 'POST',
+                    body: JSON.stringify({ decision: 'approve', note: 'Execution approved via dashboard flow' }),
+                });
+                setNotice($('#business-os-notice'), `Mission #${mission.id} zur sicheren Ausführung freigegeben.`, 'success');
+            } else if (mission.status === 'approved_for_execution') {
+                await api(`/api/business-os/missions/${mission.id}/execute-safe-task`, { method: 'POST' });
+                setNotice($('#business-os-notice'), `Mission #${mission.id} sicher ausgeführt. Evidence erforderlich.`, 'success');
+            } else if (mission.status === 'awaiting_evidence') {
+                await api(`/api/business-os/missions/${mission.id}/evidence`, {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        evidenceType: 'execution-log',
+                        summary: 'Deterministischer lokaler Task ausgeführt und Ergebnis geprüft.',
+                        payload: { source: 'dashboard-ui', verifiedAt: new Date().toISOString() },
+                    }),
+                });
+                setNotice($('#business-os-notice'), `Evidence für Mission #${mission.id} erfasst. Abschlussfreigabe ausstehend.`, 'success');
+            } else if (mission.status === 'awaiting_completion_approval' && mission.nextActionType === 'approve_completion') {
+                await api(`/api/business-os/missions/${mission.id}/approvals`, {
+                    method: 'POST',
+                    body: JSON.stringify({ decision: 'approve', note: 'Completion approved via dashboard flow' }),
+                });
+                setNotice($('#business-os-notice'), `Mission #${mission.id} abgeschlossen.`, 'success');
+            } else {
+                setNotice($('#business-os-notice'), `Kein automatischer Schritt für Status ${mission.status}.`, 'error');
+            }
+            await Promise.all([loadBusinessOs(), loadStats()]);
+        } catch (error) {
+            setNotice($('#business-os-notice'), error.message, 'error');
+        }
+    }
+
     let checkoutReady = false;
     async function loadProducts() {
         const select = $('#product-select');
@@ -740,10 +860,13 @@
         $('#product-price').textContent = option ? `Ausgewähltes Angebot: ${option.textContent}` : 'Kein Angebot ausgewählt';
     }
 
-    $('#refresh-button').addEventListener('click', () => Promise.all([loadStats(), loadQueue(), loadAudit(), loadProducts(), loadMissions(), loadPortalErrors()]));
+    $('#refresh-button').addEventListener('click', () => Promise.all([loadStats(), loadQueue(), loadAudit(), loadProducts(), loadMissions(), loadPortalErrors(), loadBusinessOs()]));
     $('#queue-refresh').addEventListener('click', loadQueue);
     $('#audit-refresh').addEventListener('click', loadAudit);
     $('#mission-refresh').addEventListener('click', () => Promise.all([loadMissions(), loadStats()]));
+    $('#business-os-refresh').addEventListener('click', loadBusinessOs);
+    $('#business-os-bootstrap').addEventListener('click', bootstrapBusinessOsTestCompany);
+    $('#business-os-advance').addEventListener('click', advanceBusinessOsFlow);
     async function updateRunnerControl(action) {
         const pause = $('#runner-pause');
         const resume = $('#runner-resume');
@@ -907,7 +1030,7 @@
 
     $('#errors-refresh').addEventListener('click', loadPortalErrors);
     void trackFunnelEvent('landing_visit', { page: 'operations_dashboard' });
-    Promise.all([loadStats(), loadQueue(), loadAudit(), loadProducts(), loadMissions(), loadPortalErrors(), loadGrowthFoundation(), loadFunnelSummary()]);
+    Promise.all([loadStats(), loadQueue(), loadAudit(), loadProducts(), loadMissions(), loadPortalErrors(), loadGrowthFoundation(), loadFunnelSummary(), loadBusinessOs()]);
     window.setInterval(() => Promise.all([loadMissions(), loadStats()]), 5000);
 </script>
 </body>
