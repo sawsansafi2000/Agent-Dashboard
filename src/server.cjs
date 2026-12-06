@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('path');
 const { spawn } = require('node:child_process');
-const { randomUUID, timingSafeEqual } = require('node:crypto');
+const { createHash, randomUUID, timingSafeEqual } = require('node:crypto');
 const sqlite3 = require('sqlite3').verbose();
 const kernel = require('./agent-kernel.cjs');
 const { submitDeveloperTask } = require('./developerAgent.cjs');
@@ -21,6 +21,19 @@ const {
 const { executeCodingTask, executeAutonomously } = require('./codingAgent.cjs');
 const { rollbackPromotion } = require('./gitCodingWorkspace.cjs');
 const { systemReadiness } = require('./systemReadiness.cjs');
+const {
+    funnelEvents,
+    isValidFunnelEvent,
+    growthPlanMetadata,
+    configuredTierCatalog,
+    annualPriceCents,
+    configuredSuccessFeeModel,
+    getGrowthPlanConfiguration,
+    getIndustryProfiles,
+    buildOnboardingRoadmap,
+    defaultSimulatorAssumptions,
+    simulateRevenueScenario,
+} = require('./revenueFoundation.cjs');
 
 let stripe = null;
 try {
@@ -61,6 +74,50 @@ function getStripeConfiguration() {
     const issues = [];
     if (!/^sk_(test|live)_[A-Za-z0-9]+$/.test(process.env.STRIPE_SECRET_KEY || '')) {
         issues.push('STRIPE_SECRET_KEY fehlt oder hat kein gültiges Stripe-Secret-Key-Format.');
+    }
+
+    function hashValue(input) {
+        return createHash('sha256').update(String(input || ''), 'utf8').digest('hex');
+    }
+
+    function sanitizeMetadata(input) {
+        if (!input || typeof input !== 'object') return {};
+        const entries = Object.entries(input).slice(0, 20).map(([key, value]) => {
+            const safeKey = String(key).trim().slice(0, 80);
+            const safeValue = typeof value === 'string'
+                ? value.slice(0, 240)
+                : typeof value === 'number' || typeof value === 'boolean'
+                    ? value
+                    : null;
+            return [safeKey, safeValue];
+        }).filter(([key]) => Boolean(key));
+        return Object.fromEntries(entries);
+    }
+
+    function referralFeePercentForRole(role) {
+        const model = configuredSuccessFeeModel();
+        const normalizedRole = typeof role === 'string' ? role.trim().toLowerCase() : '';
+        const configured = Number(model.roleOverrides[normalizedRole]);
+        if (Number.isFinite(configured)) return configured;
+        return model.defaultPercent;
+    }
+
+    function trackFunnelEvent({ eventName, sessionId, userId = null, metadata = {} }, callback) {
+        if (!isValidFunnelEvent(eventName)) {
+            callback(new Error(`Unbekanntes Funnel-Event: ${eventName}`));
+            return;
+        }
+        const safeSessionId = typeof sessionId === 'string' ? sessionId.trim().slice(0, 120) : '';
+        if (!safeSessionId) {
+            callback(new Error('sessionId ist erforderlich.'));
+            return;
+        }
+        db.run(
+            `INSERT INTO funnel_events (event_name, session_id, user_id, metadata_json)
+             VALUES (?, ?, ?, ?)`,
+            [eventName, safeSessionId, userId, JSON.stringify(sanitizeMetadata(metadata))],
+            callback
+        );
     }
     if (!/^whsec_[A-Za-z0-9]+$/.test(process.env.STRIPE_WEBHOOK_SECRET || '')) {
         issues.push('STRIPE_WEBHOOK_SECRET fehlt oder hat kein gültiges Stripe-Signaturformat.');
@@ -127,14 +184,15 @@ app.post('/api/stripe-webhook', express.raw({ type: 'application/json', limit: '
 
     let product;
     try {
-        product = getStripeProducts().find((item) => item.id === session.metadata?.productId && !item.recurringInterval);
+        product = getStripeProducts().find((item) => item.id === session.metadata?.productId);
     } catch (error) {
         console.error('[STRIPE WEBHOOK] Product catalog validation failed:', error.message);
         return res.status(500).json({ success: false, error: 'Produktkatalog kann nicht validiert werden.' });
     }
 
+    const expectedMode = product?.recurringInterval ? 'subscription' : 'payment';
     if (!product
-        || session.mode !== 'payment'
+        || session.mode !== expectedMode
         || session.currency !== product.currency
         || session.amount_total !== product.unitAmountCents) {
         console.error('[STRIPE WEBHOOK] Paid checkout does not match configured catalog:', event.id);
@@ -142,6 +200,12 @@ app.post('/api/stripe-webhook', express.raw({ type: 'application/json', limit: '
     }
 
     const customerEmail = session.customer_details?.email || session.customer_email || null;
+    const referralClaimId = typeof session.metadata?.referralClaimId === 'string'
+        ? session.metadata.referralClaimId.trim()
+        : '';
+    const funnelSessionId = typeof session.metadata?.funnelSessionId === 'string'
+        ? session.metadata.funnelSessionId.trim()
+        : '';
     db.serialize(() => {
         db.run('BEGIN IMMEDIATE', (beginError) => {
             if (beginError) {
@@ -167,8 +231,8 @@ app.post('/api/stripe-webhook', express.raw({ type: 'application/json', limit: '
 
                     db.run(
                         `INSERT INTO paid_orders
-                            (stripe_event_id, checkout_session_id, stripe_customer_id, customer_email, product_id, product_name, amount_total, currency, fulfillment_status)
-                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
+                            (stripe_event_id, checkout_session_id, stripe_customer_id, customer_email, product_id, product_name, amount_total, currency, fulfillment_status, referral_claim_id)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
                         [
                             event.id,
                             session.id,
@@ -177,27 +241,91 @@ app.post('/api/stripe-webhook', express.raw({ type: 'application/json', limit: '
                             product.id,
                             product.name,
                             session.amount_total,
-                            session.currency
+                            session.currency,
+                            referralClaimId || null
                         ],
                         function (insertError) {
                             if (insertError) {
                                 return rollbackWebhook(insertError, res);
                             }
                             const orderId = this.lastID;
-                            db.run(
-                                'INSERT INTO audit_log (action, details) VALUES (?, ?)',
-                                ['STRIPE_PAYMENT_CONFIRMED', `Bestellung ${orderId}: ${product.id}, ${session.amount_total} ${session.currency}. Bereitstellung ausstehend.`],
-                                (auditError) => {
-                                    if (auditError) {
-                                        return rollbackWebhook(auditError, res);
+                            const finalizeCommit = () => {
+                                db.run('COMMIT', (commitError) => {
+                                    if (commitError) {
+                                        return rollbackWebhook(commitError, res);
                                     }
-                                    db.run('COMMIT', (commitError) => {
-                                        if (commitError) {
-                                            return rollbackWebhook(commitError, res);
-                                        }
-                                        console.log(`[STRIPE WEBHOOK] Zahlung für Bestellung ${orderId} bestätigt; Bereitstellung ausstehend.`);
-                                        res.json({ success: true, received: true, orderId, fulfillmentStatus: 'pending' });
+                                    const trackFirstRevenue = () => trackFunnelEvent({
+                                        eventName: 'first_verified_revenue',
+                                        sessionId: funnelSessionId,
+                                        metadata: { orderId, amountTotal: session.amount_total, productId: product.id },
+                                    }, (eventError) => {
+                                        if (eventError) console.error('[FUNNEL] first_verified_revenue konnte nicht gespeichert werden:', eventError.message);
                                     });
+                                    if (funnelSessionId) trackFirstRevenue();
+                                    console.log(`[STRIPE WEBHOOK] Zahlung für Bestellung ${orderId} bestätigt; Bereitstellung ausstehend.`);
+                                    res.json({ success: true, received: true, orderId, fulfillmentStatus: 'pending' });
+                                });
+                            };
+                            const auditAndCommit = () => {
+                                db.run(
+                                    'INSERT INTO audit_log (action, details) VALUES (?, ?)',
+                                    ['STRIPE_PAYMENT_CONFIRMED', `Bestellung ${orderId}: ${product.id}, ${session.amount_total} ${session.currency}. Bereitstellung ausstehend.`],
+                                    (auditError) => auditError ? rollbackWebhook(auditError, res) : finalizeCommit()
+                                );
+                            };
+                            if (!referralClaimId) {
+                                auditAndCommit();
+                                return;
+                            }
+                            db.get(
+                                `SELECT id, referral_code, role, status
+                                 FROM referral_claims
+                                 WHERE id = ?`,
+                                [referralClaimId],
+                                (claimLookupError, claim) => {
+                                    if (claimLookupError) return rollbackWebhook(claimLookupError, res);
+                                    if (!claim || claim.status === 'blocked') {
+                                        auditAndCommit();
+                                        return;
+                                    }
+                                    db.get(
+                                        `SELECT id FROM referral_claims
+                                         WHERE customer_email = ?
+                                           AND referral_code != ?
+                                           AND status IN ('attributed', 'verified')
+                                         LIMIT 1`,
+                                        [customerEmail, claim.referral_code],
+                                        (fraudLookupError, existingDifferentClaim) => {
+                                            if (fraudLookupError) return rollbackWebhook(fraudLookupError, res);
+                                            if (existingDifferentClaim) {
+                                                db.run(
+                                                    `UPDATE referral_claims
+                                                     SET status = 'blocked', blocked_reason = ?, updated_at = CURRENT_TIMESTAMP
+                                                     WHERE id = ?`,
+                                                    ['E-Mail ist bereits einer anderen Attribution zugeordnet.', claim.id],
+                                                    (blockError) => blockError ? rollbackWebhook(blockError, res) : auditAndCommit()
+                                                );
+                                                return;
+                                            }
+                                            const feePercent = referralFeePercentForRole(claim.role);
+                                            const successFeeCents = Math.round(session.amount_total * feePercent / 100);
+                                            db.run(
+                                                `UPDATE referral_claims
+                                                 SET status = 'attributed',
+                                                     checkout_session_id = ?,
+                                                     stripe_event_id = ?,
+                                                     order_id = ?,
+                                                     customer_email = ?,
+                                                     attributable_amount_total = ?,
+                                                     success_fee_percent = ?,
+                                                     success_fee_cents = ?,
+                                                     updated_at = CURRENT_TIMESTAMP
+                                                 WHERE id = ?`,
+                                                [session.id, event.id, orderId, customerEmail, session.amount_total, feePercent, successFeeCents, claim.id],
+                                                (claimUpdateError) => claimUpdateError ? rollbackWebhook(claimUpdateError, res) : auditAndCommit()
+                                            );
+                                        }
+                                    );
                                 }
                             );
                         }
@@ -369,6 +497,20 @@ db.serialize(() => {
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     )`);
 
+    db.run(`CREATE TABLE IF NOT EXISTS marketing_publication_schedule (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        queue_id INTEGER NOT NULL UNIQUE,
+        platform TEXT NOT NULL,
+        approval_status TEXT NOT NULL DEFAULT 'pending' CHECK (approval_status IN ('pending', 'approved', 'rejected')),
+        approved_by TEXT,
+        approved_at DATETIME,
+        scheduled_for DATETIME,
+        publish_status TEXT NOT NULL DEFAULT 'awaiting_approval' CHECK (publish_status IN ('awaiting_approval', 'ready_for_dispatch', 'dispatched', 'cancelled')),
+        publish_note TEXT,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )`);
+
     db.run(`CREATE TABLE IF NOT EXISTS pending_missions (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         mission TEXT NOT NULL,
@@ -391,8 +533,87 @@ db.serialize(() => {
         product_name TEXT NOT NULL,
         amount_total INTEGER NOT NULL,
         currency TEXT NOT NULL CHECK (currency = 'eur'),
+        referral_claim_id TEXT,
         fulfillment_status TEXT NOT NULL DEFAULT 'pending',
         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )`);
+
+    db.run(`CREATE TABLE IF NOT EXISTS funnel_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_name TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        user_id TEXT,
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )`);
+    db.run('CREATE INDEX IF NOT EXISTS funnel_events_event_time ON funnel_events(event_name, created_at DESC)');
+    db.run('CREATE INDEX IF NOT EXISTS funnel_events_session_time ON funnel_events(session_id, created_at DESC)');
+
+    db.run(`CREATE TABLE IF NOT EXISTS referral_claims (
+        id TEXT PRIMARY KEY,
+        referral_code TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'affiliate',
+        funnel_session_id TEXT,
+        attribution_key TEXT NOT NULL,
+        fingerprint_hash TEXT NOT NULL,
+        ip_hash TEXT NOT NULL,
+        user_agent_hash TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'claimed' CHECK (status IN ('claimed', 'attributed', 'verified', 'blocked')),
+        blocked_reason TEXT,
+        checkout_session_id TEXT,
+        stripe_event_id TEXT,
+        order_id INTEGER,
+        customer_email TEXT,
+        attributable_amount_total INTEGER,
+        success_fee_percent REAL,
+        success_fee_cents INTEGER,
+        verified_by TEXT,
+        external_reference TEXT,
+        verification_note TEXT,
+        external_verified_at DATETIME,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )`);
+    db.run('CREATE UNIQUE INDEX IF NOT EXISTS referral_claims_attribution_key ON referral_claims(attribution_key)');
+    db.run('CREATE INDEX IF NOT EXISTS referral_claims_fingerprint ON referral_claims(fingerprint_hash, created_at DESC)');
+    db.run('CREATE INDEX IF NOT EXISTS referral_claims_status ON referral_claims(status, created_at DESC)');
+
+    db.run(`CREATE TABLE IF NOT EXISTS autonomy_policies (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        policy_scope TEXT NOT NULL CHECK (policy_scope IN ('owner', 'tenant')),
+        tenant_id TEXT NOT NULL DEFAULT 'default',
+        mode TEXT NOT NULL CHECK (mode IN ('manual', 'approval', 'autonomous')),
+        require_post_approval INTEGER NOT NULL DEFAULT 1 CHECK (require_post_approval IN (0, 1)),
+        emergency_stop INTEGER NOT NULL DEFAULT 0 CHECK (emergency_stop IN (0, 1)),
+        allow_external_contact INTEGER NOT NULL DEFAULT 0 CHECK (allow_external_contact IN (0, 1)),
+        consent_required INTEGER NOT NULL DEFAULT 1 CHECK (consent_required IN (0, 1)),
+        spam_guard_enabled INTEGER NOT NULL DEFAULT 1 CHECK (spam_guard_enabled IN (0, 1)),
+        allowlist_json TEXT NOT NULL DEFAULT '[]',
+        blocked_terms_json TEXT NOT NULL DEFAULT '[]',
+        daily_budget_cents INTEGER NOT NULL DEFAULT 0,
+        monthly_budget_cents INTEGER NOT NULL DEFAULT 0,
+        payment_cap_cents INTEGER NOT NULL DEFAULT 0,
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )`);
+    db.run('CREATE INDEX IF NOT EXISTS autonomy_policies_scope ON autonomy_policies(policy_scope, tenant_id, updated_at DESC)');
+
+    db.run(`CREATE TABLE IF NOT EXISTS growth_optimization_proposals (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        area TEXT NOT NULL CHECK (area IN ('content', 'targeting', 'experiment')),
+        title TEXT NOT NULL,
+        hypothesis TEXT NOT NULL,
+        change_plan TEXT NOT NULL,
+        measurement_plan TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'proposed' CHECK (status IN ('proposed', 'tested', 'approved', 'rejected', 'applied')),
+        test_result_json TEXT,
+        approved_by TEXT,
+        approved_at DATETIME,
+        applied_at DATETIME,
+        created_by TEXT NOT NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
     )`);
 
     databaseReady = new Promise((resolve, reject) => {
@@ -406,15 +627,46 @@ db.serialize(() => {
                 ['dispatch_retry_after', 'TEXT'],
                 ['dispatch_attempts', 'INTEGER NOT NULL DEFAULT 0']
             ].filter(([name]) => !existing.has(name));
-            const addNextColumn = (index) => {
-                if (index >= additions.length) return resolve();
+            const addNextMissionColumn = (index) => {
+                if (index >= additions.length) return migratePaidOrders();
                 const [name, type] = additions[index];
                 db.run(`ALTER TABLE pending_missions ADD COLUMN ${name} ${type}`, (alterError) => {
                     if (alterError) return reject(alterError);
-                    addNextColumn(index + 1);
+                    addNextMissionColumn(index + 1);
                 });
             };
-            addNextColumn(0);
+            const migratePaidOrders = () => {
+                db.all('PRAGMA table_info(paid_orders)', [], (ordersError, orderColumns) => {
+                    if (ordersError) return reject(ordersError);
+                    if (orderColumns.some(column => column.name === 'referral_claim_id')) {
+                        seedDefaultPolicies();
+                        return;
+                    }
+                    db.run('ALTER TABLE paid_orders ADD COLUMN referral_claim_id TEXT', (alterError) => {
+                        if (alterError) return reject(alterError);
+                        seedDefaultPolicies();
+                    });
+                });
+            };
+            const seedDefaultPolicies = () => {
+                db.run(
+                    `INSERT INTO autonomy_policies
+                        (policy_scope, tenant_id, mode, require_post_approval, emergency_stop, allow_external_contact, consent_required, spam_guard_enabled, allowlist_json, blocked_terms_json, daily_budget_cents, monthly_budget_cents, payment_cap_cents, metadata_json)
+                     SELECT 'owner', 'owner', 'approval', 1, 0, 0, 1, 1, '[]', '["spam","scrape","buy leads"]', 10000, 300000, 50000, '{"source":"default"}'
+                     WHERE NOT EXISTS (SELECT 1 FROM autonomy_policies WHERE policy_scope = 'owner')`,
+                    (ownerSeedError) => {
+                        if (ownerSeedError) return reject(ownerSeedError);
+                        db.run(
+                            `INSERT INTO autonomy_policies
+                                (policy_scope, tenant_id, mode, require_post_approval, emergency_stop, allow_external_contact, consent_required, spam_guard_enabled, allowlist_json, blocked_terms_json, daily_budget_cents, monthly_budget_cents, payment_cap_cents, metadata_json)
+                             SELECT 'tenant', 'default', 'manual', 1, 0, 0, 1, 1, '[]', '["spam","cold outreach"]', 0, 0, 0, '{"source":"default"}'
+                             WHERE NOT EXISTS (SELECT 1 FROM autonomy_policies WHERE policy_scope = 'tenant' AND tenant_id = 'default')`,
+                            (tenantSeedError) => tenantSeedError ? reject(tenantSeedError) : resolve()
+                        );
+                    }
+                );
+            };
+            addNextMissionColumn(0);
         });
     });
 });
@@ -534,6 +786,71 @@ function isDashboardAuthenticated(req) {
     if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) return false;
     req.dashboardActor = DASHBOARD_USERNAME;
     return true;
+}
+
+function parseJsonOrDefault(input, fallback) {
+    try {
+        return JSON.parse(input);
+    } catch {
+        return fallback;
+    }
+}
+
+function getOwnerAutonomyPolicy(callback) {
+    db.get(
+        `SELECT * FROM autonomy_policies
+         WHERE policy_scope = 'owner'
+         ORDER BY updated_at DESC
+         LIMIT 1`,
+        [],
+        (error, row) => {
+            if (error) return callback(error);
+            callback(null, row);
+        },
+    );
+}
+
+function getTenantAutonomyPolicy(tenantId, callback) {
+    db.get(
+        `SELECT * FROM autonomy_policies
+         WHERE policy_scope = 'tenant' AND tenant_id = ?
+         ORDER BY updated_at DESC
+         LIMIT 1`,
+        [tenantId],
+        (error, row) => {
+            if (error) return callback(error);
+            callback(null, row);
+        },
+    );
+}
+
+function effectivePolicy(row, fallback) {
+    if (!row) return fallback;
+    return {
+        policyScope: row.policy_scope,
+        tenantId: row.tenant_id,
+        mode: row.mode,
+        requirePostApproval: Boolean(row.require_post_approval),
+        emergencyStop: Boolean(row.emergency_stop),
+        allowExternalContact: Boolean(row.allow_external_contact),
+        consentRequired: Boolean(row.consent_required),
+        spamGuardEnabled: Boolean(row.spam_guard_enabled),
+        allowlist: parseJsonOrDefault(row.allowlist_json, []),
+        blockedTerms: parseJsonOrDefault(row.blocked_terms_json, []),
+        dailyBudgetCents: Number(row.daily_budget_cents),
+        monthlyBudgetCents: Number(row.monthly_budget_cents),
+        paymentCapCents: Number(row.payment_cap_cents),
+        metadataJson: parseJsonOrDefault(row.metadata_json, {}),
+    };
+}
+
+function violatesPolicy(content, policy) {
+    if (!policy.spamGuardEnabled) return null;
+    const text = String(content || '').toLowerCase();
+    const blockedTerm = (policy.blockedTerms || []).find((term) => typeof term === 'string' && term && text.includes(term.toLowerCase()));
+    if (blockedTerm) return `Beitrag enthält blockierten Begriff: ${blockedTerm}`;
+    if (text.length > 2000) return 'Beitrag überschreitet die maximale Länge für autonome Veröffentlichung.';
+    return null;
 }
 
 function writeRunnerControlAudit(id, status, details) {
@@ -687,14 +1004,23 @@ async function retryPendingMissions() {
 app.get('/api/products', (req, res) => {
     try {
         const configuration = getStripeConfiguration();
+        const checkoutReady = Boolean(stripe && configuration.secretReady && configuration.issues.length === 0);
+        const growthPlan = getGrowthPlanConfiguration(configuration.products, checkoutReady);
+        const tierCatalog = configuredTierCatalog().map((tier) => ({
+            ...tier,
+            annualPriceCents: annualPriceCents(tier.monthlyPriceCents, tier.annualDiscountPercent),
+        }));
         res.json({
             success: true,
-            checkoutReady: Boolean(stripe && configuration.secretReady && configuration.issues.length === 0),
+            checkoutReady,
             webhookReady: configuration.webhookReady,
             configurationIssues: configuration.issues,
             products: configuration.products.map(({ id, name, description, unitAmountCents, currency }) => ({
                 id, name, description, unitAmountCents, currency
-            }))
+            })),
+            growthPlan,
+            pricingTiers: tierCatalog,
+            successFeeModel: configuredSuccessFeeModel(),
         });
     } catch (error) {
         res.status(500).json({ success: false, error: error.message });
@@ -726,6 +1052,21 @@ app.post('/api/create-checkout-session', async (req, res) => {
             return res.status(503).json({ success: false, error: 'Im Produktionsbetrieb ist eine öffentliche HTTPS-URL für PUBLIC_BASE_URL erforderlich.' });
         }
         const baseUrl = publicUrl.origin;
+        const referralClaimId = typeof req.body?.referralClaimId === 'string' ? req.body.referralClaimId.trim() : '';
+        const funnelSessionId = typeof req.body?.funnelSessionId === 'string' ? req.body.funnelSessionId.trim() : '';
+        if (referralClaimId) {
+            const claim = await new Promise((resolve, reject) => {
+                db.get(
+                    `SELECT id, status FROM referral_claims WHERE id = ?`,
+                    [referralClaimId],
+                    (error, row) => error ? reject(error) : resolve(row),
+                );
+            });
+            if (!claim || claim.status === 'blocked') {
+                return res.status(400).json({ success: false, error: 'Referral-Attribution ist ungültig oder blockiert.' });
+            }
+        }
+        const checkoutMode = product.recurringInterval ? 'subscription' : 'payment';
         const session = await stripe.checkout.sessions.create({
             payment_method_types: ['card'],
             line_items: [{
@@ -736,14 +1077,28 @@ app.post('/api/create-checkout-session', async (req, res) => {
                         ...(product.description ? { description: product.description } : {})
                     },
                     unit_amount: product.unitAmountCents,
+                    ...(product.recurringInterval ? { recurring: { interval: product.recurringInterval } } : {}),
                 },
                 quantity: 1,
             }],
-            mode: 'payment',
+            mode: checkoutMode,
             success_url: `${baseUrl}/?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
             cancel_url: `${baseUrl}/?checkout=cancelled`,
-            metadata: { productId: product.id },
+            metadata: {
+                productId: product.id,
+                ...(referralClaimId ? { referralClaimId } : {}),
+                ...(funnelSessionId ? { funnelSessionId } : {}),
+            },
         });
+        if (funnelSessionId) {
+            trackFunnelEvent({
+                eventName: 'checkout_started',
+                sessionId: funnelSessionId,
+                metadata: { productId: product.id, mode: checkoutMode },
+            }, (eventError) => {
+                if (eventError) console.error('[FUNNEL] checkout_started konnte nicht gespeichert werden:', eventError.message);
+            });
+        }
         res.json({ success: true, url: session.url });
     } catch (error) {
         console.error('[CHECKOUT ERROR]', {
@@ -763,13 +1118,668 @@ app.get('/api/marketing-queue', (req, res) => {
     });
 });
 
+app.get('/api/revenue-foundation/config', (_req, res) => {
+    try {
+        const stripeConfiguration = getStripeConfiguration();
+        const checkoutReady = Boolean(stripe && stripeConfiguration.secretReady && stripeConfiguration.issues.length === 0);
+        const pricingTiers = configuredTierCatalog().map((tier) => ({
+            ...tier,
+            annualPriceCents: annualPriceCents(tier.monthlyPriceCents, tier.annualDiscountPercent),
+        }));
+        res.json({
+            success: true,
+            growthPlan: getGrowthPlanConfiguration(stripeConfiguration.products, checkoutReady),
+            pricingTiers,
+            successFeeModel: configuredSuccessFeeModel(),
+            funnelEvents,
+            industryProfiles: getIndustryProfiles(),
+            defaultSimulation: defaultSimulatorAssumptions(),
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+app.post('/api/funnel/track', (req, res) => {
+    const eventName = typeof req.body?.eventName === 'string' ? req.body.eventName.trim() : '';
+    const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : '';
+    if (!isValidFunnelEvent(eventName)) {
+        return res.status(400).json({ success: false, error: 'Unbekanntes Funnel-Event.' });
+    }
+    if (!sessionId || sessionId.length > 120) {
+        return res.status(400).json({ success: false, error: 'sessionId ist erforderlich und darf maximal 120 Zeichen lang sein.' });
+    }
+    trackFunnelEvent({
+        eventName,
+        sessionId,
+        metadata: req.body?.metadata || {},
+    }, (error) => {
+        if (error) return res.status(500).json({ success: false, error: error.message });
+        res.status(201).json({ success: true });
+    });
+});
+
+app.get('/api/funnel/summary', (_req, res) => {
+    db.all(
+        `SELECT event_name, COUNT(*) AS count
+         FROM funnel_events
+         GROUP BY event_name`,
+        [],
+        (error, rows) => {
+            if (error) return res.status(500).json({ success: false, error: error.message });
+            const counts = Object.fromEntries(rows.map((row) => [row.event_name, Number(row.count)]));
+            const landing = counts.landing_visit || 0;
+            const registrations = counts.registration || 0;
+            const checkouts = counts.checkout_started || 0;
+            const activations = counts.activation || 0;
+            const firstRevenue = counts.first_verified_revenue || 0;
+            res.json({
+                success: true,
+                counts,
+                conversion: {
+                    landingToRegistrationPercent: landing ? Number((registrations * 100 / landing).toFixed(2)) : 0,
+                    registrationToCheckoutPercent: registrations ? Number((checkouts * 100 / registrations).toFixed(2)) : 0,
+                    checkoutToActivationPercent: checkouts ? Number((activations * 100 / checkouts).toFixed(2)) : 0,
+                    activationToFirstRevenuePercent: activations ? Number((firstRevenue * 100 / activations).toFixed(2)) : 0,
+                },
+            });
+        }
+    );
+});
+
+app.post('/api/referrals/claims', (req, res) => {
+    const referralCode = typeof req.body?.referralCode === 'string' ? req.body.referralCode.trim().toLowerCase() : '';
+    const role = typeof req.body?.role === 'string' ? req.body.role.trim().toLowerCase() : 'affiliate';
+    const attributionKey = typeof req.body?.attributionKey === 'string' ? req.body.attributionKey.trim() : '';
+    const funnelSessionId = typeof req.body?.funnelSessionId === 'string' ? req.body.funnelSessionId.trim() : '';
+    if (!/^[a-z0-9][a-z0-9_-]{2,39}$/.test(referralCode)) {
+        return res.status(400).json({ success: false, error: 'referralCode ist ungültig.' });
+    }
+    if (!attributionKey || attributionKey.length > 120) {
+        return res.status(400).json({ success: false, error: 'attributionKey ist erforderlich und darf maximal 120 Zeichen lang sein.' });
+    }
+    const ipHash = hashValue(req.ip);
+    const userAgentHash = hashValue(req.get('user-agent') || '');
+    const fingerprintHash = hashValue(`${ipHash}:${userAgentHash}:${referralCode}`);
+    db.get(
+        `SELECT COUNT(*) AS attempts
+         FROM referral_claims
+         WHERE ip_hash = ? AND created_at >= datetime('now', '-1 day')`,
+        [ipHash],
+        (attemptError, attemptRow) => {
+            if (attemptError) return res.status(500).json({ success: false, error: attemptError.message });
+            if (Number(attemptRow.attempts) >= 5) {
+                return res.status(429).json({ success: false, error: 'Zu viele Referral-Versuche von derselben Quelle.' });
+            }
+            db.get(
+                `SELECT COUNT(DISTINCT referral_code) AS codes
+                 FROM referral_claims
+                 WHERE user_agent_hash = ? AND created_at >= datetime('now', '-30 day')`,
+                [userAgentHash],
+                (fraudError, fraudRow) => {
+                    if (fraudError) return res.status(500).json({ success: false, error: fraudError.message });
+                    if (Number(fraudRow.codes) >= 3) {
+                        return res.status(409).json({ success: false, error: 'Attribution wurde aus Anti-Fraud-Gründen blockiert.' });
+                    }
+                    const id = randomUUID();
+                    db.run(
+                        `INSERT INTO referral_claims
+                            (id, referral_code, role, funnel_session_id, attribution_key, fingerprint_hash, ip_hash, user_agent_hash, status)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'claimed')`,
+                        [id, referralCode, role, funnelSessionId || null, attributionKey, fingerprintHash, ipHash, userAgentHash],
+                        (insertError) => {
+                            if (insertError) {
+                                const statusCode = /UNIQUE/.test(insertError.message) ? 409 : 500;
+                                return res.status(statusCode).json({
+                                    success: false,
+                                    error: statusCode === 409
+                                        ? 'Die Attribution wurde bereits registriert.'
+                                        : insertError.message,
+                                });
+                            }
+                            res.status(201).json({
+                                success: true,
+                                claim: { id, referralCode, role, status: 'claimed', feePercent: referralFeePercentForRole(role) },
+                            });
+                        }
+                    );
+                }
+            );
+        }
+    );
+});
+
+app.post('/api/referrals/:id/verify', (req, res) => {
+    if (!isDashboardAuthenticated(req)) {
+        return res.status(403).json({ success: false, error: 'Verifizierung ist nur im authentifizierten Admin-Bereich verfügbar.' });
+    }
+    const claimId = req.params.id;
+    const externalReference = typeof req.body?.externalReference === 'string' ? req.body.externalReference.trim() : '';
+    const verificationNote = typeof req.body?.verificationNote === 'string' ? req.body.verificationNote.trim() : '';
+    if (!externalReference || externalReference.length > 200) {
+        return res.status(400).json({ success: false, error: 'Eine externe Referenz ist erforderlich.' });
+    }
+    db.get(
+        `SELECT id, status, attributable_amount_total, success_fee_percent
+         FROM referral_claims
+         WHERE id = ?`,
+        [claimId],
+        (lookupError, claim) => {
+            if (lookupError) return res.status(500).json({ success: false, error: lookupError.message });
+            if (!claim) return res.status(404).json({ success: false, error: 'Referral-Claim nicht gefunden.' });
+            if (claim.status !== 'attributed' && claim.status !== 'verified') {
+                return res.status(409).json({ success: false, error: 'Nur attribuierte Claims können extern verifiziert werden.' });
+            }
+            db.run(
+                `UPDATE referral_claims
+                 SET status = 'verified',
+                     verified_by = ?,
+                     external_reference = ?,
+                     verification_note = ?,
+                     external_verified_at = CURRENT_TIMESTAMP,
+                     updated_at = CURRENT_TIMESTAMP
+                 WHERE id = ?`,
+                [req.dashboardActor || DASHBOARD_USERNAME || 'admin', externalReference, verificationNote.slice(0, 500), claimId],
+                (updateError) => {
+                    if (updateError) return res.status(500).json({ success: false, error: updateError.message });
+                    res.json({
+                        success: true,
+                        claim: {
+                            id: claimId,
+                            status: 'verified',
+                            attributableAmountTotal: claim.attributable_amount_total,
+                            successFeePercent: claim.success_fee_percent,
+                        },
+                    });
+                }
+            );
+        }
+    );
+});
+
+app.get('/api/referrals/revenue-share', (_req, res) => {
+    db.all(
+        `SELECT id, referral_code, role, customer_email, attributable_amount_total, success_fee_percent, success_fee_cents, external_reference, external_verified_at
+         FROM referral_claims
+         WHERE status = 'verified'
+         ORDER BY external_verified_at DESC`,
+        [],
+        (error, rows) => {
+            if (error) return res.status(500).json({ success: false, error: error.message });
+            const totals = rows.reduce((aggregate, item) => {
+                aggregate.revenueCents += Number(item.attributable_amount_total || 0);
+                aggregate.successFeeCents += Number(item.success_fee_cents || 0);
+                return aggregate;
+            }, { revenueCents: 0, successFeeCents: 0 });
+            res.json({ success: true, claims: rows, totals });
+        }
+    );
+});
+
+app.get('/api/policies/owner', (req, res) => {
+    if (!isDashboardAuthenticated(req)) {
+        return res.status(403).json({ success: false, error: 'Owner-Policy ist nur im Admin-Bereich sichtbar.' });
+    }
+    getOwnerAutonomyPolicy((error, row) => {
+        if (error) return res.status(500).json({ success: false, error: error.message });
+        res.json({ success: true, policy: effectivePolicy(row, null) });
+    });
+});
+
+app.put('/api/policies/owner', (req, res) => {
+    if (!isDashboardAuthenticated(req)) {
+        return res.status(403).json({ success: false, error: 'Owner-Policy kann nur im Admin-Bereich geändert werden.' });
+    }
+    const mode = typeof req.body?.mode === 'string' ? req.body.mode : 'approval';
+    if (!['manual', 'approval', 'autonomous'].includes(mode)) {
+        return res.status(400).json({ success: false, error: 'Ungültiger Modus.' });
+    }
+    const allowlist = Array.isArray(req.body?.allowlist) ? req.body.allowlist.slice(0, 30) : [];
+    const blockedTerms = Array.isArray(req.body?.blockedTerms) ? req.body.blockedTerms.slice(0, 30) : ['spam', 'cold outreach'];
+    const values = [
+        mode,
+        req.body?.requirePostApproval === false ? 0 : 1,
+        req.body?.emergencyStop === true ? 1 : 0,
+        req.body?.allowExternalContact === true ? 1 : 0,
+        req.body?.consentRequired === false ? 0 : 1,
+        req.body?.spamGuardEnabled === false ? 0 : 1,
+        JSON.stringify(allowlist),
+        JSON.stringify(blockedTerms),
+        Number.isSafeInteger(req.body?.dailyBudgetCents) ? req.body.dailyBudgetCents : 10_000,
+        Number.isSafeInteger(req.body?.monthlyBudgetCents) ? req.body.monthlyBudgetCents : 300_000,
+        Number.isSafeInteger(req.body?.paymentCapCents) ? req.body.paymentCapCents : 50_000,
+        JSON.stringify(sanitizeMetadata(req.body?.metadata || {})),
+    ];
+    db.run(
+        `INSERT INTO autonomy_policies
+            (policy_scope, tenant_id, mode, require_post_approval, emergency_stop, allow_external_contact, consent_required, spam_guard_enabled, allowlist_json, blocked_terms_json, daily_budget_cents, monthly_budget_cents, payment_cap_cents, metadata_json)
+         VALUES ('owner', 'owner', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        values,
+        (error) => error
+            ? res.status(500).json({ success: false, error: error.message })
+            : res.status(201).json({ success: true })
+    );
+});
+
+app.get('/api/policies/tenant/:tenantId', (req, res) => {
+    getTenantAutonomyPolicy(req.params.tenantId, (error, row) => {
+        if (error) return res.status(500).json({ success: false, error: error.message });
+        res.json({
+            success: true,
+            policy: effectivePolicy(row, {
+                policyScope: 'tenant',
+                tenantId: req.params.tenantId,
+                mode: 'manual',
+                requirePostApproval: true,
+                emergencyStop: false,
+                allowExternalContact: false,
+                consentRequired: true,
+                spamGuardEnabled: true,
+                allowlist: [],
+                blockedTerms: ['spam', 'cold outreach'],
+                dailyBudgetCents: 0,
+                monthlyBudgetCents: 0,
+                paymentCapCents: 0,
+                metadataJson: {},
+            }),
+        });
+    });
+});
+
+app.put('/api/policies/tenant/:tenantId', (req, res) => {
+    const tenantId = req.params.tenantId.slice(0, 80);
+    const mode = typeof req.body?.mode === 'string' ? req.body.mode : 'manual';
+    if (!['manual', 'approval', 'autonomous'].includes(mode)) {
+        return res.status(400).json({ success: false, error: 'Ungültiger Tenant-Modus.' });
+    }
+    db.run(
+        `INSERT INTO autonomy_policies
+            (policy_scope, tenant_id, mode, require_post_approval, emergency_stop, allow_external_contact, consent_required, spam_guard_enabled, allowlist_json, blocked_terms_json, daily_budget_cents, monthly_budget_cents, payment_cap_cents, metadata_json)
+         VALUES ('tenant', ?, ?, ?, 0, 0, 1, 1, '[]', '["spam","cold outreach"]', ?, ?, ?, '{}')`,
+        [
+            tenantId,
+            mode,
+            mode === 'manual' ? 1 : req.body?.requirePostApproval === true ? 1 : 0,
+            Number.isSafeInteger(req.body?.dailyBudgetCents) ? req.body.dailyBudgetCents : 0,
+            Number.isSafeInteger(req.body?.monthlyBudgetCents) ? req.body.monthlyBudgetCents : 0,
+            Number.isSafeInteger(req.body?.paymentCapCents) ? req.body.paymentCapCents : 0,
+        ],
+        (error) => error
+            ? res.status(500).json({ success: false, error: error.message })
+            : res.status(201).json({ success: true })
+    );
+});
+
+app.post('/api/policies/owner/emergency-stop', (req, res) => {
+    if (!isDashboardAuthenticated(req)) {
+        return res.status(403).json({ success: false, error: 'Emergency Stop ist nur im Admin-Bereich erlaubt.' });
+    }
+    const enabled = req.body?.enabled === true;
+    db.run(
+        `INSERT INTO autonomy_policies
+            (policy_scope, tenant_id, mode, require_post_approval, emergency_stop, allow_external_contact, consent_required, spam_guard_enabled, allowlist_json, blocked_terms_json, daily_budget_cents, monthly_budget_cents, payment_cap_cents, metadata_json)
+         SELECT 'owner', tenant_id, mode, require_post_approval, ?, allow_external_contact, consent_required, spam_guard_enabled, allowlist_json, blocked_terms_json, daily_budget_cents, monthly_budget_cents, payment_cap_cents, metadata_json
+         FROM autonomy_policies
+         WHERE policy_scope = 'owner'
+         ORDER BY updated_at DESC
+         LIMIT 1`,
+        [enabled ? 1 : 0],
+        (error) => error
+            ? res.status(500).json({ success: false, error: error.message })
+            : res.status(201).json({ success: true, emergencyStop: enabled })
+    );
+});
+
+app.get('/api/onboarding/profiles', (_req, res) => {
+    res.json({ success: true, profiles: getIndustryProfiles() });
+});
+
+app.post('/api/onboarding/roadmap', (req, res) => {
+    try {
+        const roadmap = buildOnboardingRoadmap({
+            industryId: req.body?.industryId,
+            goal: req.body?.goal,
+            currentStage: req.body?.currentStage,
+        });
+        res.json({ success: true, roadmap });
+    } catch (error) {
+        res.status(400).json({ success: false, error: error.message });
+    }
+});
+
+app.post('/api/revenue/simulate', (req, res) => {
+    try {
+        res.json({ success: true, simulation: simulateRevenueScenario(req.body || {}) });
+    } catch (error) {
+        res.status(400).json({ success: false, error: error.message });
+    }
+});
+
+app.post('/api/marketing/autonomous-draft', (req, res) => {
+    const industry = typeof req.body?.industry === 'string' ? req.body.industry.trim() : '';
+    const offer = typeof req.body?.offer === 'string' ? req.body.offer.trim() : '';
+    const audience = typeof req.body?.audience === 'string' ? req.body.audience.trim() : '';
+    const tenantId = typeof req.body?.tenantId === 'string' ? req.body.tenantId.trim().slice(0, 80) : 'default';
+    const platforms = Array.isArray(req.body?.platforms) && req.body.platforms.length
+        ? req.body.platforms.map((item) => String(item))
+        : ['LinkedIn'];
+    const scheduledFor = typeof req.body?.scheduledFor === 'string' ? req.body.scheduledFor : null;
+    if ([industry, offer, audience].some((value) => value.length > 120)) {
+        return res.status(400).json({ success: false, error: 'Branche, Angebot und Zielgruppe dürfen jeweils höchstens 120 Zeichen lang sein.' });
+    }
+    getOwnerAutonomyPolicy((ownerError, ownerRow) => {
+        if (ownerError) return res.status(500).json({ success: false, error: ownerError.message });
+        getTenantAutonomyPolicy(tenantId, (tenantError, tenantRow) => {
+            if (tenantError) return res.status(500).json({ success: false, error: tenantError.message });
+            const ownerPolicy = effectivePolicy(ownerRow, null);
+            const tenantPolicy = effectivePolicy(tenantRow, {
+                mode: 'manual',
+                requirePostApproval: true,
+                emergencyStop: false,
+                spamGuardEnabled: true,
+                blockedTerms: ['spam', 'cold outreach'],
+            });
+            const ownerAutonomousAllowed = Boolean(ownerPolicy
+                && ownerPolicy.mode === 'autonomous'
+                && !ownerPolicy.emergencyStop
+                && ownerPolicy.allowExternalContact
+                && ownerPolicy.consentRequired);
+            const generated = [];
+            const runNext = (index) => {
+                if (index >= platforms.length) {
+                    return res.status(201).json({ success: true, generated });
+                }
+                const platform = platforms[index];
+                kernel.generateMarketingDraft({ platform, industry, offer, audience }, (draftError, queueId) => {
+                    if (draftError) return res.status(500).json({ success: false, error: draftError.message });
+                    const contentForPolicy = `${industry} ${offer} ${audience}`;
+                    const policyViolation = violatesPolicy(contentForPolicy, ownerAutonomousAllowed ? ownerPolicy : tenantPolicy);
+                    const requireApproval = ownerAutonomousAllowed
+                        ? Boolean(ownerPolicy.requirePostApproval) || Boolean(policyViolation)
+                        : tenantPolicy.mode !== 'autonomous' || Boolean(tenantPolicy.requirePostApproval) || Boolean(policyViolation);
+                    const approvalStatus = requireApproval ? 'pending' : 'approved';
+                    const publishStatus = requireApproval ? 'awaiting_approval' : 'ready_for_dispatch';
+                    const approvedBy = requireApproval ? null : ownerAutonomousAllowed ? 'owner-standing-policy' : `tenant-policy:${tenantId}`;
+                    db.run(
+                        `INSERT OR REPLACE INTO marketing_publication_schedule
+                            (queue_id, platform, approval_status, approved_by, approved_at, scheduled_for, publish_status, publish_note, updated_at)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+                        [
+                            queueId,
+                            platform,
+                            approvalStatus,
+                            approvedBy,
+                            approvedBy ? new Date().toISOString() : null,
+                            scheduledFor,
+                            publishStatus,
+                            policyViolation || null,
+                        ],
+                        (scheduleError) => {
+                            if (scheduleError) return res.status(500).json({ success: false, error: scheduleError.message });
+                            db.run(
+                                'UPDATE pending_marketing_queue SET status = ? WHERE id = ?',
+                                [requireApproval ? 'awaiting_approval' : 'approved_for_dispatch', queueId],
+                                (updateError) => {
+                                    if (updateError) return res.status(500).json({ success: false, error: updateError.message });
+                                    generated.push({
+                                        queueId,
+                                        platform,
+                                        approvalStatus,
+                                        publishStatus,
+                                        policyMode: ownerAutonomousAllowed ? 'owner-autonomous' : tenantPolicy.mode,
+                                        policyViolation,
+                                    });
+                                    runNext(index + 1);
+                                }
+                            );
+                        }
+                    );
+                });
+            };
+            runNext(0);
+        });
+    });
+});
+
+app.get('/api/marketing/schedule', (_req, res) => {
+    db.all(
+        `SELECT schedule.*, queue.content, queue.status AS queue_status
+         FROM marketing_publication_schedule AS schedule
+         JOIN pending_marketing_queue AS queue ON queue.id = schedule.queue_id
+         ORDER BY schedule.created_at DESC
+         LIMIT 100`,
+        [],
+        (error, rows) => error
+            ? res.status(500).json({ success: false, error: error.message })
+            : res.json({ success: true, items: rows })
+    );
+});
+
+app.post('/api/marketing/schedule/:queueId/approve', (req, res) => {
+    if (!isDashboardAuthenticated(req)) {
+        return res.status(403).json({ success: false, error: 'Freigaben sind nur im Admin-Bereich möglich.' });
+    }
+    const queueId = Number(req.params.queueId);
+    if (!Number.isSafeInteger(queueId)) return res.status(400).json({ success: false, error: 'Ungültige Queue-ID.' });
+    db.run(
+        `UPDATE marketing_publication_schedule
+         SET approval_status = 'approved', approved_by = ?, approved_at = CURRENT_TIMESTAMP,
+             publish_status = 'ready_for_dispatch', updated_at = CURRENT_TIMESTAMP
+         WHERE queue_id = ?`,
+        [req.dashboardActor || DASHBOARD_USERNAME || 'admin', queueId],
+        function onRun(error) {
+            if (error) return res.status(500).json({ success: false, error: error.message });
+            if (this.changes !== 1) return res.status(404).json({ success: false, error: 'Eintrag nicht gefunden.' });
+            db.run('UPDATE pending_marketing_queue SET status = ? WHERE id = ?', ['approved_for_dispatch', queueId], () => {
+                res.json({ success: true });
+            });
+        }
+    );
+});
+
+app.post('/api/marketing/schedule/:queueId/reject', (req, res) => {
+    if (!isDashboardAuthenticated(req)) {
+        return res.status(403).json({ success: false, error: 'Ablehnungen sind nur im Admin-Bereich möglich.' });
+    }
+    const queueId = Number(req.params.queueId);
+    if (!Number.isSafeInteger(queueId)) return res.status(400).json({ success: false, error: 'Ungültige Queue-ID.' });
+    db.run(
+        `UPDATE marketing_publication_schedule
+         SET approval_status = 'rejected', publish_status = 'cancelled', updated_at = CURRENT_TIMESTAMP
+         WHERE queue_id = ?`,
+        [queueId],
+        function onRun(error) {
+            if (error) return res.status(500).json({ success: false, error: error.message });
+            if (this.changes !== 1) return res.status(404).json({ success: false, error: 'Eintrag nicht gefunden.' });
+            db.run('UPDATE pending_marketing_queue SET status = ? WHERE id = ?', ['rejected', queueId], () => {
+                res.json({ success: true });
+            });
+        }
+    );
+});
+
+app.post('/api/marketing/schedule/:queueId/dispatch', (req, res) => {
+    if (!isDashboardAuthenticated(req)) {
+        return res.status(403).json({ success: false, error: 'Dispatch ist nur im Admin-Bereich möglich.' });
+    }
+    const queueId = Number(req.params.queueId);
+    if (!Number.isSafeInteger(queueId)) return res.status(400).json({ success: false, error: 'Ungültige Queue-ID.' });
+    getOwnerAutonomyPolicy((ownerError, ownerRow) => {
+        if (ownerError) return res.status(500).json({ success: false, error: ownerError.message });
+        const ownerPolicy = effectivePolicy(ownerRow, null);
+        if (!ownerPolicy || ownerPolicy.emergencyStop) {
+            return res.status(409).json({ success: false, error: 'Emergency Stop aktiv: kein Dispatch möglich.' });
+        }
+        db.get(
+            `SELECT * FROM marketing_publication_schedule WHERE queue_id = ?`,
+            [queueId],
+            (lookupError, item) => {
+                if (lookupError) return res.status(500).json({ success: false, error: lookupError.message });
+                if (!item) return res.status(404).json({ success: false, error: 'Eintrag nicht gefunden.' });
+                if (item.approval_status !== 'approved') {
+                    return res.status(409).json({ success: false, error: 'Nur freigegebene Einträge dürfen dispatcht werden.' });
+                }
+                if (item.scheduled_for && Date.parse(item.scheduled_for) > Date.now()) {
+                    return res.status(409).json({ success: false, error: 'Geplanter Zeitpunkt noch nicht erreicht.' });
+                }
+                db.run(
+                    `UPDATE marketing_publication_schedule
+                     SET publish_status = 'dispatched', updated_at = CURRENT_TIMESTAMP, publish_note = ?
+                     WHERE queue_id = ?`,
+                    ['Dispatch ausgelöst; externe Veröffentlichung bleibt durch Integrations- und Policy-Guardrails gesteuert.', queueId],
+                    (updateError) => {
+                        if (updateError) return res.status(500).json({ success: false, error: updateError.message });
+                        db.run('UPDATE pending_marketing_queue SET status = ? WHERE id = ?', ['dispatched', queueId], () => {
+                            res.json({ success: true });
+                        });
+                    }
+                );
+            }
+        );
+    });
+});
+
+app.get('/api/growth/optimization/proposals', (_req, res) => {
+    db.all(
+        `SELECT id, area, title, hypothesis, change_plan AS changePlan, measurement_plan AS measurementPlan,
+                status, test_result_json AS testResultJson, approved_by AS approvedBy, approved_at AS approvedAt,
+                applied_at AS appliedAt, created_by AS createdBy, created_at AS createdAt, updated_at AS updatedAt
+         FROM growth_optimization_proposals
+         ORDER BY id DESC
+         LIMIT 100`,
+        [],
+        (error, rows) => error
+            ? res.status(500).json({ success: false, error: error.message })
+            : res.json({
+                success: true,
+                proposals: rows.map((row) => ({
+                    ...row,
+                    testResult: row.testResultJson ? parseJsonOrDefault(row.testResultJson, {}) : null,
+                })),
+                policy: {
+                    note: 'Selbstoptimierung läuft nur über Proposal/Test/Approval. Keine autonome Code-Deployment-Garantie.',
+                },
+            })
+    );
+});
+
+app.post('/api/growth/optimization/proposals', (req, res) => {
+    const area = typeof req.body?.area === 'string' ? req.body.area : '';
+    const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+    const hypothesis = typeof req.body?.hypothesis === 'string' ? req.body.hypothesis.trim() : '';
+    const changePlan = typeof req.body?.changePlan === 'string' ? req.body.changePlan.trim() : '';
+    const measurementPlan = typeof req.body?.measurementPlan === 'string' ? req.body.measurementPlan.trim() : '';
+    const createdBy = typeof req.body?.createdBy === 'string' ? req.body.createdBy.trim().slice(0, 120) : 'system';
+    if (!['content', 'targeting', 'experiment'].includes(area)) {
+        return res.status(400).json({ success: false, error: 'area muss content, targeting oder experiment sein.' });
+    }
+    if ([title, hypothesis, changePlan, measurementPlan].some((value) => value.length < 10 || value.length > 2000)) {
+        return res.status(400).json({ success: false, error: 'title, hypothesis, changePlan und measurementPlan müssen 10 bis 2000 Zeichen lang sein.' });
+    }
+    db.run(
+        `INSERT INTO growth_optimization_proposals
+            (area, title, hypothesis, change_plan, measurement_plan, created_by)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [area, title, hypothesis, changePlan, measurementPlan, createdBy],
+        function onRun(error) {
+            if (error) return res.status(500).json({ success: false, error: error.message });
+            res.status(201).json({ success: true, proposalId: this.lastID });
+        }
+    );
+});
+
+app.post('/api/growth/optimization/proposals/:id/test', (req, res) => {
+    const proposalId = Number(req.params.id);
+    if (!Number.isSafeInteger(proposalId) || proposalId < 1) {
+        return res.status(400).json({ success: false, error: 'Ungültige Proposal-ID.' });
+    }
+    const baseline = Number(req.body?.baselineValue);
+    const variant = Number(req.body?.variantValue);
+    if (!Number.isFinite(baseline) || !Number.isFinite(variant) || baseline <= 0) {
+        return res.status(400).json({ success: false, error: 'baselineValue und variantValue müssen numerisch sein; baselineValue > 0.' });
+    }
+    const upliftPercent = Number((((variant - baseline) / baseline) * 100).toFixed(2));
+    const sampleSize = Number(req.body?.sampleSize);
+    const passed = upliftPercent >= Number(req.body?.minUpliftPercent ?? 0) && Number.isFinite(sampleSize) && sampleSize >= 30;
+    const result = {
+        baselineValue: baseline,
+        variantValue: variant,
+        upliftPercent,
+        sampleSize: Number.isFinite(sampleSize) ? sampleSize : null,
+        passed,
+        note: 'Automatische Bewertung ersetzt keine fachliche Abnahme.',
+    };
+    db.run(
+        `UPDATE growth_optimization_proposals
+         SET status = 'tested', test_result_json = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND status IN ('proposed', 'tested')`,
+        [JSON.stringify(result), proposalId],
+        function onRun(error) {
+            if (error) return res.status(500).json({ success: false, error: error.message });
+            if (this.changes !== 1) return res.status(409).json({ success: false, error: 'Proposal ist nicht im testbaren Status.' });
+            res.json({ success: true, result });
+        }
+    );
+});
+
+app.post('/api/growth/optimization/proposals/:id/approve', (req, res) => {
+    if (!isDashboardAuthenticated(req)) {
+        return res.status(403).json({ success: false, error: 'Freigaben sind nur im Admin-Bereich möglich.' });
+    }
+    const proposalId = Number(req.params.id);
+    if (!Number.isSafeInteger(proposalId) || proposalId < 1) {
+        return res.status(400).json({ success: false, error: 'Ungültige Proposal-ID.' });
+    }
+    const decision = req.body?.approve === false ? 'rejected' : 'approved';
+    db.run(
+        `UPDATE growth_optimization_proposals
+         SET status = ?, approved_by = ?, approved_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND status IN ('tested', 'approved')`,
+        [decision, req.dashboardActor || DASHBOARD_USERNAME || 'admin', proposalId],
+        function onRun(error) {
+            if (error) return res.status(500).json({ success: false, error: error.message });
+            if (this.changes !== 1) return res.status(409).json({ success: false, error: 'Proposal ist nicht freigabefähig.' });
+            res.json({ success: true, status: decision });
+        }
+    );
+});
+
+app.post('/api/growth/optimization/proposals/:id/apply', (req, res) => {
+    if (!isDashboardAuthenticated(req)) {
+        return res.status(403).json({ success: false, error: 'Apply ist nur im Admin-Bereich möglich.' });
+    }
+    const proposalId = Number(req.params.id);
+    if (!Number.isSafeInteger(proposalId) || proposalId < 1) {
+        return res.status(400).json({ success: false, error: 'Ungültige Proposal-ID.' });
+    }
+    db.run(
+        `UPDATE growth_optimization_proposals
+         SET status = 'applied', applied_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND status = 'approved'`,
+        [proposalId],
+        function onRun(error) {
+            if (error) return res.status(500).json({ success: false, error: error.message });
+            if (this.changes !== 1) return res.status(409).json({ success: false, error: 'Nur freigegebene Proposals können angewendet werden.' });
+            kernel.logAudit('GROWTH_OPTIMIZATION_APPLIED', `Proposal ${proposalId} wurde nach Test und Freigabe angewendet.`);
+            res.json({ success: true, status: 'applied' });
+        }
+    );
+});
+
 app.get('/api/dashboard-stats', (req, res) => {
     db.get(`SELECT
         (SELECT COUNT(*) FROM pending_missions WHERE status IN ('pending', 'queued', 'running')) AS pendingMissions,
         (SELECT COUNT(*) FROM pending_marketing_queue WHERE status = 'draft') AS marketingDrafts,
+        (SELECT COUNT(*) FROM marketing_publication_schedule WHERE approval_status = 'pending') AS pendingMarketingApprovals,
         (SELECT COUNT(*) FROM paid_orders) AS paidOrders,
         (SELECT COUNT(*) FROM paid_orders WHERE fulfillment_status = 'pending') AS pendingFulfillment,
-        (SELECT COALESCE(SUM(amount_total), 0) FROM paid_orders) AS revenueCents`,
+        (SELECT COALESCE(SUM(amount_total), 0) FROM paid_orders) AS revenueCents,
+        (SELECT COUNT(*) FROM funnel_events WHERE event_name = 'landing_visit') AS funnelLandingVisits,
+        (SELECT COUNT(*) FROM funnel_events WHERE event_name = 'registration') AS funnelRegistrations,
+        (SELECT COUNT(*) FROM funnel_events WHERE event_name = 'checkout_started') AS funnelCheckoutStarts,
+        (SELECT COUNT(*) FROM funnel_events WHERE event_name = 'activation') AS funnelActivations,
+        (SELECT COUNT(*) FROM funnel_events WHERE event_name = 'first_verified_revenue') AS funnelFirstRevenue,
+        (SELECT COALESCE(SUM(success_fee_cents), 0) FROM referral_claims WHERE status = 'verified') AS verifiedSuccessFeeCents`,
     [], (err, row) => {
         if (err) return res.status(500).json({ success: false, error: err.message });
         res.json({
@@ -778,9 +1788,16 @@ app.get('/api/dashboard-stats', (req, res) => {
                 agentCount: 1,
                 pendingMissions: row.pendingMissions,
                 marketingDrafts: row.marketingDrafts,
+                pendingMarketingApprovals: row.pendingMarketingApprovals,
                 paidOrders: row.paidOrders,
                 revenueCents: row.revenueCents,
-                pendingFulfillment: row.pendingFulfillment
+                pendingFulfillment: row.pendingFulfillment,
+                funnelLandingVisits: row.funnelLandingVisits,
+                funnelRegistrations: row.funnelRegistrations,
+                funnelCheckoutStarts: row.funnelCheckoutStarts,
+                funnelActivations: row.funnelActivations,
+                funnelFirstRevenue: row.funnelFirstRevenue,
+                verifiedSuccessFeeCents: row.verifiedSuccessFeeCents,
             }
         });
     });

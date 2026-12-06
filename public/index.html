@@ -380,6 +380,47 @@
             </section>
 
             <section id="compliance">
+                <div class="section-heading"><div><h2>Revenue &amp; Growth Foundation</h2><p>Konfigurierbare Tier-Szenarien, Attribution, Policy-Steuerung und messbare Optimierung.</p></div></div>
+                <div class="main-grid">
+                    <article class="card">
+                        <div class="card-header"><div><h3 class="card-title">Preismodelle &amp; Erfolgsanteile</h3><p class="card-description">Szenario-basierte Tiers (Starter/Pro/Business) inklusive Jahresrabatt. Keine Umsatzgarantien.</p></div><span class="pill neutral" id="growth-plan-status">Wird geladen</span></div>
+                        <div id="tier-comparison" class="queue-list"><div class="empty-state">Tier-Vergleich wird geladen …</div></div>
+                        <p class="card-description" id="success-fee-note">Erfolgsanteile gelten nur für extern verifizierte, spezifisch attribuierte Umsätze.</p>
+                    </article>
+                    <article class="card">
+                        <div class="card-header"><div><h3 class="card-title">Funnel, Onboarding &amp; Simulation</h3><p class="card-description">Erstpartei-Events: Landing, Registrierung, Checkout, Aktivierung, erster verifizierter Umsatz.</p></div></div>
+                        <div class="mission-form">
+                            <p class="notice" id="funnel-summary">Funnel wird geladen …</p>
+                            <label for="roadmap-industry">Branchenprofil</label>
+                            <select id="roadmap-industry"><option value="">Bitte wählen</option></select>
+                            <label for="roadmap-goal">Ziel (optional)</label>
+                            <input id="roadmap-goal" maxlength="180" placeholder="z. B. 10 qualifizierte Leads/Monat">
+                            <button class="button secondary" id="roadmap-button" type="button">Roadmap erzeugen</button>
+                            <div id="roadmap-output" class="queue-list"></div>
+                            <label for="sim-visitors">Monatliche Besucher:innen</label>
+                            <input id="sim-visitors" type="number" min="100" step="100" value="1500">
+                            <label for="sim-registration-rate">Registrierung %</label>
+                            <input id="sim-registration-rate" type="number" min="0" max="100" step="0.1" value="6">
+                            <label for="sim-checkout-rate">Checkout %</label>
+                            <input id="sim-checkout-rate" type="number" min="0" max="100" step="0.1" value="18">
+                            <label for="sim-activation-rate">Aktivierung %</label>
+                            <input id="sim-activation-rate" type="number" min="0" max="100" step="0.1" value="55">
+                            <label for="sim-first-revenue-rate">1. Umsatz %</label>
+                            <input id="sim-first-revenue-rate" type="number" min="0" max="100" step="0.1" value="32">
+                            <label for="sim-aov">Ø Auftragswert in Cent</label>
+                            <input id="sim-aov" type="number" min="100" step="100" value="7900">
+                            <label for="sim-attribution-share">Attribuierbarer Anteil %</label>
+                            <input id="sim-attribution-share" type="number" min="0" max="100" step="0.1" value="70">
+                            <label for="sim-success-fee">Erfolgsanteil %</label>
+                            <input id="sim-success-fee" type="number" min="0" max="100" step="0.1" value="25">
+                            <button class="button" id="simulate-button" type="button">Szenario berechnen</button>
+                            <p class="notice" id="sim-output">Noch keine Simulation berechnet.</p>
+                        </div>
+                    </article>
+                </div>
+            </section>
+
+            <section id="compliance">
                 <div class="section-heading"><div><h2>Governance &amp; Schutzbereiche</h2><p>Transparenter Integrationsstatus statt nicht verifizierter Kennzahlen</p></div></div>
                 <div class="module-grid">
                     <article class="card module-card"><span class="module-icon">◇</span><h3>IP / Compliance</h3><p>Die Oberfläche stellt keine rechtliche oder IP-Prüfung dar. Compliance-Regeln sind noch nicht über eine API angebunden.</p><span class="pill neutral">Nicht angebunden</span></article>
@@ -441,6 +482,84 @@
         element.className = `notice${type ? ` ${type}` : ''}`;
     }
 
+    const funnelSessionKey = 'nv_funnel_session_id';
+    const funnelSessionId = (() => {
+        const existing = localStorage.getItem(funnelSessionKey);
+        if (existing && existing.length <= 120) return existing;
+        const generated = `sess_${crypto.randomUUID().replace(/-/g, '')}`;
+        localStorage.setItem(funnelSessionKey, generated);
+        return generated;
+    })();
+
+    async function trackFunnelEvent(eventName, metadata = {}) {
+        try {
+            await api('/api/funnel/track', {
+                method: 'POST',
+                body: JSON.stringify({ eventName, sessionId: funnelSessionId, metadata }),
+            });
+        } catch (_error) {}
+    }
+
+    async function loadGrowthFoundation() {
+        const container = $('#tier-comparison');
+        const profileSelect = $('#roadmap-industry');
+        try {
+            const data = await api('/api/revenue-foundation/config');
+            const tiers = Array.isArray(data.pricingTiers) ? data.pricingTiers : [];
+            container.innerHTML = tiers.length ? tiers.map((tier) => `
+                <article class="queue-item">
+                    <div class="queue-meta"><strong>${escapeHtml(tier.label)}</strong><span>${new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' }).format(tier.monthlyPriceCents / 100)}/Monat</span></div>
+                    <p class="queue-content">Jahrespreis: ${new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' }).format(tier.annualPriceCents / 100)} (${escapeHtml(String(tier.annualDiscountPercent))}% Rabatt)</p>
+                    <p class="queue-content">${(tier.includes || []).map((item) => `• ${escapeHtml(item)}`).join('<br>')}</p>
+                </article>`).join('')
+                : '<div class="empty-state">Keine Tier-Konfiguration verfügbar.</div>';
+            const growthPlan = data.growthPlan || {};
+            $('#growth-plan-status').textContent = growthPlan.visible ? '4,99 € Starter im Stripe-Katalog aktiv' : '4,99 € Starter als Metadaten';
+            const fee = data.successFeeModel || {};
+            $('#success-fee-note').textContent = `Empfohlen: progressiv/rollenbasiert ${fee.minPercent ?? 20}%–${fee.maxPercent ?? 30}% statt fixer Rate. Nur extern verifizierte, attribuierte Umsätze zählen.`;
+            const profiles = Array.isArray(data.industryProfiles) ? data.industryProfiles : [];
+            profileSelect.innerHTML = `<option value="">Bitte wählen</option>${profiles.map((profile) => `<option value="${escapeHtml(profile.id)}">${escapeHtml(profile.label)}</option>`).join('')}`;
+        } catch (error) {
+            container.innerHTML = '<div class="empty-state">Revenue-Foundation konnte nicht geladen werden.</div>';
+            $('#growth-plan-status').textContent = 'Nicht verfügbar';
+            $('#success-fee-note').textContent = error.message;
+        }
+    }
+
+    async function loadFunnelSummary() {
+        try {
+            const data = await api('/api/funnel/summary');
+            const counts = data.counts || {};
+            const conversion = data.conversion || {};
+            $('#funnel-summary').textContent =
+                `Landing ${counts.landing_visit || 0} → Registrierung ${counts.registration || 0} (${conversion.landingToRegistrationPercent || 0}%) → Checkout ${counts.checkout_started || 0} (${conversion.registrationToCheckoutPercent || 0}%) → Aktivierung ${counts.activation || 0} (${conversion.checkoutToActivationPercent || 0}%) → 1. verifizierter Umsatz ${counts.first_verified_revenue || 0} (${conversion.activationToFirstRevenuePercent || 0}%).`;
+        } catch (error) {
+            $('#funnel-summary').textContent = `Funnel nicht verfügbar: ${error.message}`;
+        }
+    }
+
+    async function simulateRevenue() {
+        const toNumber = (id) => Number($(id).value);
+        const payload = {
+            monthlyVisitors: toNumber('#sim-visitors'),
+            registrationRatePercent: toNumber('#sim-registration-rate'),
+            checkoutRatePercent: toNumber('#sim-checkout-rate'),
+            activationRatePercent: toNumber('#sim-activation-rate'),
+            firstRevenueRatePercent: toNumber('#sim-first-revenue-rate'),
+            avgOrderValueCents: toNumber('#sim-aov'),
+            attributableSharePercent: toNumber('#sim-attribution-share'),
+            successFeePercent: toNumber('#sim-success-fee'),
+        };
+        try {
+            const data = await api('/api/revenue/simulate', { method: 'POST', body: JSON.stringify(payload) });
+            const outcome = data.simulation?.outcome || {};
+            $('#sim-output').textContent =
+                `Verifizierter Umsatz: ${outcome.verifiedRevenueEur || '0.00'} EUR · attribuierbar: ${outcome.attributableVerifiedRevenueEur || '0.00'} EUR · Erfolgsanteil (${outcome.successFeePercent || 0}%): ${outcome.successFeeEur || '0.00'} EUR. Szenario, keine Garantie.`;
+        } catch (error) {
+            $('#sim-output').textContent = error.message;
+        }
+    }
+
     async function loadStats() {
         try {
             const data = await api('/api/dashboard-stats');
@@ -455,7 +574,7 @@
             $('#total-revenue').textContent = revenue;
             $('#system-status').textContent = 'ONLINE';
             $('#system-metric').textContent = 'ONLINE';
-            $('#system-help').textContent = `${data.stats.pendingMissions} offene Missionen · ${data.stats.marketingDrafts} Marketing-Entwürfe`;
+            $('#system-help').textContent = `${data.stats.pendingMissions} offene Missionen · ${data.stats.marketingDrafts} Marketing-Entwürfe · ${data.stats.pendingMarketingApprovals || 0} Freigaben offen`;
             $('#sidebar-status').textContent = 'System online';
             $('#top-dot').classList.remove('offline');
             $('#sidebar-dot').classList.remove('offline');
@@ -671,6 +790,34 @@
             button.disabled = false;
         }
     });
+    $('#roadmap-button').addEventListener('click', async () => {
+        const industryId = $('#roadmap-industry').value;
+        if (!industryId) {
+            $('#roadmap-output').innerHTML = '<div class="empty-state">Bitte zuerst ein Branchenprofil wählen.</div>';
+            return;
+        }
+        try {
+            const data = await api('/api/onboarding/roadmap', {
+                method: 'POST',
+                body: JSON.stringify({
+                    industryId,
+                    goal: $('#roadmap-goal').value,
+                    currentStage: 'dashboard',
+                }),
+            });
+            const steps = data.roadmap?.steps || [];
+            $('#roadmap-output').innerHTML = steps.map((step) => `
+                <article class="queue-item">
+                    <div class="queue-meta"><strong>${escapeHtml(step.title)}</strong></div>
+                    <p class="queue-content">${escapeHtml(step.action)}</p>
+                </article>`).join('');
+            await trackFunnelEvent('activation', { source: 'roadmap', industryId });
+            await loadFunnelSummary();
+        } catch (error) {
+            $('#roadmap-output').innerHTML = `<div class="empty-state">${escapeHtml(error.message)}</div>`;
+        }
+    });
+    $('#simulate-button').addEventListener('click', simulateRevenue);
     $('#product-select').addEventListener('change', updateSelectedProduct);
     $('#mission-form').addEventListener('submit', async (event) => {
         event.preventDefault();
@@ -736,7 +883,7 @@
             const productId = $('#product-select').value;
             const data = await api('/api/create-checkout-session', {
                 method: 'POST',
-                body: JSON.stringify({ productId })
+                body: JSON.stringify({ productId, funnelSessionId })
             });
             if (!data.url) throw new Error('Stripe hat keine Checkout-URL zurückgegeben.');
             const checkoutUrl = new URL(data.url);
@@ -759,7 +906,8 @@
     });
 
     $('#errors-refresh').addEventListener('click', loadPortalErrors);
-    Promise.all([loadStats(), loadQueue(), loadAudit(), loadProducts(), loadMissions(), loadPortalErrors()]);
+    void trackFunnelEvent('landing_visit', { page: 'operations_dashboard' });
+    Promise.all([loadStats(), loadQueue(), loadAudit(), loadProducts(), loadMissions(), loadPortalErrors(), loadGrowthFoundation(), loadFunnelSummary()]);
     window.setInterval(() => Promise.all([loadMissions(), loadStats()]), 5000);
 </script>
 </body>
