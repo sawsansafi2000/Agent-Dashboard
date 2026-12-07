@@ -2103,7 +2103,8 @@
             };
             $('#social-post-form').onsubmit = async event => {
                 event.preventDefault();
-                try { await api('/api/social/posts', { method: 'POST', body: JSON.stringify({ accountId: Number($('#social-post-account').value), clipId: $('#social-post-clip').value || null, title: $('#social-post-title').value, content: $('#social-post-content').value, scheduledAt: $('#social-post-schedule').value ? new Date($('#social-post-schedule').value).toISOString() : null }) }); event.currentTarget.reset(); $('#social-post-notice').textContent = 'Entwurf gespeichert. Veröffentlichung benötigt eine ausdrückliche Freigabe.'; $('#social-post-notice').className = 'notice ok'; await refreshSocialWorkspace(); }
+                const form = event.currentTarget;
+                try { await api('/api/social/posts', { method: 'POST', body: JSON.stringify({ accountId: Number($('#social-post-account').value), clipId: $('#social-post-clip').value || null, title: $('#social-post-title').value, content: $('#social-post-content').value, scheduledAt: $('#social-post-schedule').value ? new Date($('#social-post-schedule').value).toISOString() : null }) }); form.reset(); $('#social-post-notice').textContent = 'Entwurf gespeichert. Veröffentlichung benötigt eine ausdrückliche Freigabe.'; $('#social-post-notice').className = 'notice ok'; await refreshSocialWorkspace(); }
                 catch (error) { $('#social-post-notice').textContent = error.message; $('#social-post-notice').className = 'notice'; }
             };
             $('#social-run').onclick = async () => { try { await api('/api/social/run', { method: 'POST' }); $('#social-post-notice').textContent = 'Aufträge verarbeitet.'; await refreshSocialWorkspace(); } catch (error) { $('#social-post-notice').textContent = error.message; } };
