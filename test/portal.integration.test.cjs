@@ -306,6 +306,13 @@ test('public portal generates local templates and fulfills paid workflow access 
         const campaignData = await campaignSummary.json();
         assert.equal(campaignData.last7d, 1);
         assert.equal(campaignData.sources[0].source, 'test');
+        const invalidVideoSeries = await fetch(`${baseUrl}/api/social/series`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({ topic: 'x', count: 1 }),
+        });
+        assert.equal(invalidVideoSeries.status, 400);
+        assert.match((await invalidVideoSeries.json()).error, /mindestens 3/);
         const sessionsResponse = await fetch(`${baseUrl}/api/account/sessions`, { headers: { cookie: firstCookie } });
         assert.equal(sessionsResponse.status, 200);
         const sessions = (await sessionsResponse.json()).sessions;
