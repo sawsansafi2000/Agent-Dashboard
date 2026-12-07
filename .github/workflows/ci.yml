@@ -81,7 +81,7 @@ jobs:
           docker build -f - -t nv-agenten:latest /opt/agent-dashboard <<'DOCKERFILE'
           FROM nv-agenten:latest
           USER root
-          RUN apk add --no-cache ffmpeg
+          RUN apk add --no-cache ffmpeg ttf-dejavu
           COPY --chown=node:node portal /app/portal
           COPY --chown=node:node public /app/public
           COPY --chown=node:node src /app/src
