@@ -313,6 +313,17 @@ test('public portal generates local templates and fulfills paid workflow access 
         });
         assert.equal(invalidVideoSeries.status, 400);
         assert.match((await invalidVideoSeries.json()).error, /mindestens 3/);
+        const firstIncome = await fetch(`${baseUrl}/api/first-income/blueprint`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({ experience: 'Organisation und Handwerk', interests: 'lokale Firmen effizient unterstützen', availableHoursPerWeek: 6, startingBudget: 0, marketCountry: 'Deutschland' }),
+        });
+        assert.equal(firstIncome.status, 201);
+        const firstIncomeData = await firstIncome.json();
+        assert.equal(firstIncomeData.blueprint.pathways.length, 3);
+        assert.equal(firstIncomeData.blueprint.revenueShare.platformPercent, 30);
+        assert.equal(firstIncomeData.blueprint.revenueShare.ownerPercent, 70);
+        assert.match(firstIncomeData.blueprint.disclaimers.join(' '), /Keine Einkommensgarantie/);
         const sessionsResponse = await fetch(`${baseUrl}/api/account/sessions`, { headers: { cookie: firstCookie } });
         assert.equal(sessionsResponse.status, 200);
         const sessions = (await sessionsResponse.json()).sessions;
