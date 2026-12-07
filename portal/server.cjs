@@ -218,6 +218,10 @@ if (!Number.isSafeInteger(apiRateLimit) || apiRateLimit < 1 || apiRateLimit > 10
 const stripe = /^(?:sk|rk)_(test|live)_[A-Za-z0-9]+$/.test(process.env.STRIPE_SECRET_KEY || '')
     ? new Stripe(process.env.STRIPE_SECRET_KEY)
     : null;
+const portalStripeWebhookSecret = () => {
+    const dedicated = process.env.STRIPE_PORTAL_WEBHOOK_SECRET || '';
+    return /^whsec_[A-Za-z0-9]+$/.test(dedicated) ? dedicated : process.env.STRIPE_WEBHOOK_SECRET || '';
+};
 
 fs.mkdirSync(path.dirname(databasePath), { recursive: true });
 const db = new sqlite3.Database(databasePath);
@@ -2616,7 +2620,7 @@ async function buildPortalIntegrationHealth(userId, tenantId) {
         schemaMigrationVersion: PORTAL_BUSINESS_SCHEMA_VERSION,
         adapters: {
             generic_webhook: { supported: true, configured: true },
-            stripe: { supported: true, configured: Boolean(stripe) && /^whsec_[A-Za-z0-9]+$/.test(process.env.STRIPE_WEBHOOK_SECRET || '') },
+            stripe: { supported: true, configured: Boolean(stripe) && /^whsec_[A-Za-z0-9]+$/.test(portalStripeWebhookSecret()) },
             crm: { supported: true, configured: Boolean(process.env.CRM_WEBHOOK_SHARED_SECRET || process.env.CRM_API_KEY) },
             outbound_email: {
                 supported: true,
@@ -3051,7 +3055,7 @@ async function runAutonomyControlCheck(userId) {
         },
         {
             key: 'webhook-secret',
-            passed: /^whsec_[A-Za-z0-9]+$/.test(process.env.STRIPE_WEBHOOK_SECRET || ''),
+            passed: /^whsec_[A-Za-z0-9]+$/.test(portalStripeWebhookSecret()),
             message: 'Stripe Webhook Secret fehlt oder ist ungültig.',
         },
     ];
@@ -3703,7 +3707,7 @@ function getPublicBaseUrl() {
 
 function getPortalStripeConfiguration() {
     const products = getStripeProducts();
-    const webhookSecret = /^whsec_[A-Za-z0-9]+$/.test(process.env.STRIPE_WEBHOOK_SECRET || '');
+    const webhookSecret = /^whsec_[A-Za-z0-9]+$/.test(portalStripeWebhookSecret());
     let baseUrlReady = false;
     try {
         getPublicBaseUrl();
@@ -4062,7 +4066,7 @@ app.use((req, res, next) => {
 });
 
 app.post('/api/portal/stripe-webhook', express.raw({ type: 'application/json', limit: '1mb' }), async (req, res, next) => {
-    const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+    const webhookSecret = portalStripeWebhookSecret();
     if (!stripe || !/^whsec_[A-Za-z0-9]+$/.test(webhookSecret || '')) {
         res.status(503).json({ error: 'Stripe-Webhooks sind nicht konfiguriert.' });
         return;
@@ -4129,6 +4133,16 @@ app.use(express.json({ limit: '16kb' }));
 
 app.get('/live', (_req, res) => res.status(200).json({ status: 'ok' }));
 app.get('/health', (_req, res) => res.status(200).json({ status: 'ok' }));
+app.get('/robots.txt', (_req, res) => {
+    const baseUrl = getPublicBaseUrl();
+    res.type('text/plain').send(`User-agent: *\nAllow: /\nDisallow: /dashboard\nDisallow: /login\nDisallow: /register\nDisallow: /api/\n\nSitemap: ${baseUrl}/sitemap.xml\n`);
+});
+app.get('/sitemap.xml', (_req, res) => {
+    const baseUrl = getPublicBaseUrl();
+    const paths = ['/', '/status', '/support', '/imprint', '/privacy', '/terms'];
+    const entries = paths.map(pathname => `<url><loc>${baseUrl}${pathname}</loc><changefreq>${pathname === '/' ? 'daily' : 'monthly'}</changefreq></url>`).join('');
+    res.type('application/xml').send(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${entries}</urlset>`);
+});
 app.get('/api/public-status', async (_req, res) => {
     try {
         const migration = await get('SELECT MAX(version) AS version FROM portal_schema_migrations');
@@ -4139,7 +4153,7 @@ app.get('/api/public-status', async (_req, res) => {
             capabilities: {
                 portal: true,
                 email: configured(process.env.BREVO_API_KEY) && configured(process.env.SENDER_EMAIL || process.env.EMAIL_FROM),
-                payments: configured(process.env.STRIPE_SECRET_KEY) && configured(process.env.STRIPE_WEBHOOK_SECRET),
+                payments: configured(process.env.STRIPE_SECRET_KEY) && configured(portalStripeWebhookSecret()),
                 backups: (() => {
                     try {
                         const directory = process.env.PORTAL_BACKUP_DIRECTORY || '';

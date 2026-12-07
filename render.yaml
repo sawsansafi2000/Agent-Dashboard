@@ -25,6 +25,8 @@ services:
         sync: false
       - key: STRIPE_WEBHOOK_SECRET
         sync: false
+      - key: STRIPE_PORTAL_WEBHOOK_SECRET
+        sync: false
       - key: DASHBOARD_USERNAME
         sync: false
       - key: DASHBOARD_PASSWORD
