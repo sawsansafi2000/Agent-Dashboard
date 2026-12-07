@@ -22,7 +22,7 @@ function systemReadiness(env = process.env) {
                 title: 'Stripe Live-/Testzahlungen',
                 automation: 'Konfiguration und lokale Webhook-Tests automatisiert; reale Zahlung manuell freigeben.',
                 ...statusFor([
-                    { key: 'STRIPE_SECRET_KEY', configured: configured('STRIPE_SECRET_KEY', value => /^sk_(test|live)_[A-Za-z0-9]+$/.test(value)) },
+                    { key: 'STRIPE_SECRET_KEY', configured: configured('STRIPE_SECRET_KEY', value => /^(?:sk|rk)_(test|live)_[A-Za-z0-9]+$/.test(value)) },
                     { key: 'STRIPE_WEBHOOK_SECRET', configured: configured('STRIPE_WEBHOOK_SECRET', value => /^whsec_[A-Za-z0-9]+$/.test(value)) },
                     { key: 'STRIPE_PRODUCT_CATALOG', configured: configured('STRIPE_PRODUCT_CATALOG', value => {
                         try { const catalog = JSON.parse(value); return Array.isArray(catalog) && catalog.length > 0; } catch { return false; }

@@ -29,3 +29,12 @@ test('system readiness reports configuration without exposing secret values', ()
     assert.doesNotMatch(serialized, /sk_test_example|whsec_example|long separate password/);
     assert.ok(report.summary.externalApprovalRequired.length >= 5);
 });
+
+test('system readiness accepts live restricted Stripe keys', () => {
+    const report = systemReadiness({
+        STRIPE_SECRET_KEY: 'rk_live_example',
+        STRIPE_WEBHOOK_SECRET: 'whsec_example',
+        STRIPE_PRODUCT_CATALOG: JSON.stringify([{ id: 'starter_monthly', unitAmountCents: 499 }]),
+    });
+    assert.equal(report.checks.find(check => check.id === 'stripe').ready, true);
+});

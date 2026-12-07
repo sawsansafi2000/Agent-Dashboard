@@ -135,7 +135,7 @@ function trackFunnelEvent({ eventName, sessionId, userId = null, metadata = {} }
 
 function getStripeConfiguration() {
     const issues = [];
-    if (!/^sk_(test|live)_[A-Za-z0-9]+$/.test(process.env.STRIPE_SECRET_KEY || '')) {
+    if (!/^(?:sk|rk)_(test|live)_[A-Za-z0-9]+$/.test(process.env.STRIPE_SECRET_KEY || '')) {
         issues.push('STRIPE_SECRET_KEY fehlt oder hat kein gültiges Stripe-Secret-Key-Format.');
     }
 
@@ -174,7 +174,7 @@ function getStripeConfiguration() {
     return {
         issues,
         products,
-        secretReady: /^sk_(test|live)_[A-Za-z0-9]+$/.test(process.env.STRIPE_SECRET_KEY || ''),
+        secretReady: /^(?:sk|rk)_(test|live)_[A-Za-z0-9]+$/.test(process.env.STRIPE_SECRET_KEY || ''),
         webhookReady: /^whsec_[A-Za-z0-9]+$/.test(process.env.STRIPE_WEBHOOK_SECRET || '')
     };
 }
