@@ -4130,6 +4130,9 @@ app.post('/api/social/series', requireUser, express.json({ limit: '16kb' }), rat
         const topic = String(req.body?.topic || '').trim();
         const count = Math.max(1, Math.min(3, Number.parseInt(req.body?.count, 10) || 3));
         const accountId = Number(req.body?.accountId);
+        const publishingEnabled = process.env.SOCIAL_PUBLISHING_ENABLED === 'true';
+        const autonomousOwner = String(req.portalUser.email || '').toLowerCase() === String(process.env.SUPPORT_EMAIL || '').toLowerCase();
+        const autoPublish = req.body?.autoPublish === true && publishingEnabled && autonomousOwner;
         const account = Number.isSafeInteger(accountId) && accountId > 0
             ? await get(`SELECT id, platform FROM portal_social_accounts WHERE id = ? AND user_id = ? AND status = 'active'`, accountId, req.portalUser.id)
             : null;
@@ -4151,14 +4154,16 @@ app.post('/api/social/series', requireUser, express.json({ limit: '16kb' }), rat
                     VALUES (?, ?, ?, ?, '9:16', 0, 60, 'ready', 100, ?, ?, ?, ?, ?)`, clipId, mediaId, req.portalUser.id, filePath, rendered.bytes,
                     crypto.randomBytes(24).toString('base64url'), now + socialMediaRetentionDays * 86400000, now, now);
                 if (account) {
-                    await tx.run(`INSERT INTO portal_social_posts(user_id, account_id, clip_id, title, content, status, created_at, updated_at)
-                        VALUES (?, ?, ?, ?, ?, 'draft', ?, ?)`, req.portalUser.id, account.id, clipId, episode.title, episode.caption, now, now);
+                    await tx.run(`INSERT INTO portal_social_posts(user_id, account_id, clip_id, title, content, status, approved_at, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, req.portalUser.id, account.id, clipId, episode.title, episode.caption,
+                        autoPublish ? 'approved' : 'draft', autoPublish ? now : null, now, now);
                 }
             });
             created.push({ episode: episode.episode, title: episode.title, durationSeconds: 60, clipId, mediaId, downloadUrl: `/api/social/clips/${clipId}/download`, caption: episode.caption, postCreated: Boolean(account) });
         }
-        await auditAccountEvent(req.portalUser.id, 'social_video_series.created', { topic: topic.slice(0, 160), episodes: created.length, accountId: account?.id || null }, req);
-        res.status(201).json({ topic, episodes: created });
+        await auditAccountEvent(req.portalUser.id, 'social_video_series.created', { topic: topic.slice(0, 160), episodes: created.length, accountId: account?.id || null, autoPublish }, req);
+        if (autoPublish && account) setImmediate(publishDueSocialPosts);
+        res.status(201).json({ topic, autoPublish, episodes: created.map(episode => ({ ...episode, publishMode: account ? (autoPublish ? 'approved' : 'draft') : 'none' })) });
     } catch (error) {
         if (error.message?.includes('ffmpeg')) return res.status(503).json({ error: 'Serverseitiges Video-Rendering ist derzeit nicht verfügbar.' });
         if (error.message?.includes('Serienthema')) return res.status(400).json({ error: error.message });
