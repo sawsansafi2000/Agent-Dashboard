@@ -215,7 +215,7 @@ if (!Number.isSafeInteger(apiRateLimit) || apiRateLimit < 1 || apiRateLimit > 10
     || !Number.isSafeInteger(errorRetentionDays) || errorRetentionDays < 1 || errorRetentionDays > 3650) {
     throw new Error('Portal-Limits und Error-Retention müssen positive, begrenzte Ganzzahlen sein.');
 }
-const stripe = /^sk_(test|live)_[A-Za-z0-9]+$/.test(process.env.STRIPE_SECRET_KEY || '')
+const stripe = /^(?:sk|rk)_(test|live)_[A-Za-z0-9]+$/.test(process.env.STRIPE_SECRET_KEY || '')
     ? new Stripe(process.env.STRIPE_SECRET_KEY)
     : null;
 
