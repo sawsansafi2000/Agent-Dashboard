@@ -86,7 +86,8 @@ const PORTAL_BUSINESS_PHASE5_MIGRATION_VERSION = 25;
 const PORTAL_CAMPAIGN_METRICS_MIGRATION_VERSION = 26;
 const PORTAL_CAMPAIGN_BOT_FILTER_MIGRATION_VERSION = 27;
 const PORTAL_CAMPAIGN_HISTORY_FILTER_MIGRATION_VERSION = 28;
-const PORTAL_BUSINESS_SCHEMA_VERSION = PORTAL_CAMPAIGN_HISTORY_FILTER_MIGRATION_VERSION;
+const PORTAL_ECONOMIC_EXCHANGE_MIGRATION_VERSION = 29;
+const PORTAL_BUSINESS_SCHEMA_VERSION = PORTAL_ECONOMIC_EXCHANGE_MIGRATION_VERSION;
 const PORTAL_PLAYBOOK_MAX_OPERATIONS_PER_RUN = 12;
 const PORTAL_PLAYBOOK_OPERATION_TYPES = new Set([
     'create_mission',
@@ -8218,6 +8219,118 @@ app.post('/api/studio/productions', requireUser, async (req, res) => {
     res.status(201).json({ production: { id: result.lastID, kind, title, status, brief, output, createdAt: now, updatedAt: now } });
 });
 
+function exchangeTokens(...values) {
+    return [...new Set(values.flatMap(value => String(value || '').toLowerCase()
+        .normalize('NFKD').replace(/[^a-z0-9äöüß\s-]/gi, ' ').split(/\s+/)
+        .map(token => token.trim()).filter(token => token.length >= 3)))] ;
+}
+
+function exchangeMatchScore(demand, capability) {
+    const need = new Set(exchangeTokens(demand.title, demand.description, demand.tags_json));
+    const supply = new Set(exchangeTokens(capability.title, capability.description, capability.tags_json));
+    const overlap = [...need].filter(token => supply.has(token));
+    let score = Math.min(65, overlap.length * 13);
+    const sameMarket = String(demand.target_market).toLowerCase() === String(capability.target_market).toLowerCase();
+    if (sameMarket) score += 20;
+    const sameCategory = String(demand.category).toLowerCase() === String(capability.category).toLowerCase();
+    if (sameCategory) score += 10;
+    if (Number(demand.venture_id) !== Number(capability.venture_id)) score += 5;
+    return { score: Math.min(100, score), overlap, sameMarket, sameCategory };
+}
+
+app.get('/api/economic-exchange', requireUser, async (req, res, next) => {
+    try {
+        const [listings, matches] = await Promise.all([
+            all(`SELECT l.id, l.venture_id AS ventureId, v.name AS ventureName, l.side, l.title, l.description,
+                    l.category, l.target_market AS targetMarket, l.price_model AS priceModel,
+                    l.amount_minor AS amountMinor, l.currency, l.tags_json AS tagsJson, l.status,
+                    l.created_at AS createdAt, l.updated_at AS updatedAt
+                 FROM portal_economic_exchange_listings l
+                 JOIN portal_ventures v ON v.id = l.venture_id AND v.user_id = l.user_id
+                 WHERE l.user_id = ? ORDER BY l.updated_at DESC`, req.portalUser.id),
+            all(`SELECT m.id, m.demand_listing_id AS demandListingId, m.capability_listing_id AS capabilityListingId,
+                    m.score, m.rationale_json AS rationaleJson, m.status, m.created_at AS createdAt, m.updated_at AS updatedAt,
+                    d.title AS demandTitle, c.title AS capabilityTitle, vd.name AS demandVenture, vc.name AS capabilityVenture
+                 FROM portal_economic_exchange_matches m
+                 JOIN portal_economic_exchange_listings d ON d.id = m.demand_listing_id AND d.user_id = m.user_id
+                 JOIN portal_economic_exchange_listings c ON c.id = m.capability_listing_id AND c.user_id = m.user_id
+                 JOIN portal_ventures vd ON vd.id = d.venture_id
+                 JOIN portal_ventures vc ON vc.id = c.venture_id
+                 WHERE m.user_id = ? ORDER BY m.score DESC, m.id DESC LIMIT 100`, req.portalUser.id),
+        ]);
+        res.json({
+            listings: listings.map(item => ({ ...item, tags: JSON.parse(item.tagsJson || '[]'), tagsJson: undefined })),
+            matches: matches.map(item => ({ ...item, rationale: JSON.parse(item.rationaleJson || '{}'), rationaleJson: undefined })),
+        });
+    } catch (error) { next(error); }
+});
+
+app.post('/api/economic-exchange/listings', requireUser, async (req, res, next) => {
+    try {
+        const ventureId = Number(req.body?.ventureId);
+        const side = String(req.body?.side || '');
+        const title = String(req.body?.title || '').trim();
+        const description = String(req.body?.description || '').trim();
+        const category = String(req.body?.category || '').trim();
+        const targetMarket = String(req.body?.targetMarket || 'Deutschland').trim();
+        const priceModel = String(req.body?.priceModel || 'negotiable').trim();
+        const currency = normalizePortalCurrency(req.body?.currency, 'EUR');
+        const amountMinor = parsePortalMinorAmount(req.body?.amountMinor);
+        const tags = Array.isArray(req.body?.tags) ? req.body.tags.map(tag => String(tag).trim().slice(0, 40)).filter(Boolean).slice(0, 12) : [];
+        if (!Number.isSafeInteger(ventureId) || ventureId < 1 || !['demand', 'capability'].includes(side)
+            || title.length < 3 || title.length > 160 || description.length < 10 || description.length > 1500
+            || !category || category.length > 80 || targetMarket.length < 2 || targetMarket.length > 120
+            || !['fixed', 'hourly', 'revenue_share', 'negotiable', 'barter'].includes(priceModel)
+            || (amountMinor !== null && !Number.isSafeInteger(amountMinor))) {
+            return res.status(400).json({ error: 'Das Exchange-Angebot enthält ungültige oder zu lange Felder.' });
+        }
+        const venture = await get('SELECT id FROM portal_ventures WHERE id = ? AND user_id = ?', ventureId, req.portalUser.id);
+        if (!venture) return res.status(404).json({ error: 'Venture wurde nicht gefunden.' });
+        const now = Date.now();
+        const result = await run(`INSERT INTO portal_economic_exchange_listings
+            (user_id, venture_id, side, title, description, category, target_market, price_model, amount_minor, currency, tags_json, status, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
+            req.portalUser.id, ventureId, side, title, description, category, targetMarket, priceModel,
+            amountMinor, currency, JSON.stringify(tags), now, now);
+        res.status(201).json({ listingId: Number(result.lastID) });
+    } catch (error) { next(error); }
+});
+
+app.post('/api/economic-exchange/match', requireUser, async (req, res, next) => {
+    try {
+        const [demands, capabilities] = await Promise.all([
+            all(`SELECT * FROM portal_economic_exchange_listings WHERE user_id = ? AND side = 'demand' AND status = 'active'`, req.portalUser.id),
+            all(`SELECT * FROM portal_economic_exchange_listings WHERE user_id = ? AND side = 'capability' AND status = 'active'`, req.portalUser.id),
+        ]);
+        let created = 0;
+        for (const demand of demands) {
+            for (const capability of capabilities) {
+                const match = exchangeMatchScore(demand, capability);
+                if (match.score < 35) continue;
+                const result = await run(`INSERT OR IGNORE INTO portal_economic_exchange_matches
+                    (user_id, demand_listing_id, capability_listing_id, score, rationale_json, status, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, 'proposed', ?, ?)`, req.portalUser.id, demand.id, capability.id, match.score,
+                    JSON.stringify({ matchingTerms: match.overlap, sameMarket: match.sameMarket, sameCategory: match.sameCategory, note: 'Kooperationsvorschlag, kein Vertrag und keine Leistungszusage.' }), Date.now(), Date.now());
+                if (result.changes) created += 1;
+            }
+        }
+        res.json({ compared: demands.length * capabilities.length, created });
+    } catch (error) { next(error); }
+});
+
+app.post('/api/economic-exchange/matches/:id/status', requireUser, async (req, res, next) => {
+    try {
+        const matchId = Number(req.params.id);
+        const status = String(req.body?.status || '');
+        if (!['approved', 'rejected'].includes(status) || !Number.isSafeInteger(matchId)) return res.status(400).json({ error: 'Ungültige Match-ID oder Entscheidung.' });
+        const now = Date.now();
+        const result = await run(`UPDATE portal_economic_exchange_matches SET status = ?, updated_at = ?
+            WHERE id = ? AND user_id = ? AND status = 'proposed'`, status, now, matchId, req.portalUser.id);
+        if (!result.changes) return res.status(409).json({ error: 'Kooperationsvorschlag ist nicht mehr offen.' });
+        res.json({ id: matchId, status, contractCreated: false });
+    } catch (error) { next(error); }
+});
+
 app.get('/api/ventures', requireUser, async (req, res, next) => {
     try {
         const ventures = await all(`SELECT id, name, niche, target_market AS targetMarket, offer,
@@ -10023,6 +10136,40 @@ db.exec(schema, error => {
                      WHERE is_bot = 0 AND source = 'facebook'
                        AND (referrer_host = '' OR (referrer_host NOT LIKE '%facebook.com' AND referrer_host NOT LIKE '%facebook.net'))`);
                 await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', PORTAL_CAMPAIGN_HISTORY_FILTER_MIGRATION_VERSION, Date.now());
+            }
+            if (!versions.has(PORTAL_ECONOMIC_EXCHANGE_MIGRATION_VERSION)) {
+                await tx.run(`CREATE TABLE IF NOT EXISTS portal_economic_exchange_listings (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+                    venture_id INTEGER NOT NULL REFERENCES portal_ventures(id) ON DELETE CASCADE,
+                    side TEXT NOT NULL CHECK(side IN ('demand', 'capability')),
+                    title TEXT NOT NULL,
+                    description TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    target_market TEXT NOT NULL,
+                    price_model TEXT NOT NULL CHECK(price_model IN ('fixed', 'hourly', 'revenue_share', 'negotiable', 'barter')),
+                    amount_minor INTEGER CHECK(amount_minor IS NULL OR amount_minor >= 0),
+                    currency TEXT NOT NULL CHECK(length(currency) = 3),
+                    tags_json TEXT NOT NULL DEFAULT '[]',
+                    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('draft', 'active', 'paused', 'closed')),
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                )`);
+                await tx.run('CREATE INDEX IF NOT EXISTS portal_economic_exchange_listings_owner ON portal_economic_exchange_listings(user_id, side, status, updated_at DESC)');
+                await tx.run(`CREATE TABLE IF NOT EXISTS portal_economic_exchange_matches (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+                    demand_listing_id INTEGER NOT NULL REFERENCES portal_economic_exchange_listings(id) ON DELETE CASCADE,
+                    capability_listing_id INTEGER NOT NULL REFERENCES portal_economic_exchange_listings(id) ON DELETE CASCADE,
+                    score INTEGER NOT NULL CHECK(score BETWEEN 0 AND 100),
+                    rationale_json TEXT NOT NULL DEFAULT '{}',
+                    status TEXT NOT NULL DEFAULT 'proposed' CHECK(status IN ('proposed', 'approved', 'rejected', 'completed')),
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    UNIQUE(demand_listing_id, capability_listing_id)
+                )`);
+                await tx.run('CREATE INDEX IF NOT EXISTS portal_economic_exchange_matches_owner ON portal_economic_exchange_matches(user_id, status, score DESC)');
+                await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', PORTAL_ECONOMIC_EXCHANGE_MIGRATION_VERSION, Date.now());
             }
         });
         await cleanupExpiredData();
