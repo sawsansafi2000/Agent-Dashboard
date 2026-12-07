@@ -161,6 +161,7 @@ test('public portal generates local templates and fulfills paid workflow access 
             OPENAI_MODEL: 'test-model',
             STRIPE_SECRET_KEY: 'sk_test_portaltest',
             STRIPE_WEBHOOK_SECRET: 'whsec_portaltestsecret',
+            STRIPE_PORTAL_WEBHOOK_SECRET: 'whsec_portaltestsecret',
             STRIPE_PRODUCT_CATALOG: JSON.stringify([{
                 id: 'premium',
                 name: 'Premium-Zugang',
@@ -238,6 +239,12 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.match(await supportPage.text(), /support-form/);
         const statusPage = await fetch(`${baseUrl}/status`);
         assert.match(await statusPage.text(), /Systemstatus/);
+        const robots = await fetch(`${baseUrl}/robots.txt`);
+        assert.equal(robots.status, 200);
+        assert.match(await robots.text(), /Sitemap: http:\/\/127\.0\.0\.1:\d+\/sitemap\.xml/);
+        const sitemap = await fetch(`${baseUrl}/sitemap.xml`);
+        assert.equal(sitemap.status, 200);
+        assert.match(await sitemap.text(), /<loc>http:\/\/127\.0\.0\.1:\d+\/<\/loc>/);
 
         const unauthenticatedIdeas = await fetch(`${baseUrl}/api/ideas`);
         assert.equal(unauthenticatedIdeas.status, 401);
