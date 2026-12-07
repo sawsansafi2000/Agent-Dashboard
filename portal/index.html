@@ -763,7 +763,10 @@
             const isReset = mode === 'reset';
             const isVerify = mode === 'verify';
             $('#auth-title').textContent = isRegister ? 'Konto erstellen' : isReset ? 'Passwort zurücksetzen' : isVerify ? 'E-Mail bestätigen' : 'Anmelden';
-            $('#auth-description').textContent = isRegister
+            const checkoutSessionId = new URLSearchParams(location.search).get('checkout_session_id');
+            $('#auth-description').textContent = isRegister && checkoutSessionId
+                ? 'Stripe-Zahlung erkannt. Erstelle das Konto mit derselben E-Mail-Adresse wie im Checkout; der Starter-Zugang wird automatisch zugeordnet.'
+                : isRegister
                 ? 'Ein Konto anlegen, um Ideen privat zu speichern.'
                 : isReset ? 'Vergib ein neues Passwort für dein Konto.'
                     : isVerify ? 'Der Bestätigungslink wird geprüft.'
@@ -807,12 +810,14 @@
                     }
                     const result = await api(`/api/auth/${isRegister ? 'register' : 'login'}`, {
                         method: 'POST',
-                        body: JSON.stringify({ email: $('#email').value, password: $('#password').value })
+                        body: JSON.stringify({ email: $('#email').value, password: $('#password').value, checkoutSessionId: checkoutSessionId || undefined })
                     });
                     if (isRegister) {
-                        $('#auth-notice').textContent = result.verificationRequired
-                            ? 'Konto angelegt. Bitte bestätige deine E-Mail-Adresse über den zugesandten Link.'
-                            : 'Registrierung erfolgreich.';
+                        $('#auth-notice').textContent = result.checkoutClaimed
+                            ? 'Konto angelegt und Starter-Abo zugeordnet. Bitte bestätige deine E-Mail-Adresse über den zugesandten Link.'
+                            : result.verificationRequired
+                                ? 'Konto angelegt. Bitte bestätige deine E-Mail-Adresse über den zugesandten Link.'
+                                : 'Registrierung erfolgreich.';
                         $('#auth-notice').className = 'notice ok';
                         $('#password').value = '';
                     } else {

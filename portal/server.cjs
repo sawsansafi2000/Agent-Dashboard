@@ -6123,6 +6123,9 @@ app.post('/api/autonomy/approvals/:approvalId', requireUser, async (req, res, ne
 app.post('/api/auth/register', rateLimit('register-ip', 8, 60 * 60 * 1000, clientIp), async (req, res, next) => {
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const checkoutSessionId = typeof req.body?.checkoutSessionId === 'string'
+        ? req.body.checkoutSessionId.trim()
+        : '';
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254
         || password.length < 12 || Buffer.byteLength(password, 'utf8') > 128) {
         res.status(400).json({ error: 'Bitte gib eine gueltige E-Mail-Adresse und ein Passwort mit 12 bis 128 Bytes ein.' });
@@ -6130,12 +6133,57 @@ app.post('/api/auth/register', rateLimit('register-ip', 8, 60 * 60 * 1000, clien
     }
 
     try {
+        let checkout = null;
+        if (checkoutSessionId) {
+            if (!/^cs_(?:live|test)_[A-Za-z0-9]+$/.test(checkoutSessionId) || !stripe) {
+                res.status(400).json({ error: 'Die Stripe-Checkout-Sitzung ist ungültig.' });
+                return;
+            }
+            checkout = await stripe.checkout.sessions.retrieve(checkoutSessionId);
+            const product = getStripeProducts().find(item => item.id === checkout.metadata?.productId);
+            const checkoutEmail = String(checkout.customer_details?.email || checkout.customer_email || '').trim().toLowerCase();
+            if (!product || checkout.status !== 'complete' || checkout.payment_status !== 'paid'
+                || checkout.mode !== 'subscription' || checkout.currency !== product.currency
+                || checkout.amount_total !== product.unitAmountCents || !product.recurringInterval
+                || checkoutEmail !== email) {
+                res.status(409).json({ error: 'Die Stripe-Zahlung kann nicht diesem Konto zugeordnet werden.' });
+                return;
+            }
+        }
         const salt = crypto.randomBytes(16);
         const passwordHash = await scrypt(password, salt, 64);
-        const result = await run(
-            'INSERT INTO portal_users(email, password_salt, password_hash, created_at) VALUES (?, ?, ?, ?)',
-            email, salt.toString('hex'), passwordHash.toString('hex'), Date.now()
-        );
+        const now = Date.now();
+        const result = await transaction(async tx => {
+            const userResult = await tx.run(
+                'INSERT INTO portal_users(email, password_salt, password_hash, created_at) VALUES (?, ?, ?, ?)',
+                email, salt.toString('hex'), passwordHash.toString('hex'), now
+            );
+            if (!checkout) return userResult;
+            const product = getStripeProducts().find(item => item.id === checkout.metadata?.productId);
+            const sessionId = stripeObjectId(checkout.id);
+            const subscriptionId = stripeObjectId(checkout.subscription);
+            if (!sessionId || !subscriptionId) throw new Error('Stripe-Zahlung enthält keine vollständige Abonnementzuordnung.');
+            const customerId = stripeObjectId(checkout.customer);
+            const orderResult = await tx.run(
+                `INSERT INTO portal_orders
+                    (stripe_event_id, checkout_session_id, user_id, product_id, amount_total, currency,
+                     fulfillment_status, stripe_payment_intent_id, stripe_subscription_id, stripe_customer_id, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, 'subscription', ?, ?, ?, ?)`,
+                `checkout_claim:${sessionId}`, sessionId, Number(userResult.lastID), product.id,
+                checkout.amount_total, checkout.currency, stripeObjectId(checkout.payment_intent),
+                subscriptionId, customerId, now,
+            );
+            await tx.run(
+                `INSERT INTO portal_subscriptions
+                    (stripe_subscription_id, user_id, product_id, stripe_customer_id, status, last_event_created, updated_at)
+                 VALUES (?, ?, ?, ?, 'active', ?, ?)` ,
+                subscriptionId, Number(userResult.lastID), product.id, customerId,
+                Number(checkout.created) || Math.floor(now / 1000), now,
+            );
+            await setAccessGrant(tx, Number(userResult.lastID), product.id, 'subscription', subscriptionId, now);
+            if (!orderResult.changes) throw new Error('Stripe-Zahlung konnte nicht gespeichert werden.');
+            return userResult;
+        });
         try {
             await createEmailToken(result.lastID, 'email_verification', email);
         } catch (emailError) {
@@ -6143,7 +6191,7 @@ app.post('/api/auth/register', rateLimit('register-ip', 8, 60 * 60 * 1000, clien
             res.status(503).json({ error: 'Konto angelegt, aber die Bestätigungs-E-Mail konnte nicht versendet werden. Bitte nutze „Bestätigung erneut senden“.' });
             return;
         }
-        res.status(201).json({ user: { id: result.lastID, email }, verificationRequired: true });
+        res.status(201).json({ user: { id: result.lastID, email }, verificationRequired: true, checkoutClaimed: Boolean(checkout) });
     } catch (error) {
         if (error && error.code === 'SQLITE_CONSTRAINT') {
             res.status(409).json({ error: 'Fuer diese E-Mail-Adresse existiert bereits ein Konto.' });
