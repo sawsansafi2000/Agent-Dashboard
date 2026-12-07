@@ -199,7 +199,7 @@ test('public portal generates local templates and fulfills paid workflow access 
     try {
         await waitForHealth();
         const migration = await getDatabaseRow(databasePath, 'SELECT MAX(version) AS version FROM portal_schema_migrations');
-        assert.equal(migration.version, 24);
+        assert.equal(migration.version, 25);
         const home = await fetch(baseUrl);
         assert.equal(home.status, 200);
         assert.match(await home.text(), /Konto erstellen/);
@@ -225,7 +225,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(publicStatus.status, 200);
         const publicStatusData = await publicStatus.json();
         assert.equal(publicStatusData.status, 'operational');
-        assert.equal(publicStatusData.schemaVersion, 24);
+        assert.equal(publicStatusData.schemaVersion, 25);
         assert.equal(publicStatusData.capabilities.portal, true);
         const support = await fetch(`${baseUrl}/api/support`, {
             method: 'POST',
@@ -914,7 +914,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         );
         assert.equal(integrationHealth.status, 200);
         const integrationHealthPayload = await integrationHealth.json();
-        assert.equal(integrationHealthPayload.schemaMigrationVersion, 24);
+        assert.equal(integrationHealthPayload.schemaMigrationVersion, 25);
         assert.equal(integrationHealthPayload.conversions.verifiedOutcomeCount >= 1, true);
         assert.equal(integrationHealthPayload.events7d.some(item => item.status === 'duplicate'), true);
         const outboundWithoutConsent = await fetch(
@@ -958,6 +958,122 @@ test('public portal generates local templates and fulfills paid workflow access 
             },
         );
         assert.equal(outboundSensitiveBlocked.status, 403);
+        const operatingPlanResponse = await fetch(
+            `${baseUrl}/api/autonomy/business-os/tenants/${businessTenantId}/users/owner/operating-plan`,
+            { headers: { cookie: firstCookie } },
+        );
+        assert.equal(operatingPlanResponse.status, 200);
+        const operatingPlanPayload = await operatingPlanResponse.json();
+        assert.equal(operatingPlanPayload.plan.status, 'active');
+        const updatedOperatingPlan = await fetch(
+            `${baseUrl}/api/autonomy/business-os/tenants/${businessTenantId}/users/owner/operating-plan`,
+            {
+                method: 'PUT',
+                headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+                body: JSON.stringify({
+                    goals: ['Evidence Coverage >= 90%'],
+                    kpis: ['completed_runs >= 1'],
+                    constraints: ['No payment actions', 'No contract actions', 'No publish actions'],
+                    autonomyLevel: 'autonomous',
+                    status: 'active',
+                    perDayRunLimit: 12,
+                    minimumIntervalMinutes: 5,
+                    emergencyStopEnabled: false,
+                    emergencyStopReason: '',
+                }),
+            },
+        );
+        assert.equal(updatedOperatingPlan.status, 201);
+        const createdPlaybook = await fetch(
+            `${baseUrl}/api/autonomy/business-os/tenants/${businessTenantId}/users/owner/playbooks`,
+            {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+                body: JSON.stringify({
+                    name: 'Deterministic Validation Loop',
+                    description: 'Erstellt, freigibt, führt aus, dokumentiert und schließt Missionen ab.',
+                    intervalMinutes: 5,
+                    stopOnFailure: true,
+                    requireEvidence: true,
+                    operations: [
+                        {
+                            operationType: 'create_mission',
+                            payload: {
+                                title: 'Playbook Mission',
+                                objective: 'Deterministische Mission mit Evidence und Abschlussfreigabe.',
+                                safeTaskCommand: '/local status',
+                                businessDnaVersionId: dnaVersionId,
+                            },
+                        },
+                        { operationType: 'approve_mission_execution', payload: {} },
+                        { operationType: 'execute_mission_safe_task', payload: {} },
+                        { operationType: 'record_mission_evidence', payload: { evidenceType: 'proof-note', summary: 'Playbook-eigene Evidence.', payload: { source: 'playbook-test' } } },
+                        { operationType: 'approve_mission_completion', payload: {} },
+                    ],
+                }),
+            },
+        );
+        assert.equal(createdPlaybook.status, 201);
+        const createdPlaybookPayload = await createdPlaybook.json();
+        const playbookId = createdPlaybookPayload.playbook.id;
+        const runPlaybook = await fetch(`${baseUrl}/api/autonomy/business-os/playbooks/${playbookId}/run`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({}),
+        });
+        assert.equal(runPlaybook.status, 201);
+        const runPlaybookPayload = await runPlaybook.json();
+        assert.equal(runPlaybookPayload.result.status, 'completed');
+        assert.equal(runPlaybookPayload.result.run.evidenceSatisfied, true);
+        const playbookBundle = await fetch(
+            `${baseUrl}/api/autonomy/business-os/tenants/${businessTenantId}/users/owner/playbooks`,
+            { headers: { cookie: firstCookie } },
+        );
+        assert.equal(playbookBundle.status, 200);
+        const playbookBundlePayload = await playbookBundle.json();
+        assert.ok(playbookBundlePayload.playbooks.some(item => item.id === playbookId));
+        assert.ok(playbookBundlePayload.runs.some(item => item.playbookId === playbookId && item.status === 'completed'));
+        const forbiddenPlaybook = await fetch(
+            `${baseUrl}/api/autonomy/business-os/tenants/${businessTenantId}/users/owner/playbooks`,
+            {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+                body: JSON.stringify({
+                    name: 'Blocked Payment Action',
+                    description: 'Soll wegen verbotenem actionType fehlschlagen.',
+                    intervalMinutes: 5,
+                    stopOnFailure: true,
+                    requireEvidence: false,
+                    operations: [
+                        {
+                            operationType: 'request_integration_outbound_action',
+                            payload: {
+                                provider: 'crm',
+                                actionType: 'payment',
+                                consentGranted: true,
+                                payload: { amountMinor: 1200 },
+                            },
+                        },
+                    ],
+                }),
+            },
+        );
+        assert.equal(forbiddenPlaybook.status, 201);
+        const forbiddenPlaybookId = (await forbiddenPlaybook.json()).playbook.id;
+        const forbiddenRun = await fetch(`${baseUrl}/api/autonomy/business-os/playbooks/${forbiddenPlaybookId}/run`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({}),
+        });
+        assert.equal(forbiddenRun.status, 500);
+        const playbookAnalytics = await fetch(
+            `${baseUrl}/api/autonomy/business-os/tenants/${businessTenantId}/users/owner/playbooks/analytics`,
+            { headers: { cookie: firstCookie } },
+        );
+        assert.equal(playbookAnalytics.status, 200);
+        const playbookAnalyticsPayload = await playbookAnalytics.json();
+        assert.equal(playbookAnalyticsPayload.schemaMigrationVersion, 25);
+        assert.equal(playbookAnalyticsPayload.summary.totalRuns >= 2, true);
         const inboundOutcomePayload = {
             tenantId: businessTenantId,
             sourceSystem: 'hubspot',

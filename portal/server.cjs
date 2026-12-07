@@ -81,6 +81,21 @@ const PAYMENT_SCOPE_BLOCKLIST = /\b(payout|auszahlung|bank(\s|-)?transfer|wire|i
 const AUTONOMY_CONTROL_CHECK_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const MAX_PORTAL_BUSINESS_DNA_BYTES = 48_000;
 const PORTAL_BUSINESS_PHASE4_MIGRATION_VERSION = 24;
+const PORTAL_BUSINESS_PHASE5_MIGRATION_VERSION = 25;
+const PORTAL_BUSINESS_SCHEMA_VERSION = PORTAL_BUSINESS_PHASE5_MIGRATION_VERSION;
+const PORTAL_PLAYBOOK_MAX_OPERATIONS_PER_RUN = 12;
+const PORTAL_PLAYBOOK_OPERATION_TYPES = new Set([
+    'create_mission',
+    'approve_mission_execution',
+    'execute_mission_safe_task',
+    'record_mission_evidence',
+    'approve_mission_completion',
+    'request_integration_outbound_action',
+]);
+const PORTAL_OUTBOUND_ACTION_ALLOWLIST = new Set(['email_send', 'crm_note', 'webhook_dispatch', 'contract', 'payment', 'publishing']);
+const PORTAL_FORBIDDEN_DIRECT_ACTION_TYPES = new Set(['shell', 'browser', 'arbitrary_browser', 'publish', 'payment_execute', 'contract_sign']);
+const PORTAL_PLAYBOOK_SENSITIVE_OUTBOUND_ACTIONS = new Set(['contract', 'payment', 'publishing', 'email_send']);
+const PORTAL_PLAYBOOK_SCHEDULER_INTERVAL_MS = 15 * 1000;
 const PORTAL_BUSINESS_SAFE_TASK_OPERATIONS = new Set(['status', 'draft', 'list', 'read']);
 const PORTAL_BUSINESS_WEBHOOK_TOKEN_PREFIX = 'nvbos';
 const PORTAL_BUSINESS_WEBHOOK_EVENT_TYPES = new Set([
@@ -91,6 +106,9 @@ const PORTAL_BUSINESS_WEBHOOK_EVENT_TYPES = new Set([
     'business_os.experiment.created',
     'business_os.experiment.updated',
     'business_os.outcome.ingested',
+    'business_os.playbook.run',
+    'business_os.playbook.alert',
+    'business_os.playbook.recommendation',
 ]);
 const PORTAL_BUSINESS_OUTCOME_TYPES = new Set(['revenue', 'conversion', 'retention', 'other']);
 const PORTAL_BUSINESS_OUTCOME_STATUSES = new Set(['verified', 'pending', 'rejected']);
@@ -1578,6 +1596,15 @@ function parsePortalMinorAmount(value) {
     return minor;
 }
 
+function normalizeStringList(input, maxItems = 12, maxLength = 220) {
+    if (!Array.isArray(input)) return [];
+    return input
+        .map(item => typeof item === 'string' ? item.trim() : '')
+        .filter(Boolean)
+        .slice(0, maxItems)
+        .map(item => item.slice(0, maxLength));
+}
+
 async function appendPortalBusinessWebhookEvent({ userId, tenantId, eventType, eventKey = null, payload = {} }) {
     if (!PORTAL_BUSINESS_WEBHOOK_EVENT_TYPES.has(eventType)) return;
     const payloadObject = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {};
@@ -1733,6 +1760,781 @@ async function listPortalDemandValidationExperiments(userId, tenantId) {
     return rows.map(mapPortalDemandValidationExperiment);
 }
 
+function defaultPortalOperatingPlan(tenantId, businessUserId) {
+    return {
+        tenantId,
+        businessUserId,
+        goals: [],
+        kpis: [],
+        constraints: [],
+        autonomyLevel: 'manual',
+        perDayRunLimit: 6,
+        minimumIntervalMinutes: 60,
+        status: 'active',
+        emergencyStopEnabled: false,
+        emergencyStopReason: '',
+        updatedBy: 'system-default',
+        updatedAt: null,
+        createdAt: null,
+    };
+}
+
+function mapPortalOperatingPlan(row, tenantId, businessUserId) {
+    if (!row) return defaultPortalOperatingPlan(tenantId, businessUserId);
+    return {
+        tenantId: row.tenant_id,
+        businessUserId: row.business_user_id,
+        goals: normalizeStringList(parseJsonValue(row.goals_json, []), 16, 280),
+        kpis: normalizeStringList(parseJsonValue(row.kpis_json, []), 16, 280),
+        constraints: normalizeStringList(parseJsonValue(row.constraints_json, []), 20, 320),
+        autonomyLevel: row.autonomy_level,
+        perDayRunLimit: Number(row.per_day_run_limit || 6),
+        minimumIntervalMinutes: Number(row.minimum_interval_minutes || 60),
+        status: row.status,
+        emergencyStopEnabled: Boolean(row.emergency_stop_enabled),
+        emergencyStopReason: row.emergency_stop_reason || '',
+        updatedBy: row.updated_by,
+        updatedAt: row.updated_at || null,
+        createdAt: row.created_at || null,
+    };
+}
+
+async function getPortalOperatingPlan(userId, tenantId, businessUserId) {
+    const row = await get(
+        `SELECT *
+         FROM portal_business_operating_plans
+         WHERE user_id = ? AND tenant_id = ? AND business_user_id = ?`,
+        userId,
+        tenantId,
+        businessUserId,
+    );
+    return mapPortalOperatingPlan(row, tenantId, businessUserId);
+}
+
+function normalizePortalPlaybookOperations(input) {
+    if (!Array.isArray(input) || input.length < 1 || input.length > PORTAL_PLAYBOOK_MAX_OPERATIONS_PER_RUN) {
+        throw new Error(`operations muss 1 bis ${PORTAL_PLAYBOOK_MAX_OPERATIONS_PER_RUN} Einträge enthalten.`);
+    }
+    return input.map((item, index) => {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) {
+            throw new Error(`Operation #${index + 1} muss ein Objekt sein.`);
+        }
+        const operationType = typeof item.operationType === 'string' ? item.operationType.trim() : '';
+        if (!PORTAL_PLAYBOOK_OPERATION_TYPES.has(operationType)) {
+            throw new Error(`Operation #${index + 1} verwendet keinen erlaubten internen Typ.`);
+        }
+        const payload = item.payload && typeof item.payload === 'object' && !Array.isArray(item.payload)
+            ? sanitizeMetadata(item.payload)
+            : {};
+        const label = typeof item.label === 'string' ? item.label.trim().slice(0, 180) : operationType;
+        return { operationType, payload, label };
+    });
+}
+
+function nextPortalTimestampMinutes(minutes) {
+    return Date.now() + Math.max(1, Number(minutes) || 1) * 60 * 1000;
+}
+
+function mapPortalPlaybook(row) {
+    return {
+        id: row.id,
+        tenantId: row.tenant_id,
+        businessUserId: row.business_user_id,
+        name: row.name,
+        description: row.description,
+        status: row.status,
+        governed: Boolean(row.governed),
+        stopOnFailure: Boolean(row.stop_on_failure),
+        requireEvidence: Boolean(row.require_evidence),
+        intervalMinutes: Number(row.interval_minutes || 60),
+        operations: parseJsonValue(row.operations_json, []),
+        nextRunAt: row.next_run_at || null,
+        lastRunAt: row.last_run_at || null,
+        lastSuccessAt: row.last_success_at || null,
+        failureCount: Number(row.failure_count || 0),
+        lastError: row.last_error || null,
+        createdBy: row.created_by,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+    };
+}
+
+function mapPortalPlaybookRun(row) {
+    return {
+        id: row.id,
+        playbookId: row.playbook_id,
+        tenantId: row.tenant_id,
+        businessUserId: row.business_user_id,
+        triggerType: row.trigger_type,
+        status: row.status,
+        actionCount: Number(row.action_count || 0),
+        evidenceRequired: Boolean(row.evidence_required),
+        evidenceSatisfied: Boolean(row.evidence_satisfied),
+        evidenceMissionId: row.evidence_mission_id || null,
+        evidenceRecordId: row.evidence_record_id || null,
+        linkedIntegrationEventId: row.linked_integration_event_id || null,
+        linkedOutcomeId: row.linked_outcome_id || null,
+        runSummary: row.run_summary || '',
+        details: parseJsonValue(row.details_json, {}),
+        errorMessage: row.error_message || null,
+        startedAt: row.started_at,
+        completedAt: row.completed_at || null,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+    };
+}
+
+function mapPortalOptimizationRecommendation(row) {
+    return {
+        id: row.id,
+        tenantId: row.tenant_id,
+        businessUserId: row.business_user_id,
+        playbookId: row.playbook_id || null,
+        runId: row.run_id || null,
+        category: row.category,
+        title: row.title,
+        recommendation: row.recommendation,
+        expectedImpact: row.expected_impact,
+        status: row.status,
+        evidence: parseJsonValue(row.evidence_json, {}),
+        createdBy: row.created_by,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+    };
+}
+
+async function createPortalPlaybookAlert({ userId, tenantId, businessUserId, playbookId = null, runId = null, severity = 'critical', message, metadata = {} }) {
+    const now = Date.now();
+    const inserted = await run(
+        `INSERT INTO portal_business_playbook_alerts
+            (user_id, tenant_id, business_user_id, playbook_id, run_id, severity, message, metadata_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        userId,
+        tenantId,
+        businessUserId,
+        playbookId,
+        runId,
+        severity,
+        String(message || '').slice(0, 1000),
+        JSON.stringify(sanitizeMetadata(metadata)),
+        now,
+    );
+    await appendPortalBusinessWebhookEvent({
+        userId,
+        tenantId,
+        eventType: 'business_os.playbook.alert',
+        eventKey: `playbook-alert:${inserted.lastID}`,
+        payload: {
+            businessUserId,
+            playbookId,
+            runId,
+            severity,
+            message: String(message || '').slice(0, 220),
+        },
+    });
+    return inserted.lastID;
+}
+
+async function createPortalOptimizationRecommendation({
+    userId,
+    tenantId,
+    businessUserId,
+    playbookId = null,
+    runId = null,
+    category,
+    title,
+    recommendation,
+    expectedImpact,
+    evidence = {},
+    createdBy = 'playbook-worker',
+}) {
+    const existing = await get(
+        `SELECT id
+         FROM portal_business_optimization_recommendations
+         WHERE user_id = ? AND tenant_id = ? AND business_user_id = ?
+           AND category = ? AND title = ? AND status = 'open'
+         ORDER BY created_at DESC
+         LIMIT 1`,
+        userId,
+        tenantId,
+        businessUserId,
+        category,
+        title,
+    );
+    if (existing) return existing.id;
+    const now = Date.now();
+    const inserted = await run(
+        `INSERT INTO portal_business_optimization_recommendations
+            (user_id, tenant_id, business_user_id, playbook_id, run_id, category, title, recommendation, expected_impact, status, evidence_json, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)`,
+        userId,
+        tenantId,
+        businessUserId,
+        playbookId,
+        runId,
+        category,
+        title.slice(0, 180),
+        recommendation.slice(0, 1200),
+        expectedImpact.slice(0, 600),
+        JSON.stringify(sanitizeMetadata(evidence)),
+        createdBy.slice(0, 120),
+        now,
+        now,
+    );
+    await appendPortalBusinessWebhookEvent({
+        userId,
+        tenantId,
+        eventType: 'business_os.playbook.recommendation',
+        eventKey: `playbook-rec:${inserted.lastID}`,
+        payload: {
+            businessUserId,
+            playbookId,
+            runId,
+            category,
+            title: title.slice(0, 180),
+        },
+    });
+    return inserted.lastID;
+}
+
+async function executePortalPlaybookOperation({ playbook, operation, context, actor }) {
+    if (operation.operationType === 'create_mission') {
+        const title = typeof operation.payload.title === 'string' ? operation.payload.title.trim() : '';
+        const objective = typeof operation.payload.objective === 'string' ? operation.payload.objective.trim() : '';
+        const safeTaskCommand = normalizePortalMissionCommand(operation.payload.safeTaskCommand);
+        if (!title || title.length > 160) throw new Error('create_mission: title muss 1 bis 160 Zeichen haben.');
+        if (!objective || objective.length < 10 || objective.length > 2000) throw new Error('create_mission: objective muss 10 bis 2000 Zeichen haben.');
+        if (!safeTaskCommand) throw new Error('create_mission: safeTaskCommand muss ein erlaubter /local-Befehl sein.');
+        let businessDnaVersionId = Number(operation.payload.businessDnaVersionId);
+        if (!Number.isSafeInteger(businessDnaVersionId) || businessDnaVersionId < 1) {
+            const latestDna = await get(
+                `SELECT id
+                 FROM portal_business_dna_versions
+                 WHERE user_id = ? AND tenant_id = ?
+                 ORDER BY version_number DESC
+                 LIMIT 1`,
+                playbook.user_id,
+                playbook.tenant_id,
+            );
+            businessDnaVersionId = Number(latestDna?.id || 0);
+        }
+        if (!Number.isSafeInteger(businessDnaVersionId) || businessDnaVersionId < 1) {
+            throw new Error('create_mission: Keine Business-DNA-Version für den Tenant verfügbar.');
+        }
+        const now = Date.now();
+        const inserted = await run(
+            `INSERT INTO portal_governed_missions
+                (user_id, tenant_id, business_dna_version_id, title, objective, safe_task_command, status, next_action_type, next_action_status, created_by, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, 'pending_approval', 'approve_execution', 'pending', ?, ?, ?)`,
+            playbook.user_id,
+            playbook.tenant_id,
+            businessDnaVersionId,
+            title,
+            objective,
+            safeTaskCommand,
+            actor,
+            now,
+            now,
+        );
+        context.lastMissionId = inserted.lastID;
+        await appendPortalBusinessWebhookEvent({
+            userId: playbook.user_id,
+            tenantId: playbook.tenant_id,
+            eventType: 'business_os.mission.created',
+            eventKey: `mission:${inserted.lastID}`,
+            payload: { missionId: inserted.lastID, businessDnaVersionId, title },
+        });
+        return { missionId: inserted.lastID };
+    }
+
+    if (operation.operationType === 'approve_mission_execution' || operation.operationType === 'approve_mission_completion') {
+        const missionId = Number(operation.payload.missionId || context.lastMissionId);
+        if (!Number.isSafeInteger(missionId) || missionId < 1) throw new Error(`${operation.operationType}: missionId fehlt.`);
+        const mission = await get(
+            `SELECT mission.*,
+                    (SELECT COUNT(*) FROM portal_mission_evidence_records AS evidence
+                     WHERE evidence.user_id = mission.user_id AND evidence.mission_id = mission.id) AS evidence_count
+             FROM portal_governed_missions AS mission
+             WHERE mission.id = ? AND mission.user_id = ? AND mission.tenant_id = ?`,
+            missionId,
+            playbook.user_id,
+            playbook.tenant_id,
+        );
+        if (!mission) throw new Error(`${operation.operationType}: Mission wurde nicht gefunden.`);
+        const expectedType = operation.operationType === 'approve_mission_execution' ? 'approve_execution' : 'approve_completion';
+        if (mission.next_action_type !== expectedType || mission.next_action_status !== 'pending') {
+            throw new Error(`${operation.operationType}: Mission ist nicht freigabefähig.`);
+        }
+        if (expectedType === 'approve_completion' && Number(mission.evidence_count || 0) < 1) {
+            throw new Error('approve_mission_completion: Mindestens ein Evidence-Eintrag ist erforderlich.');
+        }
+        const nextState = expectedType === 'approve_execution'
+            ? { status: 'approved_for_execution', nextActionType: 'approve_execution', nextActionStatus: 'completed', complete: 0 }
+            : { status: 'completed', nextActionType: 'none', nextActionStatus: 'completed', complete: 1 };
+        const now = Date.now();
+        const updated = await run(
+            `UPDATE portal_governed_missions
+             SET status = ?,
+                 next_action_type = ?,
+                 next_action_status = ?,
+                 completed_at = CASE WHEN ? = 1 THEN ? ELSE completed_at END,
+                 updated_at = ?
+             WHERE id = ? AND user_id = ? AND next_action_type = ? AND next_action_status = 'pending'`,
+            nextState.status,
+            nextState.nextActionType,
+            nextState.nextActionStatus,
+            nextState.complete,
+            now,
+            now,
+            mission.id,
+            playbook.user_id,
+            expectedType,
+        );
+        if (updated.changes !== 1) throw new Error(`${operation.operationType}: Mission konnte nicht freigegeben werden.`);
+        await run(
+            `INSERT INTO portal_mission_action_approvals
+                (user_id, mission_id, tenant_id, action_type, decision, note, actor, created_at)
+             VALUES (?, ?, ?, ?, 'approved', ?, ?, ?)`,
+            playbook.user_id,
+            mission.id,
+            playbook.tenant_id,
+            expectedType,
+            `Auto-Approval via playbook ${playbook.id}`,
+            actor,
+            now,
+        );
+        context.lastMissionId = mission.id;
+        return { missionId: mission.id };
+    }
+
+    if (operation.operationType === 'execute_mission_safe_task') {
+        const missionId = Number(operation.payload.missionId || context.lastMissionId);
+        if (!Number.isSafeInteger(missionId) || missionId < 1) throw new Error('execute_mission_safe_task: missionId fehlt.');
+        const mission = await get(
+            `SELECT *
+             FROM portal_governed_missions
+             WHERE id = ? AND user_id = ? AND tenant_id = ?`,
+            missionId,
+            playbook.user_id,
+            playbook.tenant_id,
+        );
+        if (!mission) throw new Error('execute_mission_safe_task: Mission wurde nicht gefunden.');
+        if (mission.status !== 'approved_for_execution' || mission.next_action_type !== 'approve_execution' || mission.next_action_status !== 'completed') {
+            throw new Error('execute_mission_safe_task: Mission ist nicht freigegeben.');
+        }
+        if (!normalizePortalMissionCommand(mission.safe_task_command)) {
+            throw new Error('execute_mission_safe_task: safe_task_command ist nicht zulässig.');
+        }
+        const claim = await run(
+            `UPDATE portal_governed_missions
+             SET status = 'running', execution_error = NULL, updated_at = ?
+             WHERE id = ? AND user_id = ? AND status = 'approved_for_execution'`,
+            Date.now(),
+            mission.id,
+            playbook.user_id,
+        );
+        if (claim.changes !== 1) throw new Error('execute_mission_safe_task: Mission wurde bereits gestartet.');
+        try {
+            const result = await executeLocalTaskCommand(mission.safe_task_command, readPortalBusinessWorkspaceRoot());
+            await run(
+                `UPDATE portal_governed_missions
+                 SET status = 'awaiting_evidence',
+                     next_action_type = 'record_evidence',
+                     next_action_status = 'pending',
+                     execution_result_json = ?,
+                     execution_error = NULL,
+                     updated_at = ?
+                 WHERE id = ? AND user_id = ?`,
+                JSON.stringify(result),
+                Date.now(),
+                mission.id,
+                playbook.user_id,
+            );
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            await run(
+                `UPDATE portal_governed_missions
+                 SET status = 'failed',
+                     execution_error = ?,
+                     updated_at = ?
+                 WHERE id = ? AND user_id = ?`,
+                message,
+                Date.now(),
+                mission.id,
+                playbook.user_id,
+            );
+            throw error;
+        }
+        context.lastMissionId = mission.id;
+        return { missionId: mission.id };
+    }
+
+    if (operation.operationType === 'record_mission_evidence') {
+        const missionId = Number(operation.payload.missionId || context.lastMissionId);
+        if (!Number.isSafeInteger(missionId) || missionId < 1) throw new Error('record_mission_evidence: missionId fehlt.');
+        const mission = await get(
+            `SELECT *
+             FROM portal_governed_missions
+             WHERE id = ? AND user_id = ? AND tenant_id = ?`,
+            missionId,
+            playbook.user_id,
+            playbook.tenant_id,
+        );
+        if (!mission) throw new Error('record_mission_evidence: Mission wurde nicht gefunden.');
+        if (!['awaiting_evidence', 'awaiting_completion_approval'].includes(mission.status)) {
+            throw new Error('record_mission_evidence: Mission akzeptiert aktuell keine Evidence-Einträge.');
+        }
+        const evidenceType = typeof operation.payload.evidenceType === 'string' ? operation.payload.evidenceType.trim() : '';
+        const summary = typeof operation.payload.summary === 'string' ? operation.payload.summary.trim() : '';
+        if (!/^[a-z0-9][a-z0-9_-]{1,39}$/i.test(evidenceType)) throw new Error('record_mission_evidence: evidenceType ist ungültig.');
+        if (!summary || summary.length > 1000) throw new Error('record_mission_evidence: summary muss 1 bis 1000 Zeichen lang sein.');
+        const payload = normalizePortalBusinessPayload(operation.payload.payload || {});
+        if (payload == null) throw new Error(`record_mission_evidence: payload muss ein JSON-Objekt bis ${MAX_PORTAL_BUSINESS_DNA_BYTES} Bytes sein.`);
+        const now = Date.now();
+        const inserted = await run(
+            `INSERT INTO portal_mission_evidence_records
+                (user_id, mission_id, tenant_id, evidence_type, summary, payload_json, created_by, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            playbook.user_id,
+            mission.id,
+            playbook.tenant_id,
+            evidenceType,
+            summary,
+            JSON.stringify(payload),
+            actor,
+            now,
+        );
+        await run(
+            `UPDATE portal_governed_missions
+             SET status = 'awaiting_completion_approval',
+                 next_action_type = 'approve_completion',
+                 next_action_status = 'pending',
+                 updated_at = ?
+             WHERE id = ? AND user_id = ?`,
+            now,
+            mission.id,
+            playbook.user_id,
+        );
+        context.lastMissionId = mission.id;
+        context.evidenceMissionId = mission.id;
+        context.evidenceRecordId = inserted.lastID;
+        return { missionId: mission.id, evidenceRecordId: inserted.lastID };
+    }
+
+    if (operation.operationType === 'request_integration_outbound_action') {
+        const provider = normalizeIntegrationProvider(operation.payload.provider);
+        const actionType = typeof operation.payload.actionType === 'string' ? operation.payload.actionType.trim().toLowerCase() : '';
+        if (!provider || !actionType) throw new Error('request_integration_outbound_action: provider und actionType sind erforderlich.');
+        if (PORTAL_FORBIDDEN_DIRECT_ACTION_TYPES.has(actionType) || actionType.includes('shell') || actionType.includes('browser')) {
+            throw new Error('request_integration_outbound_action: Direkte Shell- oder Browser-Aktionen sind verboten.');
+        }
+        if (!PORTAL_OUTBOUND_ACTION_ALLOWLIST.has(actionType)) {
+            throw new Error('request_integration_outbound_action: actionType ist nicht auf der Allowlist.');
+        }
+        if (['contract', 'payment', 'publishing'].includes(actionType) || actionType.includes('publish')) {
+            throw new Error('request_integration_outbound_action: payment, contract und publish sind in autonomen Playbooks verboten.');
+        }
+        const policy = await getBusinessIntegrationPolicy(playbook.user_id, playbook.tenant_id, playbook.business_user_id);
+        if (policy.requireExplicitConsent && operation.payload.consentGranted !== true) {
+            throw new Error('request_integration_outbound_action: Explizite Zustimmung ist erforderlich.');
+        }
+        if (provider === 'outbound_email' && !policy.allowOutboundEmail) {
+            throw new Error('request_integration_outbound_action: Outbound-E-Mail ist für den Benutzer deaktiviert.');
+        }
+        if (PORTAL_PLAYBOOK_SENSITIVE_OUTBOUND_ACTIONS.has(actionType) && policy.requireSensitiveApproval) {
+            throw new Error('request_integration_outbound_action: Sensitive Aktion benötigt manuelle Admin-Freigabe.');
+        }
+        const connection = await get(
+            `SELECT *
+             FROM portal_integration_connections
+             WHERE user_id = ? AND tenant_id = ? AND business_user_id = ? AND provider = ?`,
+            playbook.user_id,
+            playbook.tenant_id,
+            playbook.business_user_id,
+            provider,
+        );
+        if (!connection) throw new Error('request_integration_outbound_action: Integration-Connection fehlt.');
+        const created = await createPortalIntegrationEvent({
+            connection,
+            tenantId: playbook.tenant_id,
+            businessUserId: playbook.business_user_id,
+            provider,
+            sourceEventId: `playbook-outbound-${crypto.randomUUID()}`,
+            eventType: `outbound.${actionType}`,
+            direction: 'outbound',
+            payload: {
+                actionType,
+                consentGranted: operation.payload.consentGranted === true,
+                approvedBy: operation.payload.approvedBy || null,
+                payload: sanitizeMetadata(operation.payload.payload || {}),
+            },
+        });
+        await run(
+            `UPDATE portal_integration_events
+             SET status = 'blocked',
+                 processing_note = ?,
+                 processed_at = ?,
+                 updated_at = ?
+             WHERE id = ?`,
+            'Automatische Ausführung in Playbooks ist deaktiviert; Aktion bleibt manuell.',
+            Date.now(),
+            Date.now(),
+            created.id,
+        );
+        context.linkedIntegrationEventId = created.id;
+        return { integrationEventId: created.id };
+    }
+
+    throw new Error(`Unbekannte Playbook-Operation: ${operation.operationType}`);
+}
+
+async function runPortalBusinessPlaybook(playbookId, triggerType = 'scheduled') {
+    const playbook = await get(
+        `SELECT *
+         FROM portal_business_playbooks
+         WHERE id = ?`,
+        playbookId,
+    );
+    if (!playbook) return { skipped: true, reason: 'Playbook nicht gefunden.' };
+    const operations = normalizePortalPlaybookOperations(parseJsonValue(playbook.operations_json, []));
+    const operatingPlan = await getPortalOperatingPlan(playbook.user_id, playbook.tenant_id, playbook.business_user_id);
+    if (triggerType === 'scheduled' && operatingPlan.autonomyLevel === 'manual') {
+        return { skipped: true, reason: 'Autonomie-Level ist manuell.' };
+    }
+    const now = Date.now();
+    const inserted = await run(
+        `INSERT INTO portal_business_playbook_runs
+            (playbook_id, user_id, tenant_id, business_user_id, trigger_type, status, evidence_required, started_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)`,
+        playbook.id,
+        playbook.user_id,
+        playbook.tenant_id,
+        playbook.business_user_id,
+        triggerType,
+        playbook.require_evidence ? 1 : 0,
+        now,
+        now,
+        now,
+    );
+    const runId = inserted.lastID;
+    const runContext = { outputs: [] };
+    const startedAtMs = Date.now();
+    try {
+        if (operatingPlan.status !== 'active') throw new Error(`Operating Plan ist ${operatingPlan.status}.`);
+        if (operatingPlan.emergencyStopEnabled) throw new Error('Emergency Stop ist aktiv.');
+        const dayStart = new Date();
+        dayStart.setHours(0, 0, 0, 0);
+        const todayRuns = await get(
+            `SELECT COUNT(*) AS count
+             FROM portal_business_playbook_runs
+             WHERE user_id = ? AND tenant_id = ? AND business_user_id = ? AND started_at >= ?`,
+            playbook.user_id,
+            playbook.tenant_id,
+            playbook.business_user_id,
+            dayStart.getTime(),
+        );
+        if (Number(todayRuns?.count || 0) > Number(operatingPlan.perDayRunLimit || 6)) {
+            await run(
+                `UPDATE portal_business_playbook_runs
+                 SET status = 'skipped',
+                     run_summary = ?,
+                     details_json = ?,
+                     completed_at = ?,
+                     updated_at = ?
+                 WHERE id = ?`,
+                'Tageslimit erreicht.',
+                JSON.stringify({ perDayRunLimit: operatingPlan.perDayRunLimit }),
+                Date.now(),
+                Date.now(),
+                runId,
+            );
+            await createPortalPlaybookAlert({
+                userId: playbook.user_id,
+                tenantId: playbook.tenant_id,
+                businessUserId: playbook.business_user_id,
+                playbookId: playbook.id,
+                runId,
+                severity: 'warning',
+                message: `Playbook ${playbook.name} wurde wegen Tageslimit übersprungen.`,
+                metadata: { perDayRunLimit: operatingPlan.perDayRunLimit },
+            });
+            return { runId, status: 'skipped' };
+        }
+        for (const operation of operations) {
+            const output = await executePortalPlaybookOperation({
+                playbook,
+                operation,
+                context: runContext,
+                actor: `playbook-worker#${playbook.id}`,
+            });
+            runContext.outputs.push({
+                operationType: operation.operationType,
+                label: operation.label,
+                output: sanitizeMetadata(output || {}),
+            });
+        }
+        if (playbook.require_evidence && !Number.isSafeInteger(runContext.evidenceRecordId)) {
+            throw new Error('Run ohne Evidence ist nicht zulässig.');
+        }
+        const completedAt = Date.now();
+        await run(
+            `UPDATE portal_business_playbook_runs
+             SET status = 'completed',
+                 action_count = ?,
+                 evidence_satisfied = ?,
+                 evidence_mission_id = ?,
+                 evidence_record_id = ?,
+                 linked_integration_event_id = ?,
+                 linked_outcome_id = ?,
+                 run_summary = ?,
+                 details_json = ?,
+                 completed_at = ?,
+                 updated_at = ?
+             WHERE id = ?`,
+            operations.length,
+            playbook.require_evidence ? 1 : Number.isSafeInteger(runContext.evidenceRecordId) ? 1 : 0,
+            runContext.evidenceMissionId || runContext.lastMissionId || null,
+            runContext.evidenceRecordId || null,
+            runContext.linkedIntegrationEventId || null,
+            runContext.linkedOutcomeId || null,
+            'Playbook erfolgreich ausgeführt.',
+            JSON.stringify({ outputs: runContext.outputs, durationMs: Date.now() - startedAtMs }),
+            completedAt,
+            completedAt,
+            runId,
+        );
+        await run(
+            `UPDATE portal_business_playbooks
+             SET last_run_at = ?,
+                 last_success_at = ?,
+                 next_run_at = ?,
+                 last_error = NULL,
+                 updated_at = ?
+             WHERE id = ?`,
+            completedAt,
+            completedAt,
+            nextPortalTimestampMinutes(playbook.interval_minutes),
+            completedAt,
+            playbook.id,
+        );
+        await appendPortalBusinessWebhookEvent({
+            userId: playbook.user_id,
+            tenantId: playbook.tenant_id,
+            eventType: 'business_os.playbook.run',
+            eventKey: `playbook-run:${runId}`,
+            payload: { playbookId: playbook.id, runId, status: 'completed' },
+        });
+        return { runId, status: 'completed' };
+    } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const failedAt = Date.now();
+        await run(
+            `UPDATE portal_business_playbook_runs
+             SET status = CASE
+                    WHEN ? LIKE 'Emergency Stop%' THEN 'stopped'
+                    WHEN ? LIKE 'Operating Plan ist %' THEN 'stopped'
+                    ELSE 'failed'
+                 END,
+                 action_count = ?,
+                 evidence_satisfied = 0,
+                 evidence_mission_id = ?,
+                 evidence_record_id = ?,
+                 linked_integration_event_id = ?,
+                 linked_outcome_id = ?,
+                 run_summary = ?,
+                 details_json = ?,
+                 error_message = ?,
+                 completed_at = ?,
+                 updated_at = ?
+             WHERE id = ?`,
+            message,
+            message,
+            runContext.outputs.length,
+            runContext.evidenceMissionId || runContext.lastMissionId || null,
+            runContext.evidenceRecordId || null,
+            runContext.linkedIntegrationEventId || null,
+            runContext.linkedOutcomeId || null,
+            'Playbook abgebrochen.',
+            JSON.stringify({ outputs: runContext.outputs }),
+            message.slice(0, 1000),
+            failedAt,
+            failedAt,
+            runId,
+        );
+        await run(
+            `UPDATE portal_business_playbooks
+             SET status = CASE WHEN stop_on_failure = 1 THEN 'failed' ELSE status END,
+                 failure_count = failure_count + 1,
+                 last_error = ?,
+                 last_run_at = ?,
+                 next_run_at = ?,
+                 updated_at = ?
+             WHERE id = ?`,
+            message.slice(0, 1000),
+            failedAt,
+            nextPortalTimestampMinutes(playbook.interval_minutes),
+            failedAt,
+            playbook.id,
+        );
+        await createPortalPlaybookAlert({
+            userId: playbook.user_id,
+            tenantId: playbook.tenant_id,
+            businessUserId: playbook.business_user_id,
+            playbookId: playbook.id,
+            runId,
+            severity: 'critical',
+            message: `Playbook ${playbook.name} gestoppt: ${message}`,
+            metadata: { triggerType },
+        });
+        await createPortalOptimizationRecommendation({
+            userId: playbook.user_id,
+            tenantId: playbook.tenant_id,
+            businessUserId: playbook.business_user_id,
+            playbookId: playbook.id,
+            runId,
+            category: message.includes('Evidence') ? 'evidence' : message.includes('Emergency Stop') ? 'safety' : 'throughput',
+            title: message.includes('Evidence')
+                ? 'Evidence-Gap im Playbook geschlossen'
+                : message.includes('Emergency Stop')
+                    ? 'Emergency-Stop-Playbook-Protokoll verifizieren'
+                    : 'Playbook-Fehlerursache absichern',
+            recommendation: message.includes('Evidence')
+                ? 'Füge zwingend record_mission_evidence + approve_mission_completion in die Operationen ein.'
+                : message.includes('Emergency Stop')
+                    ? 'Emergency Stop aufheben und Freigabeprozess prüfen, bevor das Playbook reaktiviert wird.'
+                    : 'Validiere die Operationen lokal und reduziere riskante Schritte vor erneuter Aktivierung.',
+            expectedImpact: 'Höhere Zuverlässigkeit und weniger Autonomie-Abbrüche.',
+            evidence: { error: message },
+        });
+        await appendPortalBusinessWebhookEvent({
+            userId: playbook.user_id,
+            tenantId: playbook.tenant_id,
+            eventType: 'business_os.playbook.run',
+            eventKey: `playbook-run:${runId}`,
+            payload: { playbookId: playbook.id, runId, status: message.startsWith('Emergency Stop') ? 'stopped' : 'failed', error: message.slice(0, 220) },
+        });
+        throw error;
+    }
+}
+
+async function runDuePortalBusinessPlaybooks() {
+    const due = await all(
+        `SELECT id
+         FROM portal_business_playbooks
+         WHERE status = 'active' AND next_run_at IS NOT NULL AND next_run_at <= ?
+         ORDER BY next_run_at ASC
+         LIMIT 20`,
+        Date.now(),
+    );
+    for (const playbook of due) {
+        try {
+            await runPortalBusinessPlaybook(playbook.id, 'scheduled');
+        } catch (error) {
+            console.error('[PORTAL BUSINESS PLAYBOOK]', error instanceof Error ? error.message : String(error));
+        }
+    }
+}
+
 async function listPortalIntegrationConnections(userId, tenantId) {
     const rows = await all(
         `SELECT *
@@ -1811,7 +2613,7 @@ async function buildPortalIntegrationHealth(userId, tenantId) {
         ),
     ]);
     return {
-        schemaMigrationVersion: PORTAL_BUSINESS_PHASE4_MIGRATION_VERSION,
+        schemaMigrationVersion: PORTAL_BUSINESS_SCHEMA_VERSION,
         adapters: {
             generic_webhook: { supported: true, configured: true },
             stripe: { supported: true, configured: Boolean(stripe) && /^whsec_[A-Za-z0-9]+$/.test(process.env.STRIPE_WEBHOOK_SECRET || '') },
@@ -1939,7 +2741,8 @@ async function buildPortalBusinessOutcomeAnalytics(userId, tenantId) {
 
 async function buildPortalBusinessOsSnapshot(userId, tenantIdInput) {
     const tenantId = normalizePortalTenantId(tenantIdInput) || defaultPortalBusinessTenantId(userId);
-    const [versions, missions, experiments, analytics, webhookKeys, webhookEvents, integrationConnections, integrationEvents, integrationHealth] = await Promise.all([
+    const businessUserId = 'owner';
+    const [versions, missions, experiments, analytics, webhookKeys, webhookEvents, integrationConnections, integrationEvents, integrationHealth, operatingPlan, playbooksBundle, playbookAnalytics] = await Promise.all([
         listPortalBusinessDnaVersions(userId, tenantId),
         listPortalGovernedMissions(userId, tenantId),
         listPortalDemandValidationExperiments(userId, tenantId),
@@ -1963,9 +2766,106 @@ async function buildPortalBusinessOsSnapshot(userId, tenantIdInput) {
         listPortalIntegrationConnections(userId, tenantId),
         listPortalIntegrationEvents(userId, tenantId),
         buildPortalIntegrationHealth(userId, tenantId),
+        getPortalOperatingPlan(userId, tenantId, businessUserId),
+        Promise.all([
+            all(
+                `SELECT *
+                 FROM portal_business_playbooks
+                 WHERE user_id = ? AND tenant_id = ? AND business_user_id = ?
+                 ORDER BY id DESC
+                 LIMIT 100`,
+                userId,
+                tenantId,
+                businessUserId,
+            ),
+            all(
+                `SELECT *
+                 FROM portal_business_playbook_runs
+                 WHERE user_id = ? AND tenant_id = ? AND business_user_id = ?
+                 ORDER BY id DESC
+                 LIMIT 80`,
+                userId,
+                tenantId,
+                businessUserId,
+            ),
+            all(
+                `SELECT *
+                 FROM portal_business_optimization_recommendations
+                 WHERE user_id = ? AND tenant_id = ? AND business_user_id = ?
+                 ORDER BY id DESC
+                 LIMIT 40`,
+                userId,
+                tenantId,
+                businessUserId,
+            ),
+            all(
+                `SELECT *
+                 FROM portal_business_playbook_alerts
+                 WHERE user_id = ? AND tenant_id = ? AND business_user_id = ?
+                 ORDER BY id DESC
+                 LIMIT 40`,
+                userId,
+                tenantId,
+                businessUserId,
+            ),
+        ]),
+        (async () => {
+            const [runSummary, topFailures, recommendations] = await Promise.all([
+                get(
+                    `SELECT COUNT(*) AS total_runs,
+                            SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed_runs,
+                            SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed_runs,
+                            SUM(CASE WHEN status = 'stopped' THEN 1 ELSE 0 END) AS stopped_runs,
+                            SUM(CASE WHEN evidence_satisfied = 1 THEN 1 ELSE 0 END) AS evidence_runs
+                     FROM portal_business_playbook_runs
+                     WHERE user_id = ? AND tenant_id = ? AND business_user_id = ?`,
+                    userId,
+                    tenantId,
+                    businessUserId,
+                ),
+                all(
+                    `SELECT error_message, COUNT(*) AS count
+                     FROM portal_business_playbook_runs
+                     WHERE user_id = ? AND tenant_id = ? AND business_user_id = ?
+                       AND status IN ('failed', 'stopped') AND error_message IS NOT NULL
+                     GROUP BY error_message
+                     ORDER BY count DESC
+                     LIMIT 5`,
+                    userId,
+                    tenantId,
+                    businessUserId,
+                ),
+                all(
+                    `SELECT *
+                     FROM portal_business_optimization_recommendations
+                     WHERE user_id = ? AND tenant_id = ? AND business_user_id = ? AND status = 'open'
+                     ORDER BY id DESC
+                     LIMIT 10`,
+                    userId,
+                    tenantId,
+                    businessUserId,
+                ),
+            ]);
+            return {
+                schemaMigrationVersion: PORTAL_BUSINESS_SCHEMA_VERSION,
+                summary: {
+                    totalRuns: Number(runSummary?.total_runs || 0),
+                    completedRuns: Number(runSummary?.completed_runs || 0),
+                    failedRuns: Number(runSummary?.failed_runs || 0),
+                    stoppedRuns: Number(runSummary?.stopped_runs || 0),
+                    evidenceCoverage: Number(runSummary?.total_runs || 0) > 0
+                        ? Number(((Number(runSummary?.evidence_runs || 0) / Number(runSummary.total_runs)) * 100).toFixed(2))
+                        : 0,
+                },
+                topFailures: topFailures.map(item => ({ errorMessage: item.error_message, count: Number(item.count || 0) })),
+                recommendations: recommendations.map(mapPortalOptimizationRecommendation),
+            };
+        })(),
     ]);
+    const [playbooks, runs, recommendations, alerts] = playbooksBundle;
     return {
         tenantId,
+        businessUserId,
         templates: listPortalBusinessIndustryTemplates(),
         versions,
         missions,
@@ -1982,6 +2882,24 @@ async function buildPortalBusinessOsSnapshot(userId, tenantIdInput) {
         integrationConnections,
         integrationEvents,
         integrationHealth,
+        operatingPlan,
+        playbooks: playbooks.map(mapPortalPlaybook),
+        playbookRuns: runs.map(mapPortalPlaybookRun),
+        playbookRecommendations: recommendations.map(mapPortalOptimizationRecommendation),
+        playbookAlerts: alerts.map(item => ({
+            id: item.id,
+            tenantId: item.tenant_id,
+            businessUserId: item.business_user_id,
+            playbookId: item.playbook_id,
+            runId: item.run_id,
+            severity: item.severity,
+            message: item.message,
+            status: item.status,
+            metadata: parseJsonValue(item.metadata_json, {}),
+            createdAt: item.created_at,
+            acknowledgedAt: item.acknowledged_at || null,
+        })),
+        playbookAnalytics,
     };
 }
 
@@ -3805,7 +4723,7 @@ app.get('/api/autonomy/business-os/tenants/:tenantId/integrations/connections', 
         const connections = await listPortalIntegrationConnections(req.portalUser.id, tenantId);
         res.json({
             tenantId,
-            schemaMigrationVersion: PORTAL_BUSINESS_PHASE4_MIGRATION_VERSION,
+            schemaMigrationVersion: PORTAL_BUSINESS_SCHEMA_VERSION,
             connections,
         });
     } catch (error) {
@@ -4542,6 +5460,453 @@ app.get('/api/autonomy/business-os/missions/:id/approvals', requireUser, async (
             missionId,
         );
         res.json({ missionId, approvals });
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.get('/api/autonomy/business-os/tenants/:tenantId/users/:businessUserId/operating-plan', requireUser, async (req, res, next) => {
+    const tenantId = normalizePortalTenantId(req.params.tenantId);
+    const businessUserId = normalizePortalBusinessUserId(req.params.businessUserId);
+    if (!tenantId || !businessUserId) {
+        res.status(400).json({ error: 'tenantId oder businessUserId ist ungültig.' });
+        return;
+    }
+    try {
+        const plan = await getPortalOperatingPlan(req.portalUser.id, tenantId, businessUserId);
+        res.json({ tenantId, businessUserId, plan, schemaMigrationVersion: PORTAL_BUSINESS_SCHEMA_VERSION });
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.put('/api/autonomy/business-os/tenants/:tenantId/users/:businessUserId/operating-plan', requireUser, async (req, res, next) => {
+    const tenantId = normalizePortalTenantId(req.params.tenantId);
+    const businessUserId = normalizePortalBusinessUserId(req.params.businessUserId);
+    if (!tenantId || !businessUserId) {
+        res.status(400).json({ error: 'tenantId oder businessUserId ist ungültig.' });
+        return;
+    }
+    const goals = normalizeStringList(req.body?.goals, 16, 280);
+    const kpis = normalizeStringList(req.body?.kpis, 16, 280);
+    const constraints = normalizeStringList(req.body?.constraints, 20, 320);
+    const autonomyLevel = typeof req.body?.autonomyLevel === 'string' ? req.body.autonomyLevel.trim() : 'manual';
+    const status = typeof req.body?.status === 'string' ? req.body.status.trim() : 'active';
+    const perDayRunLimit = Number(req.body?.perDayRunLimit);
+    const minimumIntervalMinutes = Number(req.body?.minimumIntervalMinutes);
+    const emergencyStopEnabled = req.body?.emergencyStopEnabled === true;
+    const emergencyStopReason = typeof req.body?.emergencyStopReason === 'string' ? req.body.emergencyStopReason.trim().slice(0, 500) : '';
+    if (!['manual', 'assist', 'autonomous'].includes(autonomyLevel)) {
+        res.status(400).json({ error: 'autonomyLevel muss manual, assist oder autonomous sein.' });
+        return;
+    }
+    if (!['active', 'paused', 'stopped'].includes(status)) {
+        res.status(400).json({ error: 'status muss active, paused oder stopped sein.' });
+        return;
+    }
+    if (!Number.isInteger(perDayRunLimit) || perDayRunLimit < 1 || perDayRunLimit > 96) {
+        res.status(400).json({ error: 'perDayRunLimit muss zwischen 1 und 96 liegen.' });
+        return;
+    }
+    if (!Number.isInteger(minimumIntervalMinutes) || minimumIntervalMinutes < 5 || minimumIntervalMinutes > 10_080) {
+        res.status(400).json({ error: 'minimumIntervalMinutes muss zwischen 5 und 10080 liegen.' });
+        return;
+    }
+    try {
+        const now = Date.now();
+        await run(
+            `INSERT INTO portal_business_operating_plans
+                (user_id, tenant_id, business_user_id, goals_json, kpis_json, constraints_json, autonomy_level, per_day_run_limit, minimum_interval_minutes, status, emergency_stop_enabled, emergency_stop_reason, updated_by, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(user_id, tenant_id, business_user_id)
+             DO UPDATE SET
+                goals_json = excluded.goals_json,
+                kpis_json = excluded.kpis_json,
+                constraints_json = excluded.constraints_json,
+                autonomy_level = excluded.autonomy_level,
+                per_day_run_limit = excluded.per_day_run_limit,
+                minimum_interval_minutes = excluded.minimum_interval_minutes,
+                status = excluded.status,
+                emergency_stop_enabled = excluded.emergency_stop_enabled,
+                emergency_stop_reason = excluded.emergency_stop_reason,
+                updated_by = excluded.updated_by,
+                updated_at = excluded.updated_at`,
+            req.portalUser.id,
+            tenantId,
+            businessUserId,
+            JSON.stringify(goals),
+            JSON.stringify(kpis),
+            JSON.stringify(constraints),
+            autonomyLevel,
+            perDayRunLimit,
+            minimumIntervalMinutes,
+            status,
+            emergencyStopEnabled ? 1 : 0,
+            emergencyStopReason,
+            portalBusinessActor(req),
+            now,
+            now,
+        );
+        const plan = await getPortalOperatingPlan(req.portalUser.id, tenantId, businessUserId);
+        if (emergencyStopEnabled) {
+            await createPortalPlaybookAlert({
+                userId: req.portalUser.id,
+                tenantId,
+                businessUserId,
+                severity: 'warning',
+                message: `Emergency Stop aktiviert: ${emergencyStopReason || 'ohne Grundangabe'}`,
+                metadata: { source: 'operating-plan' },
+            });
+        }
+        res.status(201).json({ plan });
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.post('/api/autonomy/business-os/tenants/:tenantId/users/:businessUserId/emergency-stop', requireUser, async (req, res, next) => {
+    const tenantId = normalizePortalTenantId(req.params.tenantId);
+    const businessUserId = normalizePortalBusinessUserId(req.params.businessUserId);
+    const enabled = typeof req.body?.enabled === 'boolean' ? req.body.enabled : null;
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 500) : '';
+    if (!tenantId || !businessUserId || enabled === null) {
+        res.status(400).json({ error: 'tenantId, businessUserId oder enabled ist ungültig.' });
+        return;
+    }
+    try {
+        const existing = await getPortalOperatingPlan(req.portalUser.id, tenantId, businessUserId);
+        const now = Date.now();
+        await run(
+            `INSERT INTO portal_business_operating_plans
+                (user_id, tenant_id, business_user_id, goals_json, kpis_json, constraints_json, autonomy_level, per_day_run_limit, minimum_interval_minutes, status, emergency_stop_enabled, emergency_stop_reason, updated_by, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(user_id, tenant_id, business_user_id)
+             DO UPDATE SET
+                emergency_stop_enabled = excluded.emergency_stop_enabled,
+                emergency_stop_reason = excluded.emergency_stop_reason,
+                updated_by = excluded.updated_by,
+                updated_at = excluded.updated_at`,
+            req.portalUser.id,
+            tenantId,
+            businessUserId,
+            JSON.stringify(existing.goals || []),
+            JSON.stringify(existing.kpis || []),
+            JSON.stringify(existing.constraints || []),
+            existing.autonomyLevel,
+            existing.perDayRunLimit,
+            existing.minimumIntervalMinutes,
+            existing.status,
+            enabled ? 1 : 0,
+            reason,
+            portalBusinessActor(req),
+            now,
+            now,
+        );
+        if (enabled) {
+            await createPortalPlaybookAlert({
+                userId: req.portalUser.id,
+                tenantId,
+                businessUserId,
+                severity: 'critical',
+                message: `Emergency Stop aktiviert: ${reason || 'ohne Grundangabe'}`,
+                metadata: { source: 'emergency-stop' },
+            });
+        }
+        const plan = await getPortalOperatingPlan(req.portalUser.id, tenantId, businessUserId);
+        res.json({ emergencyStop: { enabled: plan.emergencyStopEnabled, reason: plan.emergencyStopReason, updatedAt: plan.updatedAt }, plan });
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.get('/api/autonomy/business-os/tenants/:tenantId/users/:businessUserId/playbooks', requireUser, async (req, res, next) => {
+    const tenantId = normalizePortalTenantId(req.params.tenantId);
+    const businessUserId = normalizePortalBusinessUserId(req.params.businessUserId);
+    if (!tenantId || !businessUserId) {
+        res.status(400).json({ error: 'tenantId oder businessUserId ist ungültig.' });
+        return;
+    }
+    try {
+        const [plan, playbooks, runs, recommendations, alerts] = await Promise.all([
+            getPortalOperatingPlan(req.portalUser.id, tenantId, businessUserId),
+            all(
+                `SELECT *
+                 FROM portal_business_playbooks
+                 WHERE user_id = ? AND tenant_id = ? AND business_user_id = ?
+                 ORDER BY id DESC
+                 LIMIT 100`,
+                req.portalUser.id,
+                tenantId,
+                businessUserId,
+            ),
+            all(
+                `SELECT *
+                 FROM portal_business_playbook_runs
+                 WHERE user_id = ? AND tenant_id = ? AND business_user_id = ?
+                 ORDER BY id DESC
+                 LIMIT 80`,
+                req.portalUser.id,
+                tenantId,
+                businessUserId,
+            ),
+            all(
+                `SELECT *
+                 FROM portal_business_optimization_recommendations
+                 WHERE user_id = ? AND tenant_id = ? AND business_user_id = ?
+                 ORDER BY id DESC
+                 LIMIT 40`,
+                req.portalUser.id,
+                tenantId,
+                businessUserId,
+            ),
+            all(
+                `SELECT *
+                 FROM portal_business_playbook_alerts
+                 WHERE user_id = ? AND tenant_id = ? AND business_user_id = ?
+                 ORDER BY id DESC
+                 LIMIT 40`,
+                req.portalUser.id,
+                tenantId,
+                businessUserId,
+            ),
+        ]);
+        res.json({
+            tenantId,
+            businessUserId,
+            schemaMigrationVersion: PORTAL_BUSINESS_SCHEMA_VERSION,
+            operatingPlan: plan,
+            playbooks: playbooks.map(mapPortalPlaybook),
+            runs: runs.map(mapPortalPlaybookRun),
+            recommendations: recommendations.map(mapPortalOptimizationRecommendation),
+            alerts: alerts.map(item => ({
+                id: item.id,
+                tenantId: item.tenant_id,
+                businessUserId: item.business_user_id,
+                playbookId: item.playbook_id,
+                runId: item.run_id,
+                severity: item.severity,
+                message: item.message,
+                status: item.status,
+                metadata: parseJsonValue(item.metadata_json, {}),
+                createdAt: item.created_at,
+                acknowledgedAt: item.acknowledged_at || null,
+            })),
+        });
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.post('/api/autonomy/business-os/tenants/:tenantId/users/:businessUserId/playbooks', requireUser, async (req, res, next) => {
+    const tenantId = normalizePortalTenantId(req.params.tenantId);
+    const businessUserId = normalizePortalBusinessUserId(req.params.businessUserId);
+    if (!tenantId || !businessUserId) {
+        res.status(400).json({ error: 'tenantId oder businessUserId ist ungültig.' });
+        return;
+    }
+    try {
+        const plan = await getPortalOperatingPlan(req.portalUser.id, tenantId, businessUserId);
+        const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+        const description = typeof req.body?.description === 'string' ? req.body.description.trim() : '';
+        const intervalMinutesInput = Number(req.body?.intervalMinutes);
+        const intervalMinutes = Math.max(
+            Number(plan.minimumIntervalMinutes || 60),
+            Number.isInteger(intervalMinutesInput) ? intervalMinutesInput : Number(plan.minimumIntervalMinutes || 60),
+        );
+        if (!name || name.length > 180) {
+            res.status(400).json({ error: 'name muss 1 bis 180 Zeichen lang sein.' });
+            return;
+        }
+        if (description.length > 1200) {
+            res.status(400).json({ error: 'description darf maximal 1200 Zeichen lang sein.' });
+            return;
+        }
+        if (!Number.isInteger(intervalMinutes) || intervalMinutes < 5 || intervalMinutes > 10_080) {
+            res.status(400).json({ error: 'intervalMinutes muss zwischen 5 und 10080 liegen.' });
+            return;
+        }
+        const operations = normalizePortalPlaybookOperations(req.body?.operations);
+        const now = Date.now();
+        const inserted = await run(
+            `INSERT INTO portal_business_playbooks
+                (user_id, tenant_id, business_user_id, name, description, status, governed, stop_on_failure, require_evidence, interval_minutes, operations_json, next_run_at, created_by, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            req.portalUser.id,
+            tenantId,
+            businessUserId,
+            name,
+            description,
+            req.body?.status === 'paused' ? 'paused' : 'active',
+            req.body?.stopOnFailure === false ? 0 : 1,
+            req.body?.requireEvidence === false ? 0 : 1,
+            intervalMinutes,
+            JSON.stringify(operations),
+            nextPortalTimestampMinutes(intervalMinutes),
+            portalBusinessActor(req),
+            now,
+            now,
+        );
+        const playbook = await get(
+            `SELECT *
+             FROM portal_business_playbooks
+             WHERE id = ? AND user_id = ?`,
+            inserted.lastID,
+            req.portalUser.id,
+        );
+        res.status(201).json({ playbook: mapPortalPlaybook(playbook) });
+    } catch (error) {
+        if (String(error.message || '').includes('operations muss') || String(error.message || '').includes('Operation #')) {
+            res.status(400).json({ error: error.message });
+            return;
+        }
+        next(error);
+    }
+});
+
+app.post('/api/autonomy/business-os/playbooks/:id/status', requireUser, async (req, res, next) => {
+    const playbookId = Number(req.params.id);
+    const status = typeof req.body?.status === 'string' ? req.body.status.trim() : '';
+    if (!Number.isSafeInteger(playbookId) || playbookId < 1 || !['active', 'paused', 'stopped'].includes(status)) {
+        res.status(400).json({ error: 'playbookId oder status ist ungültig.' });
+        return;
+    }
+    try {
+        const updated = await run(
+            `UPDATE portal_business_playbooks
+             SET status = ?,
+                 last_error = CASE WHEN ? = 'active' THEN NULL ELSE last_error END,
+                 next_run_at = CASE WHEN ? = 'active' THEN ? ELSE next_run_at END,
+                 updated_at = ?
+             WHERE id = ? AND user_id = ?`,
+            status,
+            status,
+            status,
+            nextPortalTimestampMinutes(1),
+            Date.now(),
+            playbookId,
+            req.portalUser.id,
+        );
+        if (updated.changes !== 1) {
+            res.status(404).json({ error: 'Playbook wurde nicht gefunden.' });
+            return;
+        }
+        const playbook = await get('SELECT * FROM portal_business_playbooks WHERE id = ? AND user_id = ?', playbookId, req.portalUser.id);
+        res.json({ playbook: mapPortalPlaybook(playbook) });
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.post('/api/autonomy/business-os/playbooks/:id/run', requireUser, async (req, res, next) => {
+    const playbookId = Number(req.params.id);
+    if (!Number.isSafeInteger(playbookId) || playbookId < 1) {
+        res.status(400).json({ error: 'Ungültige Playbook-ID.' });
+        return;
+    }
+    try {
+        const playbook = await get('SELECT * FROM portal_business_playbooks WHERE id = ? AND user_id = ?', playbookId, req.portalUser.id);
+        if (!playbook) {
+            res.status(404).json({ error: 'Playbook wurde nicht gefunden.' });
+            return;
+        }
+        if (playbook.status === 'stopped') {
+            res.status(409).json({ error: 'Gestoppte Playbooks müssen zuerst reaktiviert werden.' });
+            return;
+        }
+        const result = await runPortalBusinessPlaybook(playbookId, 'manual');
+        const run = result.runId
+            ? await get('SELECT * FROM portal_business_playbook_runs WHERE id = ? AND user_id = ?', result.runId, req.portalUser.id)
+            : null;
+        res.status(201).json({ result: { ...result, run: run ? mapPortalPlaybookRun(run) : null } });
+    } catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+});
+
+app.post('/api/autonomy/business-os/playbook-alerts/:id/ack', requireUser, async (req, res, next) => {
+    const alertId = Number(req.params.id);
+    if (!Number.isSafeInteger(alertId) || alertId < 1) {
+        res.status(400).json({ error: 'Ungültige Alert-ID.' });
+        return;
+    }
+    try {
+        const updated = await run(
+            `UPDATE portal_business_playbook_alerts
+             SET status = 'acknowledged',
+                 acknowledged_at = ?
+             WHERE id = ? AND user_id = ? AND status = 'open'`,
+            Date.now(),
+            alertId,
+            req.portalUser.id,
+        );
+        if (updated.changes !== 1) {
+            res.status(404).json({ error: 'Alert wurde nicht gefunden oder ist bereits bestätigt.' });
+            return;
+        }
+        res.json({ alertId, status: 'acknowledged' });
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.get('/api/autonomy/business-os/tenants/:tenantId/users/:businessUserId/playbooks/analytics', requireUser, async (req, res, next) => {
+    const tenantId = normalizePortalTenantId(req.params.tenantId);
+    const businessUserId = normalizePortalBusinessUserId(req.params.businessUserId);
+    if (!tenantId || !businessUserId) {
+        res.status(400).json({ error: 'tenantId oder businessUserId ist ungültig.' });
+        return;
+    }
+    try {
+        const [runSummary, topFailures, recommendations] = await Promise.all([
+            get(
+                `SELECT COUNT(*) AS total_runs,
+                        SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed_runs,
+                        SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed_runs,
+                        SUM(CASE WHEN status = 'stopped' THEN 1 ELSE 0 END) AS stopped_runs,
+                        SUM(CASE WHEN evidence_satisfied = 1 THEN 1 ELSE 0 END) AS evidence_runs
+                 FROM portal_business_playbook_runs
+                 WHERE user_id = ? AND tenant_id = ? AND business_user_id = ?`,
+                req.portalUser.id,
+                tenantId,
+                businessUserId,
+            ),
+            all(
+                `SELECT error_message, COUNT(*) AS count
+                 FROM portal_business_playbook_runs
+                 WHERE user_id = ? AND tenant_id = ? AND business_user_id = ?
+                   AND status IN ('failed', 'stopped') AND error_message IS NOT NULL
+                 GROUP BY error_message
+                 ORDER BY count DESC
+                 LIMIT 5`,
+                req.portalUser.id,
+                tenantId,
+                businessUserId,
+            ),
+            all(
+                `SELECT *
+                 FROM portal_business_optimization_recommendations
+                 WHERE user_id = ? AND tenant_id = ? AND business_user_id = ? AND status = 'open'
+                 ORDER BY id DESC
+                 LIMIT 10`,
+                req.portalUser.id,
+                tenantId,
+                businessUserId,
+            ),
+        ]);
+        res.json({
+            schemaMigrationVersion: PORTAL_BUSINESS_SCHEMA_VERSION,
+            summary: {
+                totalRuns: Number(runSummary?.total_runs || 0),
+                completedRuns: Number(runSummary?.completed_runs || 0),
+                failedRuns: Number(runSummary?.failed_runs || 0),
+                stoppedRuns: Number(runSummary?.stopped_runs || 0),
+                evidenceCoverage: Number(runSummary?.total_runs || 0) > 0
+                    ? Number(((Number(runSummary?.evidence_runs || 0) / Number(runSummary.total_runs)) * 100).toFixed(2))
+                    : 0,
+            },
+            topFailures: topFailures.map(item => ({ errorMessage: item.error_message, count: Number(item.count || 0) })),
+            recommendations: recommendations.map(mapPortalOptimizationRecommendation),
+        });
     } catch (error) {
         next(error);
     }
@@ -7768,6 +9133,107 @@ const schema = `
         PRIMARY KEY(user_id, tenant_id, business_user_id)
     );
     CREATE INDEX IF NOT EXISTS portal_business_user_integration_policies_scope ON portal_business_user_integration_policies(user_id, tenant_id, business_user_id);
+    CREATE TABLE IF NOT EXISTS portal_business_operating_plans (
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        tenant_id TEXT NOT NULL,
+        business_user_id TEXT NOT NULL,
+        goals_json TEXT NOT NULL DEFAULT '[]',
+        kpis_json TEXT NOT NULL DEFAULT '[]',
+        constraints_json TEXT NOT NULL DEFAULT '[]',
+        autonomy_level TEXT NOT NULL DEFAULT 'manual' CHECK(autonomy_level IN ('manual', 'assist', 'autonomous')),
+        per_day_run_limit INTEGER NOT NULL DEFAULT 6,
+        minimum_interval_minutes INTEGER NOT NULL DEFAULT 60,
+        status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'paused', 'stopped')),
+        emergency_stop_enabled INTEGER NOT NULL DEFAULT 0 CHECK(emergency_stop_enabled IN (0, 1)),
+        emergency_stop_reason TEXT NOT NULL DEFAULT '',
+        updated_by TEXT NOT NULL DEFAULT 'portal-user',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY(user_id, tenant_id, business_user_id)
+    );
+    CREATE INDEX IF NOT EXISTS portal_business_operating_plans_scope ON portal_business_operating_plans(user_id, tenant_id, business_user_id, updated_at DESC);
+    CREATE TABLE IF NOT EXISTS portal_business_playbooks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        tenant_id TEXT NOT NULL,
+        business_user_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'paused', 'stopped', 'failed')),
+        governed INTEGER NOT NULL DEFAULT 1 CHECK(governed IN (0, 1)),
+        stop_on_failure INTEGER NOT NULL DEFAULT 1 CHECK(stop_on_failure IN (0, 1)),
+        require_evidence INTEGER NOT NULL DEFAULT 1 CHECK(require_evidence IN (0, 1)),
+        interval_minutes INTEGER NOT NULL DEFAULT 60,
+        operations_json TEXT NOT NULL,
+        next_run_at INTEGER,
+        last_run_at INTEGER,
+        last_success_at INTEGER,
+        failure_count INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        created_by TEXT NOT NULL DEFAULT 'portal-user',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS portal_business_playbooks_due ON portal_business_playbooks(status, next_run_at);
+    CREATE INDEX IF NOT EXISTS portal_business_playbooks_scope ON portal_business_playbooks(user_id, tenant_id, business_user_id, updated_at DESC);
+    CREATE TABLE IF NOT EXISTS portal_business_playbook_runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        playbook_id INTEGER NOT NULL REFERENCES portal_business_playbooks(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        tenant_id TEXT NOT NULL,
+        business_user_id TEXT NOT NULL,
+        trigger_type TEXT NOT NULL CHECK(trigger_type IN ('scheduled', 'manual')),
+        status TEXT NOT NULL CHECK(status IN ('running', 'completed', 'failed', 'stopped', 'skipped')),
+        action_count INTEGER NOT NULL DEFAULT 0,
+        evidence_required INTEGER NOT NULL DEFAULT 1 CHECK(evidence_required IN (0, 1)),
+        evidence_satisfied INTEGER NOT NULL DEFAULT 0 CHECK(evidence_satisfied IN (0, 1)),
+        evidence_mission_id INTEGER REFERENCES portal_governed_missions(id) ON DELETE SET NULL,
+        evidence_record_id INTEGER REFERENCES portal_mission_evidence_records(id) ON DELETE SET NULL,
+        linked_integration_event_id INTEGER REFERENCES portal_integration_events(id) ON DELETE SET NULL,
+        linked_outcome_id INTEGER REFERENCES portal_verified_outcomes(id) ON DELETE SET NULL,
+        run_summary TEXT NOT NULL DEFAULT '',
+        details_json TEXT NOT NULL DEFAULT '{}',
+        error_message TEXT,
+        started_at INTEGER NOT NULL,
+        completed_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS portal_business_playbook_runs_scope ON portal_business_playbook_runs(playbook_id, started_at DESC);
+    CREATE INDEX IF NOT EXISTS portal_business_playbook_runs_user_scope ON portal_business_playbook_runs(user_id, tenant_id, business_user_id, started_at DESC);
+    CREATE TABLE IF NOT EXISTS portal_business_optimization_recommendations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        tenant_id TEXT NOT NULL,
+        business_user_id TEXT NOT NULL,
+        playbook_id INTEGER REFERENCES portal_business_playbooks(id) ON DELETE SET NULL,
+        run_id INTEGER REFERENCES portal_business_playbook_runs(id) ON DELETE SET NULL,
+        category TEXT NOT NULL CHECK(category IN ('throughput', 'evidence', 'kpi', 'safety')),
+        title TEXT NOT NULL,
+        recommendation TEXT NOT NULL,
+        expected_impact TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open', 'applied', 'dismissed')),
+        evidence_json TEXT NOT NULL DEFAULT '{}',
+        created_by TEXT NOT NULL DEFAULT 'portal-user',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS portal_business_recommendations_scope ON portal_business_optimization_recommendations(user_id, tenant_id, business_user_id, status, created_at DESC);
+    CREATE TABLE IF NOT EXISTS portal_business_playbook_alerts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        tenant_id TEXT NOT NULL,
+        business_user_id TEXT NOT NULL,
+        playbook_id INTEGER REFERENCES portal_business_playbooks(id) ON DELETE SET NULL,
+        run_id INTEGER REFERENCES portal_business_playbook_runs(id) ON DELETE SET NULL,
+        severity TEXT NOT NULL CHECK(severity IN ('warning', 'critical')),
+        message TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open', 'acknowledged')),
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        created_at INTEGER NOT NULL,
+        acknowledged_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS portal_business_playbook_alerts_scope ON portal_business_playbook_alerts(user_id, tenant_id, business_user_id, status, created_at DESC);
     CREATE TABLE IF NOT EXISTS portal_schema_migrations (
         version INTEGER PRIMARY KEY,
         applied_at INTEGER NOT NULL
@@ -8126,6 +9592,110 @@ db.exec(schema, error => {
                 await tx.run('CREATE INDEX IF NOT EXISTS portal_business_user_integration_policies_scope ON portal_business_user_integration_policies(user_id, tenant_id, business_user_id)');
                 await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', 24, Date.now());
             }
+            if (!versions.has(25)) {
+                await tx.run(`CREATE TABLE IF NOT EXISTS portal_business_operating_plans (
+                    user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+                    tenant_id TEXT NOT NULL,
+                    business_user_id TEXT NOT NULL,
+                    goals_json TEXT NOT NULL DEFAULT '[]',
+                    kpis_json TEXT NOT NULL DEFAULT '[]',
+                    constraints_json TEXT NOT NULL DEFAULT '[]',
+                    autonomy_level TEXT NOT NULL DEFAULT 'manual' CHECK(autonomy_level IN ('manual', 'assist', 'autonomous')),
+                    per_day_run_limit INTEGER NOT NULL DEFAULT 6,
+                    minimum_interval_minutes INTEGER NOT NULL DEFAULT 60,
+                    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'paused', 'stopped')),
+                    emergency_stop_enabled INTEGER NOT NULL DEFAULT 0 CHECK(emergency_stop_enabled IN (0, 1)),
+                    emergency_stop_reason TEXT NOT NULL DEFAULT '',
+                    updated_by TEXT NOT NULL DEFAULT 'portal-user',
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    PRIMARY KEY(user_id, tenant_id, business_user_id)
+                )`);
+                await tx.run('CREATE INDEX IF NOT EXISTS portal_business_operating_plans_scope ON portal_business_operating_plans(user_id, tenant_id, business_user_id, updated_at DESC)');
+                await tx.run(`CREATE TABLE IF NOT EXISTS portal_business_playbooks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+                    tenant_id TEXT NOT NULL,
+                    business_user_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'paused', 'stopped', 'failed')),
+                    governed INTEGER NOT NULL DEFAULT 1 CHECK(governed IN (0, 1)),
+                    stop_on_failure INTEGER NOT NULL DEFAULT 1 CHECK(stop_on_failure IN (0, 1)),
+                    require_evidence INTEGER NOT NULL DEFAULT 1 CHECK(require_evidence IN (0, 1)),
+                    interval_minutes INTEGER NOT NULL DEFAULT 60,
+                    operations_json TEXT NOT NULL,
+                    next_run_at INTEGER,
+                    last_run_at INTEGER,
+                    last_success_at INTEGER,
+                    failure_count INTEGER NOT NULL DEFAULT 0,
+                    last_error TEXT,
+                    created_by TEXT NOT NULL DEFAULT 'portal-user',
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                )`);
+                await tx.run('CREATE INDEX IF NOT EXISTS portal_business_playbooks_due ON portal_business_playbooks(status, next_run_at)');
+                await tx.run('CREATE INDEX IF NOT EXISTS portal_business_playbooks_scope ON portal_business_playbooks(user_id, tenant_id, business_user_id, updated_at DESC)');
+                await tx.run(`CREATE TABLE IF NOT EXISTS portal_business_playbook_runs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    playbook_id INTEGER NOT NULL REFERENCES portal_business_playbooks(id) ON DELETE CASCADE,
+                    user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+                    tenant_id TEXT NOT NULL,
+                    business_user_id TEXT NOT NULL,
+                    trigger_type TEXT NOT NULL CHECK(trigger_type IN ('scheduled', 'manual')),
+                    status TEXT NOT NULL CHECK(status IN ('running', 'completed', 'failed', 'stopped', 'skipped')),
+                    action_count INTEGER NOT NULL DEFAULT 0,
+                    evidence_required INTEGER NOT NULL DEFAULT 1 CHECK(evidence_required IN (0, 1)),
+                    evidence_satisfied INTEGER NOT NULL DEFAULT 0 CHECK(evidence_satisfied IN (0, 1)),
+                    evidence_mission_id INTEGER REFERENCES portal_governed_missions(id) ON DELETE SET NULL,
+                    evidence_record_id INTEGER REFERENCES portal_mission_evidence_records(id) ON DELETE SET NULL,
+                    linked_integration_event_id INTEGER REFERENCES portal_integration_events(id) ON DELETE SET NULL,
+                    linked_outcome_id INTEGER REFERENCES portal_verified_outcomes(id) ON DELETE SET NULL,
+                    run_summary TEXT NOT NULL DEFAULT '',
+                    details_json TEXT NOT NULL DEFAULT '{}',
+                    error_message TEXT,
+                    started_at INTEGER NOT NULL,
+                    completed_at INTEGER,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                )`);
+                await tx.run('CREATE INDEX IF NOT EXISTS portal_business_playbook_runs_scope ON portal_business_playbook_runs(playbook_id, started_at DESC)');
+                await tx.run('CREATE INDEX IF NOT EXISTS portal_business_playbook_runs_user_scope ON portal_business_playbook_runs(user_id, tenant_id, business_user_id, started_at DESC)');
+                await tx.run(`CREATE TABLE IF NOT EXISTS portal_business_optimization_recommendations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+                    tenant_id TEXT NOT NULL,
+                    business_user_id TEXT NOT NULL,
+                    playbook_id INTEGER REFERENCES portal_business_playbooks(id) ON DELETE SET NULL,
+                    run_id INTEGER REFERENCES portal_business_playbook_runs(id) ON DELETE SET NULL,
+                    category TEXT NOT NULL CHECK(category IN ('throughput', 'evidence', 'kpi', 'safety')),
+                    title TEXT NOT NULL,
+                    recommendation TEXT NOT NULL,
+                    expected_impact TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open', 'applied', 'dismissed')),
+                    evidence_json TEXT NOT NULL DEFAULT '{}',
+                    created_by TEXT NOT NULL DEFAULT 'portal-user',
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                )`);
+                await tx.run('CREATE INDEX IF NOT EXISTS portal_business_recommendations_scope ON portal_business_optimization_recommendations(user_id, tenant_id, business_user_id, status, created_at DESC)');
+                await tx.run(`CREATE TABLE IF NOT EXISTS portal_business_playbook_alerts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+                    tenant_id TEXT NOT NULL,
+                    business_user_id TEXT NOT NULL,
+                    playbook_id INTEGER REFERENCES portal_business_playbooks(id) ON DELETE SET NULL,
+                    run_id INTEGER REFERENCES portal_business_playbook_runs(id) ON DELETE SET NULL,
+                    severity TEXT NOT NULL CHECK(severity IN ('warning', 'critical')),
+                    message TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open', 'acknowledged')),
+                    metadata_json TEXT NOT NULL DEFAULT '{}',
+                    created_at INTEGER NOT NULL,
+                    acknowledged_at INTEGER
+                )`);
+                await tx.run('CREATE INDEX IF NOT EXISTS portal_business_playbook_alerts_scope ON portal_business_playbook_alerts(user_id, tenant_id, business_user_id, status, created_at DESC)');
+                await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', 25, Date.now());
+            }
         });
         await cleanupExpiredData();
     })().then(() => {
@@ -8145,6 +9715,12 @@ db.exec(schema, error => {
             });
         }, 60 * 60 * 1000);
         autonomyTimer.unref();
+        const businessPlaybookTimer = setInterval(() => {
+            runDuePortalBusinessPlaybooks().catch(error => {
+                console.error('[Portal] Business-Playbook-Lauf fehlgeschlagen:', error.message);
+            });
+        }, PORTAL_PLAYBOOK_SCHEDULER_INTERVAL_MS);
+        businessPlaybookTimer.unref();
         app.listen(port, '0.0.0.0', () => {
             console.log(`[Portal] listening on ${port}`);
         });
