@@ -397,6 +397,74 @@
                         <button type="submit">Mission anlegen</button>
                     </form>
                 </article>
+                <article class="card">
+                    <h3>Phase 5 · Operating Plan</h3>
+                    <form id="autonomy-business-operating-plan-form" class="studio-form-grid">
+                        <label>Ziele (eine Zeile pro Ziel)<textarea id="autonomy-business-operating-goals" maxlength="4000" placeholder="z. B. 2 Playbook-Runs pro Tag"></textarea></label>
+                        <label>KPIs (eine Zeile pro KPI)<textarea id="autonomy-business-operating-kpis" maxlength="4000" placeholder="z. B. Evidence Coverage > 90 %"></textarea></label>
+                        <label>Constraints (eine Zeile pro Constraint)<textarea id="autonomy-business-operating-constraints" maxlength="5000" placeholder="z. B. Keine externen Zahlungen"></textarea></label>
+                        <label>Autonomie-Level
+                            <select id="autonomy-business-operating-level">
+                                <option value="manual">manual</option>
+                                <option value="assist">assist</option>
+                                <option value="autonomous">autonomous</option>
+                            </select>
+                        </label>
+                        <label>Status
+                            <select id="autonomy-business-operating-status">
+                                <option value="active">active</option>
+                                <option value="paused">paused</option>
+                                <option value="stopped">stopped</option>
+                            </select>
+                        </label>
+                        <label>Runs/Tag (1-96)<input id="autonomy-business-operating-limit" type="number" min="1" max="96" step="1" value="6"></label>
+                        <label>Mindestintervall (Minuten)<input id="autonomy-business-operating-min-interval" type="number" min="5" max="10080" step="1" value="60"></label>
+                        <label>Emergency Stop
+                            <select id="autonomy-business-operating-emergency-stop">
+                                <option value="false">deaktiviert</option>
+                                <option value="true">aktiv</option>
+                            </select>
+                        </label>
+                        <label>Emergency-Stop-Grund<input id="autonomy-business-operating-emergency-reason" maxlength="500" placeholder="z. B. externe Unregelmäßigkeit"></label>
+                        <button type="submit">Operating Plan speichern</button>
+                    </form>
+                </article>
+                <article class="card">
+                    <h3>Phase 5 · Governed Playbook erstellen</h3>
+                    <form id="autonomy-business-playbook-form" class="studio-form-grid">
+                        <label>Name<input id="autonomy-business-playbook-name" maxlength="180" placeholder="z. B. Daily Validation Loop"></label>
+                        <label>Beschreibung<textarea id="autonomy-business-playbook-description" maxlength="1200" placeholder="Scope, Sicherheitsgrenzen, Ergebnis."></textarea></label>
+                        <label>Intervall (Minuten)<input id="autonomy-business-playbook-interval" type="number" min="5" max="10080" step="1" value="60"></label>
+                        <label>Status
+                            <select id="autonomy-business-playbook-status">
+                                <option value="active">active</option>
+                                <option value="paused">paused</option>
+                            </select>
+                        </label>
+                        <label>Stop on Failure
+                            <select id="autonomy-business-playbook-stop-on-failure">
+                                <option value="true">Ja</option>
+                                <option value="false">Nein</option>
+                            </select>
+                        </label>
+                        <label>Evidence erforderlich
+                            <select id="autonomy-business-playbook-require-evidence">
+                                <option value="true">Ja</option>
+                                <option value="false">Nein</option>
+                            </select>
+                        </label>
+                        <label>Operationen (JSON-Array)<textarea id="autonomy-business-playbook-operations" maxlength="12000" placeholder='[{"operationType":"create_mission","payload":{"title":"Sprint","objective":"Messbares Ziel","safeTaskCommand":"/local status"}}]'></textarea></label>
+                        <button type="submit">Playbook speichern</button>
+                    </form>
+                </article>
+                <article class="card">
+                    <h3>Phase 5 · Playbook Runs, Empfehlungen & Alerts</h3>
+                    <div class="guide-controls">
+                        <button id="autonomy-business-playbook-refresh" type="button">Playbooks aktualisieren</button>
+                    </div>
+                    <div id="autonomy-business-playbooks"></div>
+                    <div id="autonomy-business-playbook-analytics"></div>
+                </article>
                 <article class="card"><h3>Governed Mission Flow</h3><div id="autonomy-business-missions"></div></article>
                 <article class="card"><h3>Evidence & Approvals</h3><div id="autonomy-business-evidence"></div><div id="autonomy-business-approval-log"></div></article>
                 <article class="card">
@@ -1279,11 +1347,18 @@
             approvals: [],
             businessOs: {
                 tenantId: '',
+                businessUserId: 'owner',
                 templates: [],
                 versions: [],
                 missions: [],
                 experiments: [],
                 analytics: null,
+                operatingPlan: null,
+                playbooks: [],
+                playbookRuns: [],
+                playbookRecommendations: [],
+                playbookAlerts: [],
+                playbookAnalytics: null,
                 webhookKeys: [],
                 webhookEvents: [],
                 selectedMissionId: null,
@@ -1386,6 +1461,77 @@
         function renderBusinessApprovalLog(items) {
             if (!items.length) return '<p>Keine Approval-Historie für die ausgewählte Mission.</p>';
             return items.map(item => `<p><strong>${new Date(item.createdAt).toLocaleString('de-DE')}</strong> · ${escapeHtml(item.actionType)} · ${escapeHtml(item.decision)}${item.note ? ` · ${escapeHtml(item.note)}` : ''}</p>`).join('');
+        }
+
+        function renderBusinessOperatingPlan(plan) {
+            if (!plan) return '<p>Kein Operating Plan gefunden.</p>';
+            const goals = (plan.goals || []).map(item => escapeHtml(item)).join(' · ') || 'keine';
+            const kpis = (plan.kpis || []).map(item => escapeHtml(item)).join(' · ') || 'keine';
+            const constraints = (plan.constraints || []).map(item => escapeHtml(item)).join(' · ') || 'keine';
+            return `<p><strong>Status:</strong> ${escapeHtml(plan.status)} · <strong>Autonomie:</strong> ${escapeHtml(plan.autonomyLevel)}</p>
+                <p><strong>Runs/Tag:</strong> ${Number(plan.perDayRunLimit || 0)} · <strong>Mindestintervall:</strong> ${Number(plan.minimumIntervalMinutes || 0)} min</p>
+                <p><strong>Emergency Stop:</strong> ${plan.emergencyStopEnabled ? 'aktiv' : 'deaktiviert'}${plan.emergencyStopReason ? ` · ${escapeHtml(plan.emergencyStopReason)}` : ''}</p>
+                <p><strong>Ziele:</strong> ${goals}</p>
+                <p><strong>KPIs:</strong> ${kpis}</p>
+                <p><strong>Constraints:</strong> ${constraints}</p>`;
+        }
+
+        function renderBusinessPlaybooks(playbooks, runs, recommendations, alerts) {
+            if (!playbooks.length) return '<p>Noch keine Phase-5-Playbooks für diesen Tenant/User.</p>';
+            const runByPlaybook = new Map();
+            for (const run of runs || []) {
+                if (!runByPlaybook.has(run.playbookId)) runByPlaybook.set(run.playbookId, []);
+                runByPlaybook.get(run.playbookId).push(run);
+            }
+            const alertByPlaybook = new Map();
+            for (const alert of alerts || []) {
+                const key = alert.playbookId || 0;
+                if (!alertByPlaybook.has(key)) alertByPlaybook.set(key, []);
+                alertByPlaybook.get(key).push(alert);
+            }
+            const recommendationByPlaybook = new Map();
+            for (const recommendation of recommendations || []) {
+                const key = recommendation.playbookId || 0;
+                if (!recommendationByPlaybook.has(key)) recommendationByPlaybook.set(key, []);
+                recommendationByPlaybook.get(key).push(recommendation);
+            }
+            return playbooks.map(item => {
+                const latestRun = (runByPlaybook.get(item.id) || [])[0];
+                const playbookAlerts = alertByPlaybook.get(item.id) || [];
+                const playbookRecommendations = recommendationByPlaybook.get(item.id) || [];
+                const statusButtons = ['active', 'paused', 'stopped'].map(status =>
+                    `<button class="secondary" type="button" data-business-playbook-action="set-status" data-business-playbook-id="${item.id}" data-business-playbook-status="${status}">${status}</button>`).join('');
+                return `<article class="card">
+                    <span class="eyebrow">#${Number(item.id)} · ${escapeHtml(item.status)} · alle ${Number(item.intervalMinutes)} min</span>
+                    <h3>${escapeHtml(item.name)}</h3>
+                    <p>${escapeHtml(item.description || '')}</p>
+                    <p><strong>Require Evidence:</strong> ${item.requireEvidence ? 'ja' : 'nein'} · <strong>Stop on Failure:</strong> ${item.stopOnFailure ? 'ja' : 'nein'}</p>
+                    <p><strong>Nächster Run:</strong> ${item.nextRunAt ? new Date(item.nextRunAt).toLocaleString('de-DE') : 'n/a'}</p>
+                    <p><strong>Letzter Run:</strong> ${latestRun ? `${escapeHtml(latestRun.status)} (${new Date(latestRun.startedAt).toLocaleString('de-DE')})` : 'noch keiner'}</p>
+                    <div class="guide-controls">
+                        <button type="button" data-business-playbook-action="run" data-business-playbook-id="${item.id}">Manuell ausführen</button>
+                        ${statusButtons}
+                    </div>
+                    <details>
+                        <summary>Operationen (${(item.operations || []).length})</summary>
+                        <pre>${escapeHtml(JSON.stringify(item.operations || [], null, 2))}</pre>
+                    </details>
+                    ${playbookAlerts.length ? `<details><summary>Alerts (${playbookAlerts.length})</summary>${playbookAlerts.map(alert =>
+                        `<p><strong>${escapeHtml(alert.severity)}</strong> · ${escapeHtml(alert.status)} · ${escapeHtml(alert.message)} ${alert.status === 'open' ? `<button class="secondary" type="button" data-business-playbook-action="ack-alert" data-business-playbook-alert-id="${alert.id}">ack</button>` : ''}</p>`).join('')}</details>` : ''}
+                    ${playbookRecommendations.length ? `<details><summary>Empfehlungen (${playbookRecommendations.length})</summary>${playbookRecommendations.map(recommendation =>
+                        `<p><strong>${escapeHtml(recommendation.category)}</strong> · ${escapeHtml(recommendation.title)}<br>${escapeHtml(recommendation.recommendation)}</p>`).join('')}</details>` : ''}
+                </article>`;
+            }).join('');
+        }
+
+        function renderBusinessPlaybookAnalytics(data) {
+            if (!data || !data.summary) return '<p>Keine Playbook-Analytics vorhanden.</p>';
+            const summary = data.summary;
+            const failures = (data.topFailures || []).map(item => `${escapeHtml(item.errorMessage || 'Fehler')}: ${Number(item.count || 0)}`).join(' · ') || 'keine';
+            return `<p><strong>Schema:</strong> v${Number(data.schemaMigrationVersion || 0)}</p>
+                <p><strong>Runs:</strong> total ${Number(summary.totalRuns || 0)} · completed ${Number(summary.completedRuns || 0)} · failed ${Number(summary.failedRuns || 0)} · stopped ${Number(summary.stoppedRuns || 0)}</p>
+                <p><strong>Evidence Coverage:</strong> ${Number(summary.evidenceCoverage || 0)}%</p>
+                <p><strong>Top-Failures:</strong> ${failures}</p>`;
         }
 
         function renderBusinessTemplates(items, selectedIndustry) {
@@ -1613,7 +1759,7 @@
             if (!tenantId) throw new Error('Bitte gib eine gültige Tenant-ID ein.');
             const businessUserId = ($('#autonomy-business-integration-user-id').value || 'owner').trim().toLowerCase();
             if (!businessUserId) throw new Error('Bitte gib eine gültige Business-User-ID ein.');
-            const [versionsPayload, missionsPayload, experimentsPayload, analyticsPayload, keysPayload, eventsPayload, templatesPayload, integrationConnectionsPayload, integrationEventsPayload, integrationHealthPayload, integrationPolicyPayload] = await Promise.all([
+            const [versionsPayload, missionsPayload, experimentsPayload, analyticsPayload, keysPayload, eventsPayload, templatesPayload, integrationConnectionsPayload, integrationEventsPayload, integrationHealthPayload, integrationPolicyPayload, operatingPlanPayload, playbooksPayload, playbookAnalyticsPayload] = await Promise.all([
                 api(`/api/autonomy/business-os/tenants/${encodeURIComponent(tenantId)}/business-dna/versions`),
                 api(`/api/autonomy/business-os/tenants/${encodeURIComponent(tenantId)}/missions`),
                 api(`/api/autonomy/business-os/tenants/${encodeURIComponent(tenantId)}/experiments`),
@@ -1625,6 +1771,9 @@
                 api(`/api/autonomy/business-os/tenants/${encodeURIComponent(tenantId)}/integrations/events`),
                 api(`/api/autonomy/business-os/tenants/${encodeURIComponent(tenantId)}/integrations/health`),
                 api(`/api/autonomy/business-os/tenants/${encodeURIComponent(tenantId)}/users/${encodeURIComponent(businessUserId)}/integrations/policies`),
+                api(`/api/autonomy/business-os/tenants/${encodeURIComponent(tenantId)}/users/${encodeURIComponent(businessUserId)}/operating-plan`),
+                api(`/api/autonomy/business-os/tenants/${encodeURIComponent(tenantId)}/users/${encodeURIComponent(businessUserId)}/playbooks`),
+                api(`/api/autonomy/business-os/tenants/${encodeURIComponent(tenantId)}/users/${encodeURIComponent(businessUserId)}/playbooks/analytics`),
             ]);
             autonomyState.businessOs = {
                 ...(autonomyState.businessOs || {}),
@@ -1641,6 +1790,12 @@
                 integrationEvents: integrationEventsPayload.events || [],
                 integrationHealth: integrationHealthPayload || null,
                 integrationPolicy: integrationPolicyPayload.policy || null,
+                operatingPlan: operatingPlanPayload.plan || null,
+                playbooks: playbooksPayload.playbooks || [],
+                playbookRuns: playbooksPayload.runs || [],
+                playbookRecommendations: playbooksPayload.recommendations || [],
+                playbookAlerts: playbooksPayload.alerts || [],
+                playbookAnalytics: playbookAnalyticsPayload || null,
             };
             $('#autonomy-business-dna-versions').innerHTML = renderBusinessDnaVersions(autonomyState.businessOs.versions);
             $('#autonomy-business-missions').innerHTML = renderBusinessMissions(autonomyState.businessOs.missions);
@@ -1651,6 +1806,14 @@
             $('#autonomy-business-integration-events').innerHTML = renderBusinessIntegrationEvents(autonomyState.businessOs.integrationEvents);
             $('#autonomy-business-webhook-keys').innerHTML = renderBusinessWebhookKeys(autonomyState.businessOs.webhookKeys);
             $('#autonomy-business-webhook-events').innerHTML = renderBusinessWebhookEvents(autonomyState.businessOs.webhookEvents);
+            $('#autonomy-business-playbooks').innerHTML = renderBusinessPlaybooks(
+                autonomyState.businessOs.playbooks || [],
+                autonomyState.businessOs.playbookRuns || [],
+                autonomyState.businessOs.playbookRecommendations || [],
+                autonomyState.businessOs.playbookAlerts || [],
+            );
+            $('#autonomy-business-playbook-analytics').innerHTML =
+                `${renderBusinessOperatingPlan(autonomyState.businessOs.operatingPlan)}${renderBusinessPlaybookAnalytics(autonomyState.businessOs.playbookAnalytics)}`;
             const policy = autonomyState.businessOs.integrationPolicy || null;
             if (policy) {
                 $('#autonomy-business-policy-consent').value = policy.requireExplicitConsent ? 'true' : 'false';
@@ -1659,6 +1822,18 @@
                 $('#autonomy-business-policy-contract').value = policy.allowContractActions ? 'true' : 'false';
                 $('#autonomy-business-policy-payment').value = policy.allowPaymentActions ? 'true' : 'false';
                 $('#autonomy-business-policy-publishing').value = policy.allowPublishingActions ? 'true' : 'false';
+            }
+            const operatingPlan = autonomyState.businessOs.operatingPlan || null;
+            if (operatingPlan) {
+                $('#autonomy-business-operating-goals').value = (operatingPlan.goals || []).join('\n');
+                $('#autonomy-business-operating-kpis').value = (operatingPlan.kpis || []).join('\n');
+                $('#autonomy-business-operating-constraints').value = (operatingPlan.constraints || []).join('\n');
+                $('#autonomy-business-operating-level').value = operatingPlan.autonomyLevel || 'manual';
+                $('#autonomy-business-operating-status').value = operatingPlan.status || 'active';
+                $('#autonomy-business-operating-limit').value = String(Number(operatingPlan.perDayRunLimit || 6));
+                $('#autonomy-business-operating-min-interval').value = String(Number(operatingPlan.minimumIntervalMinutes || 60));
+                $('#autonomy-business-operating-emergency-stop').value = operatingPlan.emergencyStopEnabled ? 'true' : 'false';
+                $('#autonomy-business-operating-emergency-reason').value = operatingPlan.emergencyStopReason || '';
             }
             renderBusinessTemplates(autonomyState.businessOs.templates, $('#autonomy-business-template-industry').value);
             const dnaSelect = $('#autonomy-business-dna-version-id');
@@ -2460,6 +2635,63 @@
                 $('#autonomy-business-mission-objective').value = missionTemplate.objective;
                 showBusinessNotice(`Vorlage „${missionTemplate.title}“ übernommen.`, true);
             };
+            $('#autonomy-business-operating-plan-form').onsubmit = async event => {
+                event.preventDefault();
+                const tenantId = $('#autonomy-business-tenant-id').value.trim().toLowerCase();
+                const businessUserId = ($('#autonomy-business-integration-user-id').value || 'owner').trim().toLowerCase();
+                const payload = {
+                    goals: $('#autonomy-business-operating-goals').value.split('\n').map(item => item.trim()).filter(Boolean).slice(0, 16),
+                    kpis: $('#autonomy-business-operating-kpis').value.split('\n').map(item => item.trim()).filter(Boolean).slice(0, 16),
+                    constraints: $('#autonomy-business-operating-constraints').value.split('\n').map(item => item.trim()).filter(Boolean).slice(0, 20),
+                    autonomyLevel: $('#autonomy-business-operating-level').value,
+                    status: $('#autonomy-business-operating-status').value,
+                    perDayRunLimit: Number($('#autonomy-business-operating-limit').value || 0),
+                    minimumIntervalMinutes: Number($('#autonomy-business-operating-min-interval').value || 0),
+                    emergencyStopEnabled: $('#autonomy-business-operating-emergency-stop').value === 'true',
+                    emergencyStopReason: $('#autonomy-business-operating-emergency-reason').value.trim(),
+                };
+                try {
+                    await api(`/api/autonomy/business-os/tenants/${encodeURIComponent(tenantId)}/users/${encodeURIComponent(businessUserId)}/operating-plan`, {
+                        method: 'PUT',
+                        body: JSON.stringify(payload),
+                    });
+                    showBusinessNotice('Operating Plan gespeichert.', true);
+                    await refreshBusinessOs(tenantId);
+                } catch (error) {
+                    showBusinessNotice(error.message, false);
+                }
+            };
+            $('#autonomy-business-playbook-form').onsubmit = async event => {
+                event.preventDefault();
+                const tenantId = $('#autonomy-business-tenant-id').value.trim().toLowerCase();
+                const businessUserId = ($('#autonomy-business-integration-user-id').value || 'owner').trim().toLowerCase();
+                const operationsRaw = $('#autonomy-business-playbook-operations').value.trim();
+                let operations = [];
+                try {
+                    operations = operationsRaw ? JSON.parse(operationsRaw) : [];
+                } catch {
+                    showBusinessNotice('Playbook-Operationen müssen valides JSON sein.', false);
+                    return;
+                }
+                try {
+                    await api(`/api/autonomy/business-os/tenants/${encodeURIComponent(tenantId)}/users/${encodeURIComponent(businessUserId)}/playbooks`, {
+                        method: 'POST',
+                        body: JSON.stringify({
+                            name: $('#autonomy-business-playbook-name').value.trim(),
+                            description: $('#autonomy-business-playbook-description').value.trim(),
+                            intervalMinutes: Number($('#autonomy-business-playbook-interval').value || 0),
+                            status: $('#autonomy-business-playbook-status').value,
+                            stopOnFailure: $('#autonomy-business-playbook-stop-on-failure').value === 'true',
+                            requireEvidence: $('#autonomy-business-playbook-require-evidence').value === 'true',
+                            operations,
+                        }),
+                    });
+                    showBusinessNotice('Playbook gespeichert.', true);
+                    await refreshBusinessOs(tenantId);
+                } catch (error) {
+                    showBusinessNotice(error.message, false);
+                }
+            };
             $('#autonomy-business-mission-form').onsubmit = async event => {
                 event.preventDefault();
                 const tenantId = $('#autonomy-business-tenant-id').value.trim().toLowerCase();
@@ -2629,6 +2861,47 @@
                     $('#autonomy-business-webhook-token').className = 'notice';
                 }
             };
+            $('#autonomy-business-playbook-refresh').onclick = async () => {
+                try {
+                    await refreshBusinessOs($('#autonomy-business-tenant-id').value.trim().toLowerCase());
+                    showBusinessNotice('Playbook-Daten aktualisiert.', true);
+                } catch (error) {
+                    showBusinessNotice(error.message, false);
+                }
+            };
+            $('#autonomy-business-playbooks').onclick = async event => {
+                const button = event.target.closest('[data-business-playbook-action]');
+                if (!button) return;
+                const action = button.dataset.businessPlaybookAction;
+                const playbookId = Number(button.dataset.businessPlaybookId || 0);
+                const alertId = Number(button.dataset.businessPlaybookAlertId || 0);
+                button.disabled = true;
+                try {
+                    if (action === 'run' && Number.isSafeInteger(playbookId) && playbookId > 0) {
+                        await api(`/api/autonomy/business-os/playbooks/${playbookId}/run`, {
+                            method: 'POST',
+                            body: JSON.stringify({}),
+                        });
+                        showBusinessNotice(`Playbook #${playbookId} gestartet.`, true);
+                    } else if (action === 'set-status' && Number.isSafeInteger(playbookId) && playbookId > 0) {
+                        await api(`/api/autonomy/business-os/playbooks/${playbookId}/status`, {
+                            method: 'POST',
+                            body: JSON.stringify({ status: button.dataset.businessPlaybookStatus }),
+                        });
+                        showBusinessNotice(`Playbook #${playbookId} Status aktualisiert.`, true);
+                    } else if (action === 'ack-alert' && Number.isSafeInteger(alertId) && alertId > 0) {
+                        await api(`/api/autonomy/business-os/playbook-alerts/${alertId}/ack`, {
+                            method: 'POST',
+                            body: JSON.stringify({}),
+                        });
+                        showBusinessNotice(`Alert #${alertId} bestätigt.`, true);
+                    }
+                    await refreshBusinessOs($('#autonomy-business-tenant-id').value.trim().toLowerCase());
+                } catch (error) {
+                    showBusinessNotice(error.message, false);
+                    button.disabled = false;
+                }
+            };
             $('#autonomy-business-missions').onclick = async event => {
                 const button = event.target.closest('[data-business-mission-action]');
                 if (!button) return;
@@ -2695,6 +2968,22 @@
             };
             if (!$('#autonomy-business-safe-task-command').value) {
                 $('#autonomy-business-safe-task-command').value = '/local status';
+            }
+            if (!$('#autonomy-business-playbook-operations').value) {
+                $('#autonomy-business-playbook-operations').value = JSON.stringify([
+                    {
+                        operationType: 'create_mission',
+                        payload: {
+                            title: 'Daily Validation Mission',
+                            objective: 'Führe eine deterministische, evidence-basierte Validierung aus.',
+                            safeTaskCommand: '/local status',
+                        },
+                    },
+                    { operationType: 'approve_mission_execution', payload: {} },
+                    { operationType: 'execute_mission_safe_task', payload: {} },
+                    { operationType: 'record_mission_evidence', payload: { evidenceType: 'proof-note', summary: 'Run erfolgreich, Ergebnis nachvollziehbar.', payload: { source: 'portal-ui' } } },
+                    { operationType: 'approve_mission_completion', payload: {} },
+                ], null, 2);
             }
             $('#idea-suggest').onclick = async () => {
                 try {
