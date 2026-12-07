@@ -200,7 +200,7 @@ test('public portal generates local templates and fulfills paid workflow access 
     try {
         await waitForHealth();
         const migration = await getDatabaseRow(databasePath, 'SELECT MAX(version) AS version FROM portal_schema_migrations');
-        assert.equal(migration.version, 28);
+        assert.equal(migration.version, 29);
         const home = await fetch(baseUrl);
         assert.equal(home.status, 200);
         assert.match(await home.text(), /Konto erstellen/);
@@ -226,7 +226,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(publicStatus.status, 200);
         const publicStatusData = await publicStatus.json();
         assert.equal(publicStatusData.status, 'operational');
-        assert.equal(publicStatusData.schemaVersion, 28);
+        assert.equal(publicStatusData.schemaVersion, 29);
         assert.equal(publicStatusData.capabilities.portal, true);
         const support = await fetch(`${baseUrl}/api/support`, {
             method: 'POST',
@@ -517,6 +517,27 @@ test('public portal generates local templates and fulfills paid workflow access 
         const pendingPortfolio = await (await fetch(`${baseUrl}/api/ventures`, { headers: { cookie: firstCookie } })).json();
         assert.equal(pendingPortfolio.totals.revenueCents, 0);
         assert.equal(pendingPortfolio.revenues[0].status, 'pending');
+        const capability = await fetch(`${baseUrl}/api/economic-exchange/listings`, {
+            method: 'POST', headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({ ventureId: venture.id, side: 'capability', title: 'Lokale Webentwicklung und Automation', category: 'software', targetMarket: 'Deutschland', priceModel: 'fixed', tags: ['web', 'automation'], description: 'Sichere Webentwicklung und Prozessautomation für kleine Dienstleister.' }),
+        });
+        assert.equal(capability.status, 201);
+        const demandVentureResponse = await fetch(`${baseUrl}/api/ventures`, {
+            method: 'POST', headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({ name: 'Automation Demand Pilot', niche: 'Lokale Dienstleister', targetMarket: 'Deutschland', offer: 'Sichere Web- und Automationskoordination für Betriebe', monthlyGoalCents: 200000 }),
+        });
+        const demandVenture = (await demandVentureResponse.json()).venture;
+        const demand = await fetch(`${baseUrl}/api/economic-exchange/listings`, {
+            method: 'POST', headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({ ventureId: demandVenture.id, side: 'demand', title: 'Web Automation für lokale Betriebe', category: 'software', targetMarket: 'Deutschland', priceModel: 'fixed', tags: ['web', 'automation'], description: 'Wir suchen Webentwicklung und Automation für lokale Betriebe.' }),
+        });
+        assert.equal(demand.status, 201);
+        const matchRun = await fetch(`${baseUrl}/api/economic-exchange/match`, { method: 'POST', headers: { cookie: firstCookie, origin: baseUrl } });
+        assert.equal(matchRun.status, 200);
+        assert.ok((await matchRun.json()).created >= 1);
+        const exchange = await (await fetch(`${baseUrl}/api/economic-exchange`, { headers: { cookie: firstCookie } })).json();
+        assert.equal(exchange.listings.length, 2);
+        assert.ok(exchange.matches.some(match => match.score >= 35 && match.status === 'proposed'));
         const codeTaskResponse = await fetch(`${baseUrl}/api/code-agent/tasks`, {
             method: 'POST',
             headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
@@ -959,7 +980,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         );
         assert.equal(integrationHealth.status, 200);
         const integrationHealthPayload = await integrationHealth.json();
-        assert.equal(integrationHealthPayload.schemaMigrationVersion, 28);
+        assert.equal(integrationHealthPayload.schemaMigrationVersion, 29);
         assert.equal(integrationHealthPayload.conversions.verifiedOutcomeCount >= 1, true);
         assert.equal(integrationHealthPayload.events7d.some(item => item.status === 'duplicate'), true);
         const outboundWithoutConsent = await fetch(
@@ -1117,7 +1138,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         );
         assert.equal(playbookAnalytics.status, 200);
         const playbookAnalyticsPayload = await playbookAnalytics.json();
-        assert.equal(playbookAnalyticsPayload.schemaMigrationVersion, 28);
+        assert.equal(playbookAnalyticsPayload.schemaMigrationVersion, 29);
         assert.equal(playbookAnalyticsPayload.summary.totalRuns >= 2, true);
         const inboundOutcomePayload = {
             tenantId: businessTenantId,
