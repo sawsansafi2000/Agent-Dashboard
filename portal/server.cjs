@@ -83,7 +83,8 @@ const MAX_PORTAL_BUSINESS_DNA_BYTES = 48_000;
 const PORTAL_BUSINESS_PHASE4_MIGRATION_VERSION = 24;
 const PORTAL_BUSINESS_PHASE5_MIGRATION_VERSION = 25;
 const PORTAL_CAMPAIGN_METRICS_MIGRATION_VERSION = 26;
-const PORTAL_BUSINESS_SCHEMA_VERSION = PORTAL_CAMPAIGN_METRICS_MIGRATION_VERSION;
+const PORTAL_CAMPAIGN_BOT_FILTER_MIGRATION_VERSION = 27;
+const PORTAL_BUSINESS_SCHEMA_VERSION = PORTAL_CAMPAIGN_BOT_FILTER_MIGRATION_VERSION;
 const PORTAL_PLAYBOOK_MAX_OPERATIONS_PER_RUN = 12;
 const PORTAL_PLAYBOOK_OPERATION_TYPES = new Set([
     'create_mission',
@@ -4153,12 +4154,14 @@ app.get('/go/starter', async (req, res, next) => {
         const campaign = safe(req.query.campaign) || 'naturvitale-starter';
         let referrerHost = '';
         try { referrerHost = req.get('referer') ? new URL(req.get('referer')).hostname.slice(0, 120) : ''; } catch {}
+        const userAgent = String(req.get('user-agent') || '');
+        const isBot = /bot|crawler|spider|facebookexternalhit|facebookcatalog|preview|slurp|bingpreview|embedly/i.test(userAgent) ? 1 : 0;
         await run(
-            `INSERT INTO portal_campaign_clicks(source, medium, campaign, referrer_host, ip_hash, user_agent_hash, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO portal_campaign_clicks(source, medium, campaign, referrer_host, ip_hash, user_agent_hash, is_bot, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
             source, medium, campaign, referrerHost,
             hashValue(`${clientIp(req)}:${campaign}:click`),
-            hashValue(req.get('user-agent') || ''), Date.now(),
+            hashValue(userAgent), isBot, Date.now(),
         );
         const target = new URL('https://buy.stripe.com/28EcMY3nTfBvdXU1Kh8IU00');
         target.searchParams.set('utm_source', source);
@@ -8108,14 +8111,15 @@ function publicBase(req) {
 app.get('/api/marketing/campaign-summary', requireUser, async (_req, res, next) => {
     try {
         const now = Date.now();
-        const [last7d, last30d, sources] = await Promise.all([
-            get('SELECT COUNT(*) AS count FROM portal_campaign_clicks WHERE created_at >= ?', now - 7 * 86400000),
-            get('SELECT COUNT(*) AS count FROM portal_campaign_clicks WHERE created_at >= ?', now - 30 * 86400000),
+        const [last7d, last30d, bot30d, sources] = await Promise.all([
+            get('SELECT COUNT(*) AS count FROM portal_campaign_clicks WHERE is_bot = 0 AND created_at >= ?', now - 7 * 86400000),
+            get('SELECT COUNT(*) AS count FROM portal_campaign_clicks WHERE is_bot = 0 AND created_at >= ?', now - 30 * 86400000),
+            get('SELECT COUNT(*) AS count FROM portal_campaign_clicks WHERE is_bot = 1 AND created_at >= ?', now - 30 * 86400000),
             all(`SELECT source, medium, COUNT(*) AS count
-                 FROM portal_campaign_clicks WHERE created_at >= ?
+                 FROM portal_campaign_clicks WHERE is_bot = 0 AND created_at >= ?
                  GROUP BY source, medium ORDER BY count DESC LIMIT 20`, now - 30 * 86400000),
         ]);
-        res.json({ last7d: Number(last7d?.count || 0), last30d: Number(last30d?.count || 0), sources });
+        res.json({ last7d: Number(last7d?.count || 0), last30d: Number(last30d?.count || 0), bot30d: Number(bot30d?.count || 0), sources });
     } catch (error) { next(error); }
 });
 
@@ -9833,6 +9837,14 @@ db.exec(schema, error => {
                 await tx.run('CREATE INDEX IF NOT EXISTS portal_campaign_clicks_time ON portal_campaign_clicks(created_at DESC)');
                 await tx.run('CREATE INDEX IF NOT EXISTS portal_campaign_clicks_source ON portal_campaign_clicks(source, campaign, created_at DESC)');
                 await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', PORTAL_CAMPAIGN_METRICS_MIGRATION_VERSION, Date.now());
+            }
+            if (!versions.has(PORTAL_CAMPAIGN_BOT_FILTER_MIGRATION_VERSION)) {
+                const clickColumns = await tx.all('PRAGMA table_info(portal_campaign_clicks)');
+                if (!clickColumns.some(column => column.name === 'is_bot')) {
+                    await tx.run('ALTER TABLE portal_campaign_clicks ADD COLUMN is_bot INTEGER NOT NULL DEFAULT 0 CHECK(is_bot IN (0, 1))');
+                }
+                await tx.run('UPDATE portal_campaign_clicks SET is_bot = 1 WHERE is_bot = 0 AND source = ? AND medium = ? AND referrer_host = ?', 'healthcheck', 'system', '');
+                await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', PORTAL_CAMPAIGN_BOT_FILTER_MIGRATION_VERSION, Date.now());
             }
         });
         await cleanupExpiredData();
