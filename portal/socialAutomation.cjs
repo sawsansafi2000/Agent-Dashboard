@@ -167,6 +167,14 @@ async function publishPost(account, post, mediaUrl, mediaBuffer) {
         return { providerPostId: result.data?.id, url: result.data?.id ? `https://x.com/i/web/status/${result.data.id}` : null, tokens };
     }
     if (account.platform === 'facebook') {
+        if (mediaBuffer?.length) {
+            const form = new FormData();
+            form.set('source', new Blob([mediaBuffer], { type: 'video/mp4' }), 'naturvitale-series.mp4');
+            form.set('description', post.content);
+            form.set('access_token', tokens.accessToken);
+            const result = await requestJson(`https://graph.facebook.com/v23.0/${encodeURIComponent(tokens.providerAccountId)}/videos`, { method: 'POST', body: form });
+            return { providerPostId: result.id, url: result.id ? `https://www.facebook.com/${tokens.providerAccountId}/videos/${result.id}` : null, tokens };
+        }
         const result = await requestJson(`https://graph.facebook.com/v23.0/${encodeURIComponent(tokens.providerAccountId)}/feed`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ message: post.content, access_token: tokens.accessToken }) });
         return { providerPostId: result.id, url: result.id ? `https://www.facebook.com/${result.id.replace('_', '/posts/')}` : null, tokens };
     }

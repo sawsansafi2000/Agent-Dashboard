@@ -14,6 +14,7 @@ const localGpuWorker = require('./localGpuWorker.cjs');
 const Stripe = require('stripe');
 const { getStripeProducts } = require('../src/stripeCatalog.cjs');
 const socialAutomation = require('./socialAutomation.cjs');
+const videoSeries = require('./videoSeries.cjs');
 const userWorkspace = require('./userWorkspace.cjs');
 const autonomyEngine = require('./autonomyEngine.cjs');
 const { parseLocalTaskCommand, executeLocalTaskCommand, LocalTaskInputError } = require('../src/localTaskExecutor.cjs');
@@ -4123,6 +4124,46 @@ const socialMediaRoot = path.join(path.dirname(databasePath), 'social-media');
 const userWorkspaceRoot = path.join(path.dirname(databasePath), 'user-workspaces');
 fs.mkdirSync(socialMediaRoot, { recursive: true });
 fs.mkdirSync(userWorkspaceRoot, { recursive: true, mode: 0o700 });
+
+app.post('/api/social/series', requireUser, rateLimit('video-series-user', 3, 24 * 60 * 60 * 1000, req => String(req.portalUser.id)), async (req, res, next) => {
+    try {
+        const topic = String(req.body?.topic || '').trim();
+        const count = Math.max(1, Math.min(3, Number.parseInt(req.body?.count, 10) || 3));
+        const accountId = Number(req.body?.accountId);
+        const account = Number.isSafeInteger(accountId) && accountId > 0
+            ? await get(`SELECT id, platform FROM portal_social_accounts WHERE id = ? AND user_id = ? AND status = 'active'`, accountId, req.portalUser.id)
+            : null;
+        if (accountId && !account) return res.status(400).json({ error: 'Das gewählte aktive Social-Konto wurde nicht gefunden.' });
+        const plan = videoSeries.planSeries(topic, count);
+        const userDirectory = path.join(socialMediaRoot, String(req.portalUser.id), 'series');
+        const created = [];
+        const now = Date.now();
+        for (const episode of plan) {
+            const mediaId = crypto.randomUUID();
+            const clipId = crypto.randomUUID();
+            const filename = `${String(topic).replace(/[^a-zA-Z0-9äöüÄÖÜß-]+/g, '-').slice(0, 40) || 'naturvitale-serie'}-folge-${episode.episode}.mp4`;
+            const filePath = path.join(userDirectory, `${clipId}.mp4`);
+            const rendered = await videoSeries.renderEpisode(episode, filePath);
+            await transaction(async tx => {
+                await tx.run(`INSERT INTO portal_social_media(id, user_id, file_path, filename, media_type, bytes, rights_confirmed_at, created_at)
+                    VALUES (?, ?, ?, ?, 'video/mp4', ?, ?, ?)`, mediaId, req.portalUser.id, filePath, filename, rendered.bytes, now, now);
+                await tx.run(`INSERT INTO portal_social_clips(id, media_id, user_id, file_path, format, start_seconds, duration_seconds, status, progress, bytes, public_token, public_token_expires_at, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, '9:16', 0, 60, 'ready', 100, ?, ?, ?, ?, ?)`, clipId, mediaId, req.portalUser.id, filePath, rendered.bytes,
+                    crypto.randomBytes(24).toString('base64url'), now + socialMediaRetentionDays * 86400000, now, now);
+                if (account) {
+                    await tx.run(`INSERT INTO portal_social_posts(user_id, account_id, clip_id, title, content, status, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, 'draft', ?, ?)`, req.portalUser.id, account.id, clipId, episode.title, episode.caption, now, now);
+                }
+            });
+            created.push({ episode: episode.episode, title: episode.title, durationSeconds: 60, clipId, mediaId, downloadUrl: `/api/social/clips/${clipId}/download`, caption: episode.caption, postCreated: Boolean(account) });
+        }
+        await auditAccountEvent(req.portalUser.id, 'social_video_series.created', { topic: topic.slice(0, 160), episodes: created.length, accountId: account?.id || null }, req);
+        res.status(201).json({ topic, episodes: created });
+    } catch (error) {
+        if (error.message?.includes('ffmpeg')) return res.status(503).json({ error: 'Serverseitiges Video-Rendering ist derzeit nicht verfügbar.' });
+        next(error);
+    }
+});
 
 app.post('/api/social/media/upload', requireUser, express.raw({ type: ['video/mp4', 'video/webm', 'video/quicktime'], limit: '150mb' }), async (req, res, next) => {
     try {
