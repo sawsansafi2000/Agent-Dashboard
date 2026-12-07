@@ -1312,6 +1312,32 @@ test('public portal generates local templates and fulfills paid workflow access 
         const duplicateFulfillment = await sendWebhook();
         assert.equal((await duplicateFulfillment.json()).duplicate, true);
 
+        const publicCheckoutPayload = JSON.stringify({
+            id: 'evt_public_checkout_pending',
+            type: 'checkout.session.completed',
+            data: {
+                object: {
+                    id: 'cs_test_public_checkout_pending',
+                    mode: 'subscription',
+                    payment_status: 'paid',
+                    currency: 'eur',
+                    amount_total: 9900,
+                    subscription: 'sub_public_checkout_pending',
+                    metadata: { productId: 'premium_monthly', campaign: 'naturvitale-organic-sales' },
+                },
+            },
+        });
+        const publicTimestamp = Math.floor(Date.now() / 1000);
+        const publicSignature = `t=${publicTimestamp},v1=${createHmac('sha256', 'whsec_portaltestsecret')
+            .update(`${publicTimestamp}.${publicCheckoutPayload}`).digest('hex')}`;
+        const publicCheckout = await fetch(webhookUrl, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'stripe-signature': publicSignature },
+            body: publicCheckoutPayload,
+        });
+        assert.equal(publicCheckout.status, 200);
+        assert.equal((await publicCheckout.json()).fulfillmentStatus, 'pending_account_claim');
+
         const socialResponse = await fetch(`${baseUrl}/api/ideas/${generatedIdea.idea.id}/social-drafts`, {
             method: 'POST',
             headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },

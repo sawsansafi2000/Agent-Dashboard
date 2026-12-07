@@ -3763,9 +3763,10 @@ async function upsertSubscription(tx, subscription, eventCreated) {
     const userId = Number(subscription.metadata?.portalUserId) || existing?.user_id;
     const productId = subscription.metadata?.productId || existing?.product_id;
     const product = getStripeProducts().find(item => item.id === productId && item.recurringInterval);
-    if (!Number.isSafeInteger(userId) || userId < 1 || !product) {
-        throw new Error('Stripe-Abonnement enthält keine gültige Portal-Konto-/Produktzuordnung.');
+    if (!product) {
+        throw new Error('Stripe-Abonnement enthält kein gültiges Portal-Produkt.');
     }
+    if (!Number.isSafeInteger(userId) || userId < 1) return false;
     const user = await tx.get('SELECT id FROM portal_users WHERE id = ?', userId);
     if (!user) return false;
     const status = typeof subscription.status === 'string' ? subscription.status : 'incomplete';
@@ -3900,11 +3901,21 @@ async function processStripeEvent(event) {
             const recurring = Boolean(product?.recurringInterval);
             const expectedMode = recurring ? 'subscription' : 'payment';
             const amountValid = object.amount_total === product?.unitAmountCents;
-            if (!product || object.mode !== expectedMode || object.currency !== product.currency || !amountValid
-                || !Number.isSafeInteger(userId) || userId < 1 || object.client_reference_id !== String(userId)) {
-                throw new Error('Die bezahlte Sitzung stimmt nicht mit Produkt, Betrag oder Nutzerkonto überein.');
+            if (!product || object.mode !== expectedMode || object.currency !== product.currency || !amountValid) {
+                throw new Error('Die bezahlte Sitzung stimmt nicht mit dem Produkt oder Betrag überein.');
             }
-            const user = await tx.get('SELECT id FROM portal_users WHERE id = ?', userId);
+            const accountAssignmentValid = Number.isSafeInteger(userId) && userId > 0
+                && object.client_reference_id === String(userId);
+            if (!accountAssignmentValid && object.metadata?.campaign !== 'naturvitale-organic-sales') {
+                throw new Error('Die bezahlte Sitzung stimmt nicht mit dem Nutzerkonto überein.');
+            }
+            const user = accountAssignmentValid
+                ? await tx.get('SELECT id FROM portal_users WHERE id = ?', userId)
+                : null;
+            if (!user && object.metadata?.campaign === 'naturvitale-organic-sales') {
+                await tx.run('INSERT INTO portal_stripe_events(stripe_event_id, event_type, created_at) VALUES (?, ?, ?)', event.id, event.type, now);
+                return { duplicate: false, fulfillmentStatus: 'pending_account_claim' };
+            }
             if (user) {
                 fulfillmentStatus = 'fulfilled';
                 const sessionId = stripeObjectId(object.id);
