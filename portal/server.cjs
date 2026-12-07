@@ -682,6 +682,77 @@ function buildBusinessCase(input) {
     };
 }
 
+function buildFirstIncomeBlueprint(input) {
+    const experience = String(input?.experience || '').trim().slice(0, 300);
+    const interests = String(input?.interests || '').trim().slice(0, 300);
+    const availableHours = Math.max(1, Math.min(40, Number(input?.availableHoursPerWeek) || 5));
+    const startingBudget = Math.max(0, Math.min(10_000, Number(input?.startingBudget) || 0));
+    const marketCountry = String(input?.marketCountry || 'Deutschland').trim().slice(0, 100);
+    if (experience.length < 3 || interests.length < 3) throw Object.assign(new Error('Erfahrung und Interessen müssen jeweils mindestens 3 Zeichen enthalten.'), { statusCode: 400 });
+    const base = `${interests}; ${experience}`;
+    const pathways = [
+        {
+            type: 'micro_service',
+            title: 'Bezahlter Mikroauftrag',
+            fitScore: availableHours >= 3 ? 92 : 78,
+            offer: `Ein klar begrenzter Auftrag rund um ${interests}, der innerhalb von 60–120 Minuten vorbereitet und geliefert wird.`,
+            customer: 'Eine kleine, klar erreichbare Zielgruppe mit einem wiederkehrenden, konkreten Problem.',
+            suggestedPriceEur: startingBudget < 100 ? 49 : 99,
+            whyNow: 'Geringer Vorlauf: Zuerst ein bezahlter Test, erst danach Produkte oder zusätzliche Kosten.',
+        },
+        {
+            type: 'guided_template',
+            title: 'Digitale Anleitung oder Vorlage',
+            fitScore: availableHours >= 5 ? 86 : 72,
+            offer: `Eine praktische Anleitung, Vorlage oder Checkliste, die ${interests} für Anfänger schneller nutzbar macht.`,
+            customer: 'Menschen ohne Vorwissen, die einen sicheren Schritt-für-Schritt-Ablauf benötigen.',
+            suggestedPriceEur: 19,
+            whyNow: 'Einmal erstellen, mit echten Nutzern testen und bei Nachfrage iterativ verbessern.',
+        },
+        {
+            type: 'content_to_lead',
+            title: 'Vertriebsserie mit qualifizierender Anfrage',
+            fitScore: startingBudget === 0 ? 84 : 76,
+            offer: `Kurze Lern- und Hilfsinhalte zu ${interests} mit einer eindeutigen Anfrage für eine kostenlose Diagnose oder einen kleinen Pilot.`,
+            customer: 'Lokale oder digitale Interessenten, die durch konkrete Beispiele entscheiden können.',
+            suggestedPriceEur: 0,
+            whyNow: 'Baut Reichweite und Belege auf, ohne vorab große Werbebudgets einzusetzen.',
+        },
+    ].sort((a, b) => b.fitScore - a.fitScore);
+    const steps = [
+        `Tag 1: Ein Problem aus „${base}“ auswählen und genau eine Zielgruppe benennen.`,
+        'Tag 2: Angebot mit Preis, Umfang, Zeitbedarf und messbarem Ergebnis formulieren.',
+        'Tag 3–4: Zwei konkrete Beispiele oder eine kostenlose Vorleistung als Beleg vorbereiten.',
+        'Tag 5–7: Fünf bis zehn passende Personen ansprechen; Reaktionen und Einwände dokumentieren.',
+        'Tag 8–10: Ein bezahltes Mini-Pilotangebot mit klarer Abnahme anbieten.',
+        'Tag 11–14: Ergebnis und wiederholte Nachfrage prüfen; nur den funktionierenden Weg ausbauen.',
+    ];
+    return {
+        marketCountry,
+        availableHoursPerWeek: availableHours,
+        startingBudget,
+        disclaimers: [
+            'Keine Einkommensgarantie: Ergebnisse hängen von Nachfrage, Ausführung, Preis, Wettbewerb und externer Freigabe ab.',
+            'Kein frei automatisierbarer Kaufabschluss, Cold Outreach oder Konto ohne ausdrückliche Nutzerfreigabe.',
+        ],
+        recommendation: pathways[0],
+        pathways,
+        fourteenDayPlan: steps,
+        validationTargets: {
+            conversations: 5,
+            qualifiedProblems: 2,
+            paidPilots: 1,
+            repeatOrReferralSignals: 1,
+        },
+        revenueShare: {
+            platformPercent: 30,
+            ownerPercent: 70,
+            appliesTo: 'extern verifizierte Venture-Umsätze',
+            automaticTransfer: false,
+        },
+    };
+}
+
 function getValidationActionTitles(idea) {
     const candidates = Array.isArray(idea?.industryValidationSteps) && idea.industryValidationSteps.length
         ? idea.industryValidationSteps
@@ -7358,6 +7429,18 @@ app.delete('/api/ideas/:ideaId', requireUser, async (req, res, next) => {
         }
         res.status(204).end();
     } catch (error) {
+        next(error);
+    }
+});
+
+app.post('/api/first-income/blueprint', requireUser, async (req, res, next) => {
+    try {
+        const blueprint = buildFirstIncomeBlueprint(req.body);
+        await rememberUserValue(req.portalUser.id, 'first_income', 'experience', String(req.body?.experience || '').slice(0, 300), 1);
+        await rememberUserValue(req.portalUser.id, 'first_income', 'interests', String(req.body?.interests || '').slice(0, 300), 1);
+        res.status(201).json({ blueprint });
+    } catch (error) {
+        if (error.statusCode) return res.status(error.statusCode).json({ error: error.message });
         next(error);
     }
 });

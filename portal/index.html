@@ -578,6 +578,7 @@
                 <article class="card"><h3>Lernende Vorschläge</h3><div id="autonomy-suggestions"></div></article>
             </section>
             <div class="studio-module" data-module="ideas" hidden>
+            <article class="card"><h2>Vom Nullpunkt zum ersten bezahlten Test</h2><p>Kein Vorwissen nötig: Beschreibe Erfahrung, Interessen und verfügbare Zeit. Das System erstellt drei konkrete Wege, bewertet den kleinsten sinnvollen Start und gibt einen 14-Tage-Plan. Es wird kein Einkommen garantiert.</p><form id="first-income-form" class="studio-form-grid"><label>Erfahrung oder bisherige Tätigkeiten<textarea id="first-income-experience" required minlength="3" maxlength="300" placeholder="Auch Alltagserfahrung, Hobbys oder frühere Arbeit zählen."></textarea></label><label>Interessen oder Themen<textarea id="first-income-interests" required minlength="3" maxlength="300" placeholder="Wobei möchtest du Menschen helfen?"></textarea></label><label>Verfügbare Stunden pro Woche<input id="first-income-hours" type="number" min="1" max="40" value="5"></label><label>Startbudget in EUR<input id="first-income-budget" type="number" min="0" max="10000" value="0"></label><label>Land / Zielmarkt<input id="first-income-country" maxlength="100" value="Deutschland"></label><button type="submit">Meinen 14-Tage-Startplan erstellen</button></form><div class="notice" id="first-income-notice"></div><div id="first-income-output" class="production-grid"></div></article>
             <form id="idea-form" class="card">
                 <label for="topic">Thema oder Problem</label>
                 <input id="topic" name="topic" minlength="3" maxlength="120" placeholder="z. B. gesunde Mahlzeiten im Schichtdienst" required>
@@ -3291,6 +3292,19 @@
                 } catch (error) {
                     $('#account-notice').textContent = error.message;
                 }
+            };
+            $('#first-income-form').onsubmit = async event => {
+                event.preventDefault();
+                const button = event.currentTarget.querySelector('button[type="submit"]');
+                button.disabled = true;
+                try {
+                    const result = await api('/api/first-income/blueprint', { method: 'POST', body: JSON.stringify({ experience: $('#first-income-experience').value, interests: $('#first-income-interests').value, availableHoursPerWeek: Number($('#first-income-hours').value), startingBudget: Number($('#first-income-budget').value), marketCountry: $('#first-income-country').value }) });
+                    const plan = result.blueprint;
+                    $('#first-income-output').innerHTML = `<article><span class="eyebrow">Beste Empfehlung · ${plan.recommendation.fitScore}% Passung</span><h3>${escapeHtml(plan.recommendation.title)}</h3><p>${escapeHtml(plan.recommendation.offer)}</p><p><strong>Preisstart:</strong> ${plan.recommendation.suggestedPriceEur.toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })}</p><p>${escapeHtml(plan.recommendation.whyNow)}</p><p><strong>30/70:</strong> Bei extern verifizierten Venture-Umsätzen werden 70 % dem Nutzer und 30 % der Plattform zugeordnet; automatische Auszahlung ist noch nicht aktiv.</p></article>${plan.fourteenDayPlan.map((step, index) => `<article><span class="eyebrow">Schritt ${index + 1}</span><p>${escapeHtml(step)}</p></article>`).join('')}<article><h3>Nachweisziele</h3><p>${plan.validationTargets.conversations} Gespräche · ${plan.validationTargets.qualifiedProblems} qualifizierte Probleme · ${plan.validationTargets.paidPilots} bezahlter Pilot · ${plan.validationTargets.repeatOrReferralSignals} Wiederkauf-/Empfehlungssignal</p></article>`;
+                    $('#first-income-notice').textContent = 'Startplan erstellt. Erhöhte Einnahmen sind nie garantiert; der erste bezahlte Pilot ist das relevante Beweissignal.';
+                    $('#first-income-notice').className = 'notice ok';
+                } catch (error) { $('#first-income-notice').textContent = error.message; $('#first-income-notice').className = 'notice'; }
+                finally { button.disabled = false; }
             };
             $('#idea-form').onsubmit = async event => {
                 event.preventDefault();
