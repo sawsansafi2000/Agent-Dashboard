@@ -82,7 +82,8 @@ const AUTONOMY_CONTROL_CHECK_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const MAX_PORTAL_BUSINESS_DNA_BYTES = 48_000;
 const PORTAL_BUSINESS_PHASE4_MIGRATION_VERSION = 24;
 const PORTAL_BUSINESS_PHASE5_MIGRATION_VERSION = 25;
-const PORTAL_BUSINESS_SCHEMA_VERSION = PORTAL_BUSINESS_PHASE5_MIGRATION_VERSION;
+const PORTAL_CAMPAIGN_METRICS_MIGRATION_VERSION = 26;
+const PORTAL_BUSINESS_SCHEMA_VERSION = PORTAL_CAMPAIGN_METRICS_MIGRATION_VERSION;
 const PORTAL_PLAYBOOK_MAX_OPERATIONS_PER_RUN = 12;
 const PORTAL_PLAYBOOK_OPERATION_TYPES = new Set([
     'create_mission',
@@ -4144,6 +4145,28 @@ app.use(express.json({ limit: '16kb' }));
 
 app.get('/live', (_req, res) => res.status(200).json({ status: 'ok' }));
 app.get('/health', (_req, res) => res.status(200).json({ status: 'ok' }));
+app.get('/go/starter', async (req, res, next) => {
+    try {
+        const safe = value => String(value || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 40);
+        const source = safe(req.query.source) || 'direct';
+        const medium = safe(req.query.medium) || 'organic';
+        const campaign = safe(req.query.campaign) || 'naturvitale-starter';
+        let referrerHost = '';
+        try { referrerHost = req.get('referer') ? new URL(req.get('referer')).hostname.slice(0, 120) : ''; } catch {}
+        await run(
+            `INSERT INTO portal_campaign_clicks(source, medium, campaign, referrer_host, ip_hash, user_agent_hash, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            source, medium, campaign, referrerHost,
+            hashValue(`${clientIp(req)}:${campaign}:click`),
+            hashValue(req.get('user-agent') || ''), Date.now(),
+        );
+        const target = new URL('https://buy.stripe.com/28EcMY3nTfBvdXU1Kh8IU00');
+        target.searchParams.set('utm_source', source);
+        target.searchParams.set('utm_medium', medium);
+        target.searchParams.set('utm_campaign', campaign);
+        res.set('Cache-Control', 'no-store').redirect(302, target.toString());
+    } catch (error) { next(error); }
+});
 app.get('/robots.txt', (_req, res) => {
     const baseUrl = getPublicBaseUrl();
     res.type('text/plain').send(`User-agent: *\nAllow: /\nDisallow: /dashboard\nDisallow: /login\nDisallow: /register\nDisallow: /api/\n\nSitemap: ${baseUrl}/sitemap.xml\n`);
@@ -8082,6 +8105,20 @@ function publicBase(req) {
     return String(process.env.SOCIAL_OAUTH_REDIRECT_BASE_URL || process.env.PUBLIC_BASE_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
 }
 
+app.get('/api/marketing/campaign-summary', requireUser, async (_req, res, next) => {
+    try {
+        const now = Date.now();
+        const [last7d, last30d, sources] = await Promise.all([
+            get('SELECT COUNT(*) AS count FROM portal_campaign_clicks WHERE created_at >= ?', now - 7 * 86400000),
+            get('SELECT COUNT(*) AS count FROM portal_campaign_clicks WHERE created_at >= ?', now - 30 * 86400000),
+            all(`SELECT source, medium, COUNT(*) AS count
+                 FROM portal_campaign_clicks WHERE created_at >= ?
+                 GROUP BY source, medium ORDER BY count DESC LIMIT 20`, now - 30 * 86400000),
+        ]);
+        res.json({ last7d: Number(last7d?.count || 0), last30d: Number(last30d?.count || 0), sources });
+    } catch (error) { next(error); }
+});
+
 app.get('/api/social/overview', requireUser, async (req, res, next) => {
     try {
         const accounts = await all(`SELECT id, platform, provider_account_id AS providerAccountId, label, status, expires_at AS expiresAt, created_at AS createdAt FROM portal_social_accounts WHERE user_id = ? ORDER BY platform`, req.portalUser.id);
@@ -9781,6 +9818,21 @@ db.exec(schema, error => {
                 )`);
                 await tx.run('CREATE INDEX IF NOT EXISTS portal_business_playbook_alerts_scope ON portal_business_playbook_alerts(user_id, tenant_id, business_user_id, status, created_at DESC)');
                 await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', 25, Date.now());
+            }
+            if (!versions.has(PORTAL_CAMPAIGN_METRICS_MIGRATION_VERSION)) {
+                await tx.run(`CREATE TABLE IF NOT EXISTS portal_campaign_clicks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    source TEXT NOT NULL,
+                    medium TEXT NOT NULL,
+                    campaign TEXT NOT NULL,
+                    referrer_host TEXT NOT NULL DEFAULT '',
+                    ip_hash TEXT NOT NULL,
+                    user_agent_hash TEXT NOT NULL,
+                    created_at INTEGER NOT NULL
+                )`);
+                await tx.run('CREATE INDEX IF NOT EXISTS portal_campaign_clicks_time ON portal_campaign_clicks(created_at DESC)');
+                await tx.run('CREATE INDEX IF NOT EXISTS portal_campaign_clicks_source ON portal_campaign_clicks(source, campaign, created_at DESC)');
+                await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', PORTAL_CAMPAIGN_METRICS_MIGRATION_VERSION, Date.now());
             }
         });
         await cleanupExpiredData();
