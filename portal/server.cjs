@@ -84,7 +84,8 @@ const PORTAL_BUSINESS_PHASE4_MIGRATION_VERSION = 24;
 const PORTAL_BUSINESS_PHASE5_MIGRATION_VERSION = 25;
 const PORTAL_CAMPAIGN_METRICS_MIGRATION_VERSION = 26;
 const PORTAL_CAMPAIGN_BOT_FILTER_MIGRATION_VERSION = 27;
-const PORTAL_BUSINESS_SCHEMA_VERSION = PORTAL_CAMPAIGN_BOT_FILTER_MIGRATION_VERSION;
+const PORTAL_CAMPAIGN_HISTORY_FILTER_MIGRATION_VERSION = 28;
+const PORTAL_BUSINESS_SCHEMA_VERSION = PORTAL_CAMPAIGN_HISTORY_FILTER_MIGRATION_VERSION;
 const PORTAL_PLAYBOOK_MAX_OPERATIONS_PER_RUN = 12;
 const PORTAL_PLAYBOOK_OPERATION_TYPES = new Set([
     'create_mission',
@@ -9845,6 +9846,12 @@ db.exec(schema, error => {
                 }
                 await tx.run('UPDATE portal_campaign_clicks SET is_bot = 1 WHERE is_bot = 0 AND source = ? AND medium = ? AND referrer_host = ?', 'healthcheck', 'system', '');
                 await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', PORTAL_CAMPAIGN_BOT_FILTER_MIGRATION_VERSION, Date.now());
+            }
+            if (!versions.has(PORTAL_CAMPAIGN_HISTORY_FILTER_MIGRATION_VERSION)) {
+                await tx.run(`UPDATE portal_campaign_clicks SET is_bot = 1
+                     WHERE is_bot = 0 AND source = 'facebook'
+                       AND (referrer_host = '' OR (referrer_host NOT LIKE '%facebook.com' AND referrer_host NOT LIKE '%facebook.net'))`);
+                await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', PORTAL_CAMPAIGN_HISTORY_FILTER_MIGRATION_VERSION, Date.now());
             }
         });
         await cleanupExpiredData();
