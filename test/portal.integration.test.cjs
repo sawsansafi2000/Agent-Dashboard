@@ -200,7 +200,7 @@ test('public portal generates local templates and fulfills paid workflow access 
     try {
         await waitForHealth();
         const migration = await getDatabaseRow(databasePath, 'SELECT MAX(version) AS version FROM portal_schema_migrations');
-        assert.equal(migration.version, 25);
+        assert.equal(migration.version, 26);
         const home = await fetch(baseUrl);
         assert.equal(home.status, 200);
         assert.match(await home.text(), /Konto erstellen/);
@@ -226,7 +226,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(publicStatus.status, 200);
         const publicStatusData = await publicStatus.json();
         assert.equal(publicStatusData.status, 'operational');
-        assert.equal(publicStatusData.schemaVersion, 25);
+        assert.equal(publicStatusData.schemaVersion, 26);
         assert.equal(publicStatusData.capabilities.portal, true);
         const support = await fetch(`${baseUrl}/api/support`, {
             method: 'POST',
@@ -245,6 +245,10 @@ test('public portal generates local templates and fulfills paid workflow access 
         const sitemap = await fetch(`${baseUrl}/sitemap.xml`);
         assert.equal(sitemap.status, 200);
         assert.match(await sitemap.text(), /<loc>http:\/\/127\.0\.0\.1:\d+\/<\/loc>/);
+        const starterClick = await fetch(`${baseUrl}/go/starter?source=test&medium=organic&campaign=launch`, { redirect: 'manual' });
+        assert.equal(starterClick.status, 302);
+        assert.match(starterClick.headers.get('location'), /^https:\/\/buy\.stripe\.com\//);
+        assert.match(starterClick.headers.get('location'), /utm_source=test/);
 
         const unauthenticatedIdeas = await fetch(`${baseUrl}/api/ideas`);
         assert.equal(unauthenticatedIdeas.status, 401);
@@ -297,6 +301,11 @@ test('public portal generates local templates and fulfills paid workflow access 
         const firstCookie = verification.headers.get('set-cookie').split(';', 1)[0];
         assert.match(verification.headers.get('set-cookie'), /HttpOnly/);
         assert.match(verification.headers.get('set-cookie'), /SameSite=Lax/);
+        const campaignSummary = await fetch(`${baseUrl}/api/marketing/campaign-summary`, { headers: { cookie: firstCookie } });
+        assert.equal(campaignSummary.status, 200);
+        const campaignData = await campaignSummary.json();
+        assert.equal(campaignData.last7d, 1);
+        assert.equal(campaignData.sources[0].source, 'test');
         const sessionsResponse = await fetch(`${baseUrl}/api/account/sessions`, { headers: { cookie: firstCookie } });
         assert.equal(sessionsResponse.status, 200);
         const sessions = (await sessionsResponse.json()).sessions;
@@ -932,7 +941,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         );
         assert.equal(integrationHealth.status, 200);
         const integrationHealthPayload = await integrationHealth.json();
-        assert.equal(integrationHealthPayload.schemaMigrationVersion, 25);
+        assert.equal(integrationHealthPayload.schemaMigrationVersion, 26);
         assert.equal(integrationHealthPayload.conversions.verifiedOutcomeCount >= 1, true);
         assert.equal(integrationHealthPayload.events7d.some(item => item.status === 'duplicate'), true);
         const outboundWithoutConsent = await fetch(
@@ -1090,7 +1099,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         );
         assert.equal(playbookAnalytics.status, 200);
         const playbookAnalyticsPayload = await playbookAnalytics.json();
-        assert.equal(playbookAnalyticsPayload.schemaMigrationVersion, 25);
+        assert.equal(playbookAnalyticsPayload.schemaMigrationVersion, 26);
         assert.equal(playbookAnalyticsPayload.summary.totalRuns >= 2, true);
         const inboundOutcomePayload = {
             tenantId: businessTenantId,
