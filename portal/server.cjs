@@ -8446,7 +8446,9 @@ app.post('/internal/social/owner-publish', async (req, res, next) => {
 
 async function publishDueSocialPosts() {
     if (process.env.SOCIAL_PUBLISHING_ENABLED !== 'true') return;
-    const posts = await all(`SELECT p.*, a.platform, a.provider_account_id, a.token_ciphertext, a.expires_at, a.status AS account_status, c.file_path AS clip_path, c.public_token FROM portal_social_posts p JOIN portal_social_accounts a ON a.id = p.account_id LEFT JOIN portal_social_clips c ON c.id = p.clip_id WHERE p.status = 'approved' AND (p.scheduled_at IS NULL OR p.scheduled_at <= ?) AND a.status = 'active' LIMIT 10`, Date.now());
+    await run(`UPDATE portal_social_posts SET status = 'failed', error = ?, updated_at = ?
+        WHERE status = 'publishing' AND updated_at <= ?`, 'Veröffentlichung wurde nach einem Neustart oder Timeout sicher abgebrochen.', Date.now(), Date.now() - 5 * 60 * 1000);
+    const posts = await all(`SELECT p.*,  a.platform, a.provider_account_id, a.token_ciphertext, a.expires_at, a.status AS account_status, c.file_path AS clip_path, c.public_token FROM portal_social_posts p JOIN portal_social_accounts a ON a.id = p.account_id LEFT JOIN portal_social_clips c ON c.id = p.clip_id WHERE p.status = 'approved' AND (p.scheduled_at IS NULL OR p.scheduled_at <= ?) AND a.status = 'active' LIMIT 10`, Date.now());
     for (const post of posts) {
         await run(`UPDATE portal_social_posts SET status = 'publishing', updated_at = ? WHERE id = ? AND status = 'approved'`, Date.now(), post.id);
         try {
