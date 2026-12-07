@@ -25,13 +25,18 @@ function generateMarketingDraft(options, callback) {
     const audience = typeof settings.audience === 'string' && settings.audience.trim()
         ? settings.audience.trim()
         : 'Selbstständige und kleine Teams';
+    const checkoutUrl = typeof settings.checkoutUrl === 'string' && /^https:\/\//.test(settings.checkoutUrl)
+        ? settings.checkoutUrl.trim()
+        : '';
     const openers = [
-        `Mehr Zeit für das Wesentliche: ${offer} können wiederkehrende Aufgaben einfacher machen.`,
-        `Eine gute Idee verdient einen klaren nächsten Schritt. Entdecke neue Möglichkeiten mit ${offer}.`,
-        `Weniger manuelle Routine, mehr Raum für gute Arbeit: Lerne ${offer} kennen.`
+        `Mehr Zeit für das Wesentliche: ${offer}`,
+        `Strukturiere Ideen, Workflows und Social Media an einem Ort. ${offer}`,
+        `Weniger Routine, mehr Klarheit für dein nächstes Projekt. ${offer}`
     ];
     const opener = openers[Math.floor(Math.random() * openers.length)];
-    const callToAction = 'Prüfe, ob es zu deinem Bedarf passt, und erfahre mehr.';
+    const callToAction = checkoutUrl
+        ? `Jetzt ansehen und sicher über Stripe abonnieren:\n${checkoutUrl}\n\nJederzeit kündbar. Keine Umsatzgarantie.`
+        : 'Prüfe, ob es zu deinem Bedarf passt, und erfahre mehr.';
     const copy = platform === 'Instagram' || platform === 'TikTok'
         ? `${opener}\n\nFür ${audience} in den Bereichen ${industry}.\n\n${callToAction}\n\n#Selbstständig #Business #Automatisierung`
         : platform === 'X'
