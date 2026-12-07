@@ -256,6 +256,17 @@ test('public portal generates local templates and fulfills paid workflow access 
         });
         assert.equal(invalid.status, 400);
 
+        const invalidCheckoutClaim = await fetch(`${baseUrl}/api/auth/register`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', origin: baseUrl },
+            body: JSON.stringify({
+                email: 'checkout@example.com',
+                password: 'correct horse battery staple',
+                checkoutSessionId: 'not-a-stripe-session',
+            }),
+        });
+        assert.equal(invalidCheckoutClaim.status, 400);
+
         const register = await fetch(`${baseUrl}/api/auth/register`, {
             method: 'POST',
             headers: { 'content-type': 'application/json', origin: baseUrl },
