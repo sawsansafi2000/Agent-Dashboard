@@ -3087,6 +3087,12 @@ app.post('/api/marketing/autonomous-draft', (req, res) => {
         ? req.body.platforms.map((item) => String(item))
         : ['LinkedIn'];
     const scheduledFor = typeof req.body?.scheduledFor === 'string' ? req.body.scheduledFor : null;
+    const checkoutUrl = typeof req.body?.checkoutUrl === 'string' ? req.body.checkoutUrl.trim() : '';
+    let checkoutHostname = '';
+    try { checkoutHostname = checkoutUrl ? new URL(checkoutUrl).hostname : ''; } catch {}
+    if (checkoutUrl && (!/^https:\/\//.test(checkoutUrl) || !['buy.stripe.com', 'checkout.stripe.com', 'naturvitale.tech'].includes(checkoutHostname))) {
+        return res.status(400).json({ success: false, error: 'Checkout-URL ist nicht freigegeben.' });
+    }
     if ([industry, offer, audience].some((value) => value.length > 120)) {
         return res.status(400).json({ success: false, error: 'Branche, Angebot und Zielgruppe dürfen jeweils höchstens 120 Zeichen lang sein.' });
     }
@@ -3113,7 +3119,7 @@ app.post('/api/marketing/autonomous-draft', (req, res) => {
                     return res.status(201).json({ success: true, generated });
                 }
                 const platform = platforms[index];
-                kernel.generateMarketingDraft({ platform, industry, offer, audience }, (draftError, queueId) => {
+                kernel.generateMarketingDraft({ platform, industry, offer, audience, checkoutUrl }, (draftError, queueId) => {
                     if (draftError) return res.status(500).json({ success: false, error: draftError.message });
                     const contentForPolicy = `${industry} ${offer} ${audience}`;
                     const activePolicy = ownerAutonomousAllowed ? ownerPolicy : tenantPolicy;
@@ -5159,7 +5165,7 @@ async function dispatchAutonomousMarketing() {
             const platforms = Array.isArray(campaign.platforms) && campaign.platforms.length ? campaign.platforms.slice(0, 4) : ['facebook', 'instagram'];
             const response = await fetch('http://127.0.0.1:3000/api/marketing/autonomous-draft', {
                 method: 'POST', headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ industry: campaign.industry, offer: campaign.offer, audience: campaign.audience, tenantId: 'owner', platforms }),
+                body: JSON.stringify({ industry: campaign.industry, offer: campaign.offer, audience: campaign.audience, checkoutUrl: campaign.checkoutUrl, tenantId: 'owner', platforms }),
                 signal: AbortSignal.timeout(30_000),
             });
             if (!response.ok) throw new Error(`Autonome Entwurfsplanung fehlgeschlagen: HTTP ${response.status}`);
