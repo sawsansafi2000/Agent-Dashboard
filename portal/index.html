@@ -2106,9 +2106,19 @@
                 button.disabled = true;
                 $('#series-notice').textContent = 'Serie wird geplant und serverseitig gerendert. Das kann einige Minuten dauern.';
                 try {
-                    const result = await api('/api/social/series', { method: 'POST', body: JSON.stringify({ topic: $('#series-topic').value, count: Number($('#series-count').value), accountId: Number($('#series-account').value) || null, autoPublish: $('#series-autopublish').checked }) });
-                    $('#series-output').innerHTML = result.episodes.map(episode => `<article><span class="eyebrow">Folge ${episode.episode} · 60 Sekunden</span><h3>${escapeHtml(episode.title)}</h3><p>${escapeHtml(episode.caption)}</p><a class="button secondary" href="${escapeHtml(episode.downloadUrl)}">MP4 herunterladen</a>${episode.postCreated ? `<p>${episode.publishMode === 'approved' ? 'Zur automatischen Veröffentlichung freigegeben.' : 'Als Social-Entwurf angelegt.'}</p>` : ''}</article>`).join('');
-                    $('#series-notice').textContent = `${result.episodes.length} Folgen erfolgreich erzeugt.`;
+                    const queued = await api('/api/social/series', { method: 'POST', body: JSON.stringify({ topic: $('#series-topic').value, count: Number($('#series-count').value), accountId: Number($('#series-account').value) || null, autoPublish: $('#series-autopublish').checked }) });
+                    $('#series-notice').textContent = `Serienauftrag ${queued.jobId} gestartet. Der Server rendert ${queued.episodeCount} Folge(n).`;
+                    let completed = queued;
+                    for (let attempt = 0; attempt < 120; attempt += 1) {
+                        await new Promise(resolve => setTimeout(resolve, 3000));
+                        completed = await api(`/api/social/series/${queued.jobId}`);
+                        $('#series-notice').textContent = `Rendering: ${completed.output.completed || 0} von ${queued.episodeCount} Folgen fertig.`;
+                        if (completed.status !== 'producing') break;
+                    }
+                    if (completed.status === 'failed') throw new Error(completed.output.error || 'Serienrendering fehlgeschlagen.');
+                    if (completed.status === 'producing') throw new Error('Rendering läuft noch im Hintergrund. Aktualisiere die Social-Ansicht später.');
+                    $('#series-output').innerHTML = (completed.output.episodes || []).map(episode => `<article><span class="eyebrow">Folge ${episode.episode} · 60 Sekunden</span><h3>${escapeHtml(episode.title)}</h3><p>${escapeHtml(episode.caption)}</p><a class="button secondary" href="${escapeHtml(episode.downloadUrl)}">MP4 herunterladen</a>${episode.postCreated ? `<p>${episode.publishMode === 'approved' ? 'Zur automatischen Veröffentlichung freigegeben.' : 'Als Social-Entwurf angelegt.'}</p>` : ''}</article>`).join('');
+                    $('#series-notice').textContent = `${completed.output.episodes.length} Folgen erfolgreich erzeugt.`;
                     $('#series-notice').className = 'notice ok';
                     await refreshSocialWorkspace();
                 } catch (error) { $('#series-notice').textContent = error.message; $('#series-notice').className = 'notice'; }

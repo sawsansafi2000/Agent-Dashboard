@@ -4125,50 +4125,89 @@ const userWorkspaceRoot = path.join(path.dirname(databasePath), 'user-workspaces
 fs.mkdirSync(socialMediaRoot, { recursive: true });
 fs.mkdirSync(userWorkspaceRoot, { recursive: true, mode: 0o700 });
 
+const activeVideoSeriesJobs = new Set();
+
+async function renderVideoSeriesProduction(productionId) {
+    if (activeVideoSeriesJobs.has(productionId)) return;
+    activeVideoSeriesJobs.add(productionId);
+    try {
+        const production = await get(`SELECT * FROM portal_studio_productions WHERE id = ? AND kind = 'series' AND status = 'producing'`, productionId);
+        if (!production) return;
+        const job = JSON.parse(production.output_json || '{}');
+        const plan = Array.isArray(job.plan) ? job.plan : [];
+        const userId = Number(production.user_id);
+        const account = job.accountId ? await get(`SELECT id, platform FROM portal_social_accounts WHERE id = ? AND user_id = ? AND status = 'active'`, job.accountId, userId) : null;
+        const userDirectory = path.join(socialMediaRoot, String(userId), 'series');
+        const created = [];
+        for (const episode of plan) {
+            const mediaId = crypto.randomUUID();
+            const clipId = crypto.randomUUID();
+            const filename = `${String(job.topic).replace(/[^a-zA-Z0-9äöüÄÖÜß-]+/g, '-').slice(0, 40) || 'naturvitale-serie'}-folge-${episode.episode}.mp4`;
+            const filePath = path.join(userDirectory, `${clipId}.mp4`);
+            const rendered = await videoSeries.renderEpisode(episode, filePath);
+            const now = Date.now();
+            await transaction(async tx => {
+                await tx.run(`INSERT INTO portal_social_media(id, user_id, file_path, filename, media_type, bytes, rights_confirmed_at, created_at)
+                    VALUES (?, ?, ?, ?, 'video/mp4', ?, ?, ?)`, mediaId, userId, filePath, filename, rendered.bytes, now, now);
+                await tx.run(`INSERT INTO portal_social_clips(id, media_id, user_id, file_path, format, start_seconds, duration_seconds, status, progress, bytes, public_token, public_token_expires_at, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, '9:16', 0, 60, 'ready', 100, ?, ?, ?, ?, ?)`, clipId, mediaId, userId, filePath, rendered.bytes,
+                    crypto.randomBytes(24).toString('base64url'), now + socialMediaRetentionDays * 86400000, now, now);
+                if (account) {
+                    await tx.run(`INSERT INTO portal_social_posts(user_id, account_id, clip_id, title, content, status, approved_at, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, userId, account.id, clipId, episode.title, episode.caption,
+                        job.autoPublish ? 'approved' : 'draft', job.autoPublish ? now : null, now, now);
+                }
+            });
+            created.push({ ...episode, clipId, mediaId, downloadUrl: `/api/social/clips/${clipId}/download`, postCreated: Boolean(account), publishMode: account ? (job.autoPublish ? 'approved' : 'draft') : 'none' });
+            await run(`UPDATE portal_studio_productions SET output_json = ?, updated_at = ? WHERE id = ?`, JSON.stringify({ ...job, completed: created.length, episodes: created }), Date.now(), productionId);
+        }
+        await run(`UPDATE portal_studio_productions SET status = 'completed', output_json = ?, updated_at = ? WHERE id = ?`, JSON.stringify({ ...job, completed: created.length, episodes: created }), Date.now(), productionId);
+        await auditAccountEvent(userId, 'social_video_series.created', { productionId, topic: job.topic, episodes: created.length, accountId: account?.id || null, autoPublish: Boolean(job.autoPublish) });
+        if (job.autoPublish && account) setImmediate(publishDueSocialPosts);
+    } catch (error) {
+        await run(`UPDATE portal_studio_productions SET status = 'failed', output_json = ?, updated_at = ? WHERE id = ?`, JSON.stringify({ error: error.message?.slice(0, 1000) || 'Video-Rendering fehlgeschlagen.' }), Date.now(), productionId);
+        console.error('[Video Series]', error.message);
+    } finally {
+        activeVideoSeriesJobs.delete(productionId);
+    }
+}
+
+async function processVideoSeriesQueue() {
+    const jobs = await all(`SELECT id FROM portal_studio_productions WHERE kind = 'series' AND status = 'producing' ORDER BY id LIMIT 1`);
+    if (jobs.length) await renderVideoSeriesProduction(jobs[0].id);
+}
+
 app.post('/api/social/series', requireUser, express.json({ limit: '16kb' }), rateLimit('video-series-user-v2', 6, 24 * 60 * 60 * 1000, req => String(req.portalUser.id)), async (req, res, next) => {
     try {
         const topic = String(req.body?.topic || '').trim();
         const count = Math.max(1, Math.min(3, Number.parseInt(req.body?.count, 10) || 3));
-        const accountId = Number(req.body?.accountId);
-        const publishingEnabled = process.env.SOCIAL_PUBLISHING_ENABLED === 'true';
-        const autonomousOwner = String(req.portalUser.email || '').toLowerCase() === String(process.env.SUPPORT_EMAIL || '').toLowerCase();
-        const autoPublish = req.body?.autoPublish === true && publishingEnabled && autonomousOwner;
-        const account = Number.isSafeInteger(accountId) && accountId > 0
-            ? await get(`SELECT id, platform FROM portal_social_accounts WHERE id = ? AND user_id = ? AND status = 'active'`, accountId, req.portalUser.id)
-            : null;
+        const accountId = Number(req.body?.accountId) || null;
+        const account = accountId ? await get(`SELECT id, platform FROM portal_social_accounts WHERE id = ? AND user_id = ? AND status = 'active'`, accountId, req.portalUser.id) : null;
         if (accountId && !account) return res.status(400).json({ error: 'Das gewählte aktive Social-Konto wurde nicht gefunden.' });
         const plan = videoSeries.planSeries(topic, count);
-        const userDirectory = path.join(socialMediaRoot, String(req.portalUser.id), 'series');
-        const created = [];
+        const autoPublish = req.body?.autoPublish === true
+            && process.env.SOCIAL_PUBLISHING_ENABLED === 'true'
+            && String(req.portalUser.email || '').toLowerCase() === String(process.env.SUPPORT_EMAIL || '').toLowerCase();
         const now = Date.now();
-        for (const episode of plan) {
-            const mediaId = crypto.randomUUID();
-            const clipId = crypto.randomUUID();
-            const filename = `${String(topic).replace(/[^a-zA-Z0-9äöüÄÖÜß-]+/g, '-').slice(0, 40) || 'naturvitale-serie'}-folge-${episode.episode}.mp4`;
-            const filePath = path.join(userDirectory, `${clipId}.mp4`);
-            const rendered = await videoSeries.renderEpisode(episode, filePath);
-            await transaction(async tx => {
-                await tx.run(`INSERT INTO portal_social_media(id, user_id, file_path, filename, media_type, bytes, rights_confirmed_at, created_at)
-                    VALUES (?, ?, ?, ?, 'video/mp4', ?, ?, ?)`, mediaId, req.portalUser.id, filePath, filename, rendered.bytes, now, now);
-                await tx.run(`INSERT INTO portal_social_clips(id, media_id, user_id, file_path, format, start_seconds, duration_seconds, status, progress, bytes, public_token, public_token_expires_at, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, '9:16', 0, 60, 'ready', 100, ?, ?, ?, ?, ?)`, clipId, mediaId, req.portalUser.id, filePath, rendered.bytes,
-                    crypto.randomBytes(24).toString('base64url'), now + socialMediaRetentionDays * 86400000, now, now);
-                if (account) {
-                    await tx.run(`INSERT INTO portal_social_posts(user_id, account_id, clip_id, title, content, status, approved_at, created_at, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, req.portalUser.id, account.id, clipId, episode.title, episode.caption,
-                        autoPublish ? 'approved' : 'draft', autoPublish ? now : null, now, now);
-                }
-            });
-            created.push({ episode: episode.episode, title: episode.title, durationSeconds: 60, clipId, mediaId, downloadUrl: `/api/social/clips/${clipId}/download`, caption: episode.caption, postCreated: Boolean(account) });
-        }
-        await auditAccountEvent(req.portalUser.id, 'social_video_series.created', { topic: topic.slice(0, 160), episodes: created.length, accountId: account?.id || null, autoPublish }, req);
-        if (autoPublish && account) setImmediate(publishDueSocialPosts);
-        res.status(201).json({ topic, autoPublish, episodes: created.map(episode => ({ ...episode, publishMode: account ? (autoPublish ? 'approved' : 'draft') : 'none' })) });
+        const output = { topic, count, accountId: account?.id || null, autoPublish, completed: 0, plan };
+        const result = await run(`INSERT INTO portal_studio_productions(user_id, kind, title, status, brief, output_json, created_at, updated_at)
+            VALUES (?, 'series', ?, 'producing', ?, ?, ?, ?)`, req.portalUser.id, `1-Minuten-Serie: ${topic}`.slice(0, 160), topic, JSON.stringify(output), now, now);
+        setImmediate(() => { void renderVideoSeriesProduction(Number(result.lastID)); });
+        res.status(202).json({ jobId: Number(result.lastID), status: 'producing', episodeCount: plan.length, autoPublish });
     } catch (error) {
-        if (error.message?.includes('ffmpeg')) return res.status(503).json({ error: 'Serverseitiges Video-Rendering ist derzeit nicht verfügbar.' });
         if (error.message?.includes('Serienthema')) return res.status(400).json({ error: error.message });
         next(error);
     }
+});
+
+app.get('/api/social/series/:jobId', requireUser, async (req, res, next) => {
+    try {
+        const jobId = Number(req.params.jobId);
+        const row = await get(`SELECT id, status, title, output_json AS outputJson, created_at AS createdAt, updated_at AS updatedAt
+            FROM portal_studio_productions WHERE id = ? AND user_id = ? AND kind = 'series'`, jobId, req.portalUser.id);
+        if (!row) return res.status(404).json({ error: 'Serienauftrag wurde nicht gefunden.' });
+        res.json({ ...row, output: JSON.parse(row.outputJson || '{}') });
+    } catch (error) { next(error); }
 });
 
 app.post('/api/social/media/upload', requireUser, express.raw({ type: ['video/mp4', 'video/webm', 'video/quicktime'], limit: '150mb' }), async (req, res, next) => {
@@ -9904,7 +9943,7 @@ db.exec(schema, error => {
         await cleanupExpiredData();
     })().then(() => {
         const socialTimer = setInterval(() => {
-            Promise.all([processSocialClipQueue(), publishDueSocialPosts()]).catch(error => console.error('[Social] Automatik fehlgeschlagen:', error.message));
+            Promise.all([processSocialClipQueue(), publishDueSocialPosts(), processVideoSeriesQueue()]).catch(error => console.error('[Social] Automatik fehlgeschlagen:', error.message));
         }, 30_000);
         socialTimer.unref();
         const cleanupTimer = setInterval(() => {
