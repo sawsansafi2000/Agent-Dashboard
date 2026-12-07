@@ -4125,7 +4125,7 @@ const userWorkspaceRoot = path.join(path.dirname(databasePath), 'user-workspaces
 fs.mkdirSync(socialMediaRoot, { recursive: true });
 fs.mkdirSync(userWorkspaceRoot, { recursive: true, mode: 0o700 });
 
-app.post('/api/social/series', requireUser, express.json({ limit: '16kb' }), rateLimit('video-series-user', 3, 24 * 60 * 60 * 1000, req => String(req.portalUser.id)), async (req, res, next) => {
+app.post('/api/social/series', requireUser, express.json({ limit: '16kb' }), rateLimit('video-series-user', 6, 24 * 60 * 60 * 1000, req => String(req.portalUser.id)), async (req, res, next) => {
     try {
         const topic = String(req.body?.topic || '').trim();
         const count = Math.max(1, Math.min(3, Number.parseInt(req.body?.count, 10) || 3));
