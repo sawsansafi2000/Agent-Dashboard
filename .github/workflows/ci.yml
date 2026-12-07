@@ -50,6 +50,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Deploy trusted main revision
+              env:
+          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
+          STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_WEBHOOK_SECRET }}
+          STRIPE_PRODUCT_CATALOG: ${{ secrets.STRIPE_PRODUCT_CATALOG }}
         run: |
           set -euo pipefail
           docker builder prune --all --force
@@ -67,6 +71,9 @@ jobs:
             --mount type=bind,src=/opt/agent-dashboard/.env,dst=/host.env,readonly \
             --entrypoint cat nv-agenten:latest /host.env > "$env_file"
           chmod 600 "$env_file"
+                    sed -i '/^STRIPE_SECRET_KEY=/d; /^STRIPE_WEBHOOK_SECRET=/d; /^STRIPE_PRODUCT_CATALOG=/d' "$env_file"
+          printf 'STRIPE_SECRET_KEY=%s\nSTRIPE_WEBHOOK_SECRET=%s\nSTRIPE_PRODUCT_CATALOG=%s\n' \
+            "$STRIPE_SECRET_KEY" "$STRIPE_WEBHOOK_SECRET" "$STRIPE_PRODUCT_CATALOG" >> "$env_file"
           deploy_compose=$(mktemp)
           trap 'rm -f "$env_file" "$deploy_compose"' EXIT
           sed "s|      - \\.env|      - $env_file|" /opt/agent-dashboard/compose.yaml > "$deploy_compose"
