@@ -36,6 +36,26 @@ test('Meta OAuth uses platform-specific scopes', () => {
     assert.match(instagram.searchParams.get('scope'), /instagram_basic/);
 });
 
+test('Facebook post metrics normalize live engagement data', async () => {
+    const oldFetch = global.fetch;
+    process.env.SOCIAL_TOKEN_ENCRYPTION_KEY = 'ef'.repeat(32);
+    global.fetch = async url => {
+        assert.match(String(url), /fields=created_time/);
+        return new Response(JSON.stringify({
+            permalink_url: 'https://facebook.com/example',
+            likes: { summary: { total_count: 4 } },
+            comments: { summary: { total_count: 2 } },
+            shares: { count: 1 },
+        }), { status: 200 });
+    };
+    try {
+        const tokens = { accessToken: 'token', refreshToken: null, expiresAt: Date.now() + 60_000, providerAccountId: 'page' };
+        const result = await social.getPostMetrics({ platform: 'facebook', expires_at: tokens.expiresAt, token_ciphertext: social.encryptTokens(tokens) }, 'post_1');
+        assert.deepEqual({ likes: result.likes, comments: result.comments, shares: result.shares }, { likes: 4, comments: 2, shares: 1 });
+        assert.equal(result.providerUrl, 'https://facebook.com/example');
+    } finally { global.fetch = oldFetch; }
+});
+
 test('provider tokens are encrypted and round-trip with an explicit key', () => {
     process.env.SOCIAL_TOKEN_ENCRYPTION_KEY = 'ab'.repeat(32);
     const encrypted = social.encryptTokens({ accessToken: 'secret', refreshToken: 'refresh', expiresAt: 123 });

@@ -8088,7 +8088,7 @@ app.get('/api/social/overview', requireUser, async (req, res, next) => {
         const media = await all(`SELECT id, filename, media_type AS mediaType, bytes, created_at AS createdAt FROM portal_social_media WHERE user_id = ? ORDER BY created_at DESC LIMIT 50`, req.portalUser.id);
         const mediaUsage = await get(`SELECT COALESCE(SUM(bytes), 0) AS bytes FROM portal_social_media WHERE user_id = ?`, req.portalUser.id);
         const clips = await all(`SELECT id, media_id AS mediaId, format, start_seconds AS startSeconds, duration_seconds AS durationSeconds, status, progress, error, bytes, created_at AS createdAt FROM portal_social_clips WHERE user_id = ? ORDER BY created_at DESC LIMIT 50`, req.portalUser.id);
-        const posts = await all(`SELECT p.id, p.account_id AS accountId, a.platform, a.label AS accountLabel, p.clip_id AS clipId, p.title, p.content, p.status, p.scheduled_at AS scheduledAt, p.provider_url AS providerUrl, p.error, p.created_at AS createdAt FROM portal_social_posts p JOIN portal_social_accounts a ON a.id = p.account_id WHERE p.user_id = ? ORDER BY p.created_at DESC LIMIT 100`, req.portalUser.id);
+        const posts = await all(`SELECT p.id, p.account_id AS accountId, p.provider_post_id AS providerPostId, a.platform, a.label AS accountLabel, p.clip_id AS clipId, p.title, p.content, p.status, p.scheduled_at AS scheduledAt, p.provider_url AS providerUrl, p.error, p.created_at AS createdAt FROM portal_social_posts p JOIN portal_social_accounts a ON a.id = p.account_id WHERE p.user_id = ? ORDER BY p.created_at DESC LIMIT 100`, req.portalUser.id);
         const health = [];
         for (const account of accounts) {
             try {
@@ -8099,6 +8099,19 @@ app.get('/api/social/overview', requireUser, async (req, res, next) => {
             } catch (error) {
                 await run(`UPDATE portal_social_accounts SET status = 'blocked', updated_at = ? WHERE id = ?`, Date.now(), account.id);
                 account.status = 'blocked'; health.push({ accountId: account.id, platform: account.platform, healthy: false, error: error.message.slice(0, 500) });
+            }
+        }
+        const metricsByAccount = new Map();
+        for (const post of posts.filter(item => item.status === 'published' && item.providerPostId).slice(0, 10)) {
+            try {
+                if (!metricsByAccount.has(post.accountId)) {
+                    const fullAccount = await get(`SELECT * FROM portal_social_accounts WHERE id = ? AND user_id = ?`, post.accountId, req.portalUser.id);
+                    if (fullAccount) metricsByAccount.set(post.accountId, fullAccount);
+                }
+                const fullAccount = metricsByAccount.get(post.accountId);
+                post.metrics = fullAccount ? await socialAutomation.getPostMetrics(fullAccount, post.providerPostId) : null;
+            } catch (error) {
+                post.metricsError = error.message.slice(0, 300);
             }
         }
         res.json({ accounts, accountHealth: health, media, mediaUsage: { bytes: Number(mediaUsage?.bytes || 0), limitBytes: socialMediaMaxBytesPerUser, retentionDays: socialMediaRetentionDays }, clips, posts, providers: [...socialAutomation.platforms].map(platform => ({ platform, label: socialAutomation.providerConfiguration(platform)?.label, configured: Boolean(socialAutomation.providerConfiguration(platform)?.configured) })) });

@@ -138,6 +138,27 @@ async function checkAccount(account) {
     return { healthy: Boolean(profile), providerAccountId: profile?.id || profile?.open_id || tokens.providerAccountId, label: profile?.name || profile?.username || profile?.display_name || profile?.snippet?.title || tokens.label, tokens };
 }
 
+async function getPostMetrics(account, providerPostId) {
+    if (!providerPostId) return null;
+    const tokens = await refreshTokens(account);
+    if (account.platform === 'facebook') {
+        const url = new URL(`https://graph.facebook.com/v23.0/${encodeURIComponent(providerPostId)}`);
+        url.search = new URLSearchParams({
+            fields: 'created_time,permalink_url,likes.summary(true),comments.summary(true),shares',
+            access_token: tokens.accessToken,
+        }).toString();
+        const result = await requestJson(url.toString());
+        return {
+            likes: Number(result.likes?.summary?.total_count || 0),
+            comments: Number(result.comments?.summary?.total_count || 0),
+            shares: Number(result.shares?.count || 0),
+            providerUrl: result.permalink_url || null,
+            collectedAt: Date.now(),
+        };
+    }
+    return null;
+}
+
 async function publishPost(account, post, mediaUrl, mediaBuffer) {
     const tokens = await refreshTokens(account);
     const headers = { authorization: `Bearer ${tokens.accessToken}` };
@@ -223,4 +244,4 @@ async function renderClip(sourcePath, outputPath, segment, format = '9:16') {
     await runFfmpeg(['-y', '-ss', String(segment.start), '-i', sourcePath, '-t', String(segment.duration), '-vf', `${crop},setsar=1`, '-af', 'loudnorm=I=-14:TP=-1.5:LRA=11', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', outputPath]);
 }
 
-module.exports = { platforms, providerConfiguration, oauthStart, exchangeCode, encryptTokens, decryptTokens, refreshTokens, checkAccount, publishPost, clipSegments, analyzeClipSegments, renderClip };
+module.exports = { platforms, providerConfiguration, oauthStart, exchangeCode, encryptTokens, decryptTokens, refreshTokens, checkAccount, getPostMetrics, publishPost, clipSegments, analyzeClipSegments, renderClip };
