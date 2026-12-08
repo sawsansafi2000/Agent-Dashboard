@@ -11,6 +11,7 @@ test('demand compiler clusters semantically related unmet needs', () => {
     ]);
     assert.equal(clusters.length, 1);
     assert.equal(clusters[0].signalCount, 2);
+    assert.ok(clusters[0].clusterKey.includes('finance|deutschland|'));
     assert.equal(clusters[0].verifiedReservationMinor, 9900);
     assert.ok(clusters[0].opportunityScore > 0);
 });

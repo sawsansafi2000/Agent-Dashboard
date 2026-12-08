@@ -90,7 +90,8 @@ const PORTAL_CAMPAIGN_HISTORY_FILTER_MIGRATION_VERSION = 28;
 const PORTAL_ECONOMIC_EXCHANGE_MIGRATION_VERSION = 29;
 const PORTAL_DEMAND_COMPILER_MIGRATION_VERSION = 30;
 const PORTAL_GLOBAL_DEMAND_MIGRATION_VERSION = 31;
-const PORTAL_BUSINESS_SCHEMA_VERSION = PORTAL_GLOBAL_DEMAND_MIGRATION_VERSION;
+const PORTAL_DEMAND_RESERVATION_MIGRATION_VERSION = 32;
+const PORTAL_BUSINESS_SCHEMA_VERSION = PORTAL_DEMAND_RESERVATION_MIGRATION_VERSION;
 const PORTAL_PLAYBOOK_MAX_OPERATIONS_PER_RUN = 12;
 const PORTAL_PLAYBOOK_OPERATION_TYPES = new Set([
     'create_mission',
@@ -4156,6 +4157,35 @@ app.use((req, res, next) => {
     next();
 });
 
+async function processGlobalDemandReservation(event) {
+    if (event.type === 'charge.refunded') {
+        const paymentIntentId = stripeObjectId(event.data.object?.payment_intent);
+        if (!paymentIntentId) return null;
+        const reservation = await get(`SELECT id FROM portal_global_demand_reservations WHERE stripe_payment_intent_id = ?`, paymentIntentId);
+        if (!reservation) return null;
+        await run(`UPDATE portal_global_demand_reservations SET status = 'refunded', refunded_at = ?, stripe_event_id = ?, updated_at = ? WHERE id = ?`, Date.now(), event.id, Date.now(), reservation.id);
+        await compileGlobalDemand();
+        return { fulfillmentStatus: 'demand_reservation_refunded', reservationId: reservation.id };
+    }
+    if (!['checkout.session.completed', 'checkout.session.async_payment_succeeded'].includes(event.type)) return null;
+    const session = event.data.object;
+    if (session.metadata?.kind !== 'global_demand_reservation') return null;
+    if (session.payment_status !== 'paid' || session.currency !== 'eur' || session.amount_total !== 100 || session.mode !== 'payment') {
+        throw new Error('Demand-Reservierung stimmt nicht mit Betrag, Modus oder Währung überein.');
+    }
+    const result = await transaction(async tx => {
+        const existing = await tx.get(`SELECT id, status FROM portal_global_demand_reservations WHERE checkout_session_id = ?`, session.id);
+        if (!existing) throw new Error('Demand-Reservierung wurde nicht angelegt.');
+        if (existing.status === 'paid') return { duplicate: true };
+        await tx.run(`UPDATE portal_global_demand_reservations
+            SET status = 'paid', stripe_payment_intent_id = ?, stripe_event_id = ?, paid_at = ?, updated_at = ?
+            WHERE id = ?`, stripeObjectId(session.payment_intent), event.id, Date.now(), Date.now(), existing.id);
+        return { duplicate: false, reservationId: existing.id };
+    });
+    await compileGlobalDemand();
+    return { ...result, fulfillmentStatus: 'demand_reserved' };
+}
+
 app.post('/api/portal/stripe-webhook', express.raw({ type: 'application/json', limit: '1mb' }), async (req, res, next) => {
     const webhookSecret = portalStripeWebhookSecret();
     if (!stripe || !/^whsec_[A-Za-z0-9]+$/.test(webhookSecret || '')) {
@@ -4186,7 +4216,8 @@ app.post('/api/portal/stripe-webhook', express.raw({ type: 'application/json', l
         return;
     }
     try {
-        const result = await processStripeEvent(event);
+        const reservation = await processGlobalDemandReservation(event);
+        const result = reservation || await processStripeEvent(event);
         res.json({ received: true, ...result });
     } catch (error) {
         next(error);
@@ -4245,6 +4276,21 @@ async function renderVideoSeriesProduction(productionId) {
         console.error('[Video Series]', error.message);
     } finally {
         activeVideoSeriesJobs.delete(productionId);
+    }
+}
+
+async function processDueDemandReservationRefunds() {
+    if (!stripe) return;
+    const due = await all(`SELECT id, stripe_payment_intent_id AS paymentIntentId
+        FROM portal_global_demand_reservations
+        WHERE status = 'paid' AND refund_due_at <= ? AND stripe_payment_intent_id IS NOT NULL LIMIT 25`, Date.now());
+    for (const reservation of due) {
+        try {
+            await stripe.refunds.create({ payment_intent: reservation.paymentIntentId, reason: 'requested_by_customer' });
+        } catch (error) {
+            await run(`UPDATE portal_global_demand_reservations SET updated_at = ? WHERE id = ?`, Date.now(), reservation.id);
+            console.error('[Demand Reservation Refund]', reservation.id, error.message);
+        }
     }
 }
 
@@ -8251,13 +8297,17 @@ async function compileGlobalDemand() {
         await tx.run('DELETE FROM portal_global_demand_clusters');
         for (const cluster of compiled) {
             const now = Date.now();
+            const reservation = await tx.get(`SELECT COALESCE(SUM(amount_minor), 0) AS amount
+                FROM portal_global_demand_reservations WHERE cluster_key = ? AND status = 'paid'`, cluster.clusterKey);
+            const verifiedReservationMinor = cluster.verifiedReservationMinor + Number(reservation?.amount || 0);
             await tx.run(`INSERT INTO portal_global_demand_clusters
                 (title, description, category, target_market, currency, signal_count, willingness_to_pay_minor,
-                 verified_reservation_minor, opportunity_score, status, source_signal_ids_json, compiled_at, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                 verified_reservation_minor, opportunity_score, status, cluster_key, source_signal_ids_json, compiled_at, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 cluster.title, cluster.description, cluster.category, cluster.targetMarket, cluster.currency,
-                cluster.signalCount, cluster.willingnessToPayMinor, cluster.verifiedReservationMinor, cluster.opportunityScore,
-                cluster.status, JSON.stringify(cluster.signalIds), now, now, now);
+                cluster.signalCount, cluster.willingnessToPayMinor, verifiedReservationMinor,
+                cluster.opportunityScore, verifiedReservationMinor > 0 ? 'validation_candidate' : cluster.status,
+                cluster.clusterKey, JSON.stringify(cluster.signalIds), now, now, now);
         }
     });
     return compiled;
@@ -8295,13 +8345,63 @@ app.post('/api/public/demand/signals', rateLimit('global-demand-ip', 20, 60 * 60
 
 app.get('/api/public/demand/opportunities', rateLimit('global-demand-read', 120, 15 * 60 * 1000, clientIp), async (_req, res, next) => {
     try {
-        const rows = await all(`SELECT id, title, description, category, target_market AS targetMarket, currency,
+        const rows = await all(`SELECT id, cluster_key AS clusterKey, title, description, category, target_market AS targetMarket, currency,
                 signal_count AS signalCount, willingness_to_pay_minor AS willingnessToPayMinor,
                 verified_reservation_minor AS verifiedReservationMinor, opportunity_score AS opportunityScore,
                 status, compiled_at AS compiledAt
              FROM portal_global_demand_clusters ORDER BY opportunity_score DESC, signal_count DESC, compiled_at DESC LIMIT 50`);
         res.set('Cache-Control', 'public, max-age=60').json({ opportunities: rows, disclaimer: 'Aggregierte Bedarfssignale sind Hypothesen und keine Nachfrage- oder Gewinngarantie.' });
     } catch (error) { next(error); }
+});
+
+app.post('/api/public/demand/reservations', rateLimit('global-demand-reservation-ip', 10, 60 * 60 * 1000, clientIp), async (req, res, next) => {
+    try {
+        if (!stripe) return res.status(503).json({ error: 'Stripe-Reservierungen sind derzeit nicht verfügbar.' });
+        if (req.body?.consent !== true || req.body?.refundPolicyAccepted !== true) return res.status(400).json({ error: 'Einwilligung und Refund-Regel müssen ausdrücklich bestätigt werden.' });
+        const clusterId = Number(req.body?.clusterId);
+        const cluster = await get(`SELECT * FROM portal_global_demand_clusters WHERE id = ?`, clusterId);
+        if (!cluster || !cluster.cluster_key) return res.status(404).json({ error: 'Opportunity-Cluster wurde nicht gefunden.' });
+        const email = String(req.body?.email || '').trim().toLowerCase();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) return res.status(400).json({ error: 'Für die Reservierungsbestätigung ist eine gültige E-Mail erforderlich.' });
+        const baseUrl = getPublicBaseUrl();
+        const reservationToken = crypto.randomUUID();
+        const session = await stripe.checkout.sessions.create({
+            mode: 'payment',
+            customer_email: email,
+            payment_method_types: ['card'],
+            line_items: [{
+                quantity: 1,
+                price_data: {
+                    currency: String(cluster.currency || 'EUR').toLowerCase(),
+                    unit_amount: 100,
+                    product_data: {
+                        name: `Demand-Validierung: ${cluster.title}`.slice(0, 120),
+                        description: 'Rückerstattbare 1-EUR-Reservierung für eine mögliche Opportunity-Validierung. Kein Produkt und kein Investmentvertrag.',
+                    },
+                },
+            }],
+            success_url: `${baseUrl}/opportunities?reservation=success&session_id={CHECKOUT_SESSION_ID}`,
+            cancel_url: `${baseUrl}/opportunities?reservation=cancelled`,
+            metadata: {
+                kind: 'global_demand_reservation',
+                clusterKey: cluster.cluster_key,
+                clusterId: String(cluster.id),
+                reservationToken,
+            },
+            payment_intent_data: { metadata: { kind: 'global_demand_reservation', clusterKey: cluster.cluster_key, reservationToken } },
+            expires_at: Math.floor(Date.now() / 1000) + 60 * 60,
+        });
+        await run(`INSERT INTO portal_global_demand_reservations
+            (cluster_key, cluster_title, currency, amount_minor, email_hash, checkout_session_id, stripe_payment_intent_id,
+             reservation_token, status, refund_due_at, created_at, updated_at)
+            VALUES (?, ?, ?, 100, ?, ?, NULL, ?, 'pending', ?, ?, ?)`,
+            cluster.cluster_key, cluster.title, String(cluster.currency || 'EUR').toUpperCase(), hashValue(email), session.id,
+            reservationToken, Date.now() + 90 * 86400000, Date.now(), Date.now());
+        res.status(201).json({ success: true, checkoutUrl: session.url, reservationToken });
+    } catch (error) {
+        console.error('[Demand Reservation] Checkout fehlgeschlagen:', error.message);
+        res.status(502).json({ error: 'Die Reservierung konnte gerade nicht vorbereitet werden.' });
+    }
 });
 
 app.post('/api/public/demand/recompile', async (req, res, next) => {
@@ -8916,7 +9016,7 @@ function termsContent() {
     <h2>4. Inhalte und Rechte</h2><p>Nutzer sind dafür verantwortlich, erforderliche Rechte, Einwilligungen und gesetzliche Grundlagen für Texte, Bilder, Audio-, Video- und Personendaten zu besitzen. Verboten sind insbesondere rechtswidrige, verletzende, irreführende, diskriminierende oder gefährliche Inhalte, Spam, Malware, Umgehung von Plattformregeln und unautorisierte Personenabbildungen oder Nachahmungen.</p>
     <h2>5. Social-Media-Verbindungen und Veröffentlichungen</h2><p>Die Verbindung erfolgt ausschließlich über die offiziellen OAuth-Verfahren der jeweiligen Plattform. Nutzer müssen Umfang und Berechtigungen selbst bestätigen. NaturVitale ruft keine Drittanbieter-Passwörter, MFA-Codes oder CAPTCHA-Lösungen ab. Eine Veröffentlichung findet nur statt, wenn die Funktion konfiguriert, berechtigt und durch eine aktive Nutzerfreigabe vorgesehen ist. Plattformlimits, Prüfungen, technische Fehler oder Sperrungen können Veröffentlichungen verhindern. NaturVitale kontrolliert Entscheidungen und Verfügbarkeit externer Plattformen nicht.</p>
     <h2>6. TikTok-Integration</h2><p>TikTok-Funktionen sind erst nach Freigabe der Entwickleranwendung und Zustimmung des Kontoinhabers verfügbar. Verarbeitet werden nur die im angezeigten OAuth-Dialog genannten Berechtigungen, etwa grundlegende Profilinformationen, Video-Upload als Entwurf oder direkte Veröffentlichung. Nutzer dürfen ausschließlich Inhalte veröffentlichen, für die sie alle Rechte besitzen, und müssen die TikTok-Regeln einhalten. Berechtigungen können in TikTok oder im NaturVitale-Konto getrennt und widerrufen werden.</p>
-    <h2>7. Zahlungen und Umsatz</h2><p>Bezahlte Leistungen und Umsatzbeteiligungen richten sich nach den jeweils unmittelbar vor Abschluss angezeigten Preisen und Vertragsdetails. Rechnerisch ausgewiesene Markt-, Umsatz- oder Venture-Prognosen sind keine Garantie. Gesetzliche Widerrufs-, Gewährleistungs- und Verbraucherschutzrechte bleiben unberührt.</p>
+    <h2>7. Zahlungen, Reservierungen und Umsatz</h2><p>Bezahlte Leistungen und Umsatzbeteiligungen richten sich nach den jeweils unmittelbar vor Abschluss angezeigten Preisen und Vertragsdetails. Rechnerisch ausgewiesene Markt-, Umsatz- oder Venture-Prognosen sind keine Garantie. Eine Opportunity-Reservierung von 1 EUR dient ausschließlich der verifizierten Nachfrageprüfung; sie ist kein Investment, keine Beteiligung, kein Produktkauf und kein Venture-Vertrag. Wird die zugehörige Opportunity nicht innerhalb von 90 Tagen in einen genehmigten Validierungs- oder Entwicklungsprozess überführt, wird der vollständige Reservierungsbetrag automatisch an das ursprüngliche Zahlungsmittel zurückerstattet. Gesetzliche Widerrufs-, Gewährleistungs- und Verbraucherschutzrechte bleiben unberührt; weitergehende individuelle Rechte werden dadurch nicht eingeschränkt.</p>
     <h2>8. Verfügbarkeit und Änderungen</h2><p>Wir bemühen uns um sichere und verfügbare Abläufe. Wartung, Sicherheitsmaßnahmen, höhere Gewalt, Infrastruktur- oder Anbieterfehler können Dienste vorübergehend beeinträchtigen. Funktionen können angepasst werden, wenn Rechtslage, Sicherheit oder Plattformvorgaben dies erfordern. Über wesentliche vertragsrelevante Änderungen wird angemessen informiert.</p>
     <h2>9. Kündigung, Sperrung und Löschung</h2><p>Konto und Verknüpfungen können jederzeit beendet werden. Bei schwerem oder wiederholtem Missbrauch, Sicherheitsgefahren oder Rechtsverstößen dürfen wir betroffene Funktionen sperren. Gesetzlich aufzubewahrende Daten werden nicht vorzeitig gelöscht. Sicherungen verfallen nach ihrem vorgesehenen Rotationszeitraum.</p>
     <h2>10. Haftung</h2><p>Für Vorsatz und grobe Fahrlässigkeit sowie bei Verletzung von Leben, Körper oder Gesundheit haften wir nach den gesetzlichen Vorschriften. Bei einfacher Fahrlässigkeit haften wir nur bei Verletzung wesentlicher Vertragspflichten und begrenzt auf den vertragstypisch vorhersehbaren Schaden. Gesetzlich zwingende Haftung, insbesondere nach dem Produkthaftungsrecht, bleibt unberührt.</p>
@@ -8945,7 +9045,7 @@ app.post('/api/support', rateLimit('support-ip', 5, 60 * 60 * 1000, clientIp), a
 });
 app.get('/status', (_req, res) => res.send(legalPage('Systemstatus', `<p>Aktueller Portalstatus: <strong id="system-status">wird geprüft …</strong></p><ul id="system-capabilities"></ul><p>Die Anzeige prüft technische Konfigurationen. Sie ersetzt keine externe Leistungs- oder Rechtsprüfung.</p><script>fetch('/api/public-status').then(r=>r.json()).then(data=>{document.querySelector('#system-status').textContent=data.status==='operational'?'Betriebsbereit':'Eingeschränkt';document.querySelector('#system-capabilities').innerHTML=Object.entries(data.capabilities||{}).map(([key,value])=>'<li>'+key+': '+(value?'konfiguriert':'nicht vollständig konfiguriert')+'</li>').join('')}).catch(()=>document.querySelector('#system-status').textContent='nicht erreichbar')</script>`)));
 app.get('/opportunities', (_req, res) => {
-    res.send(`<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Opportunity Genesis · NaturVitale</title><meta name="description" content="Melde anonym ein ungelöstes Problem. NaturVitale bündelt ähnliche Signale zu überprüfbaren Marktchancen."><style>body{margin:0;background:#07120d;color:#eef5ef;font:16px system-ui}.wrap{max-width:1050px;margin:auto;padding:32px 20px}.hero{display:grid;grid-template-columns:1.1fr .9fr;gap:24px;align-items:start}.card{padding:20px;border:1px solid #294336;border-radius:14px;background:#0d1d15}input,textarea,select,button{box-sizing:border-box;width:100%;margin:7px 0 14px;padding:11px;border:1px solid #395644;border-radius:8px;background:#102319;color:#eef5ef;font:inherit}button{background:#a7efbd;color:#102017;font-weight:700;cursor:pointer}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}.muted{color:#aac0b2}.score{color:#a7efbd;font-weight:800}.notice{padding:10px;border-left:4px solid #a7efbd}.consent{display:flex;gap:8px;align-items:flex-start}.consent input{width:auto}.small{font-size:13px}.honeypot{position:absolute;left:-9999px}@media(max-width:800px){.hero{grid-template-columns:1fr}}</style></head><body><main class="wrap"><p><a style="color:#a7efbd" href="/">← NaturVitale</a></p><div class="hero"><section><p>DEMAND COMPILER · OPPORTUNITY GENESIS</p><h1>Welches Problem braucht einen Markt?</h1><p>Beschreibe ein echtes, ungelöstes Problem. NaturVitale bündelt ähnliche Signale anonym zu Chancen-Clustern. Erst verifizierte Nachfrage kann eine Venture-Entscheidung begründen.</p><p class="muted">Keine Namen, Kontaktdaten oder Kundendaten eingeben. Dieses Formular erzeugt weder Vertrag noch Zahlung.</p></section><form id="form" class="card"><input class="honeypot" name="website" tabindex="-1" autocomplete="off"><label>Unerfülltes Problem<input id="title" minlength="5" maxlength="160" required></label><label>Konkreter Kontext<textarea id="description" minlength="20" maxlength="2000" required rows="4"></textarea></label><label>Kategorie<input id="category" minlength="2" maxlength="80" required placeholder="z. B. finance, health, education"></label><label>Land / Markt<input id="market" value="Deutschland" required maxlength="120"></label><label>Monatliche Zahlungsbereitschaft in EUR<input id="willingness" type="number" min="0" step="0.01" required value="49"></label><label>Dringlichkeit<select id="urgency"><option value="1">1 gering</option><option value="2">2</option><option value="3" selected>3 mittel</option><option value="4">4</option><option value="5">5 akut</option></select></label><label class="consent"><input id="consent" type="checkbox" required><span>Ich stimme der anonymen, öffentlichen Auswertung und Bündelung dieses Problems zu. Keine personenbezogenen Daten.</span></label><button>Problem anonym melden</button><div id="notice" class="notice" role="status"></div></form></div><section><h2>Aktuell gebündelte Chancen</h2><div id="clusters" class="grid"></div><p class="small muted">Signale sind Hypothesen. Verifizierte Kaufabsicht, Wirtschaftlichkeit, Kosten, Risiken und menschliche Freigaben sind erforderlich, bevor daraus ein Venture oder eine Investition werden kann.</p></section></main><script>const e=s=>document.querySelector(s);async function load(){const r=await fetch('/api/public/demand/opportunities');const d=await r.json();e('#clusters').innerHTML=d.opportunities.map(x=>'<article class="card"><div class="score">'+x.opportunityScore+'/100 · '+x.status+'</div><h3></h3><p class="muted"></p><p></p></article>').join('')||'<p>Noch keine aggregierten Chancen.</p>';[...e('#clusters').querySelectorAll('article')].forEach((a,i)=>{const x=d.opportunities[i];a.querySelector('h3').textContent=x.title;a.querySelectorAll('p')[0].textContent=x.category+' · '+x.targetMarket+' · '+x.signalCount+' Signale';a.querySelectorAll('p')[1].textContent=x.description})}e('#form').onsubmit=async ev=>{ev.preventDefault();e('#notice').textContent='Wird anonym erfasst …';try{const r=await fetch('/api/public/demand/signals',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({title:e('#title').value,description:e('#description').value,category:e('#category').value,targetMarket:e('#market').value,willingnessToPayMinor:Math.round(Number(e('#willingness').value)*100),urgency:Number(e('#urgency').value),consent:e('#consent').checked,website:e('input[name=website]').value})});const d=await r.json();if(!r.ok)throw new Error(d.error);e('#notice').textContent='Signal anonym erfasst. Danke – es wird mit ähnlichen Problemen verglichen.';ev.currentTarget.reset();await load()}catch(x){e('#notice').textContent=x.message}};load()</script></body></html>`);
+    res.send(`<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Opportunity Genesis · NaturVitale</title><meta name="description" content="Melde anonym ein ungelöstes Problem. NaturVitale bündelt ähnliche Signale zu überprüfbaren Marktchancen."><style>body{margin:0;background:#07120d;color:#eef5ef;font:16px system-ui}.wrap{max-width:1050px;margin:auto;padding:32px 20px}.hero{display:grid;grid-template-columns:1.1fr .9fr;gap:24px;align-items:start}.card{padding:20px;border:1px solid #294336;border-radius:14px;background:#0d1d15}input,textarea,select,button{box-sizing:border-box;width:100%;margin:7px 0 14px;padding:11px;border:1px solid #395644;border-radius:8px;background:#102319;color:#eef5ef;font:inherit}button{background:#a7efbd;color:#102017;font-weight:700;cursor:pointer}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}.muted{color:#aac0b2}.score{color:#a7efbd;font-weight:800}.notice{padding:10px;border-left:4px solid #a7efbd}.consent{display:flex;gap:8px;align-items:flex-start}.consent input{width:auto}.small{font-size:13px}.honeypot{position:absolute;left:-9999px}@media(max-width:800px){.hero{grid-template-columns:1fr}}</style></head><body><main class="wrap"><p><a style="color:#a7efbd" href="/">← NaturVitale</a></p><div class="hero"><section><p>DEMAND COMPILER · OPPORTUNITY GENESIS</p><h1>Welches Problem braucht einen Markt?</h1><p>Beschreibe ein echtes, ungelöstes Problem. NaturVitale bündelt ähnliche Signale anonym zu Chancen-Clustern. Erst verifizierte Nachfrage kann eine Venture-Entscheidung begründen.</p><p class="muted">Keine Namen, Kontaktdaten oder Kundendaten eingeben. Dieses Formular erzeugt weder Vertrag noch Zahlung.</p></section><form id="form" class="card"><input class="honeypot" name="website" tabindex="-1" autocomplete="off"><label>Unerfülltes Problem<input id="title" minlength="5" maxlength="160" required></label><label>Konkreter Kontext<textarea id="description" minlength="20" maxlength="2000" required rows="4"></textarea></label><label>Kategorie<input id="category" minlength="2" maxlength="80" required placeholder="z. B. finance, health, education"></label><label>Land / Markt<input id="market" value="Deutschland" required maxlength="120"></label><label>Monatliche Zahlungsbereitschaft in EUR<input id="willingness" type="number" min="0" step="0.01" required value="49"></label><label>Dringlichkeit<select id="urgency"><option value="1">1 gering</option><option value="2">2</option><option value="3" selected>3 mittel</option><option value="4">4</option><option value="5">5 akut</option></select></label><label class="consent"><input id="consent" type="checkbox" required><span>Ich stimme der anonymen, öffentlichen Auswertung und Bündelung dieses Problems zu. Keine personenbezogenen Daten.</span></label><button>Problem anonym melden</button><div id="notice" class="notice" role="status"></div></form></div><section><h2>Aktuell gebündelte Chancen</h2><div id="clusters" class="grid"></div><p class="small muted">Signale sind Hypothesen. Verifizierte Kaufabsicht, Wirtschaftlichkeit, Kosten, Risiken und menschliche Freigaben sind erforderlich, bevor daraus ein Venture oder eine Investition werden kann.</p></section></main><script>const e=s=>document.querySelector(s);async function load(){const r=await fetch('/api/public/demand/opportunities');const d=await r.json();e('#clusters').innerHTML=d.opportunities.map(x=>'<article class="card"><div class="score">'+x.opportunityScore+'/100 · '+x.status+'</div><h3></h3><p class="muted"></p><p></p><label>E-Mail für Reservierungsbestätigung<input type="email" data-reservation-email="'+x.id+'"></label><label class="consent"><input type="checkbox" data-reservation-terms="'+x.id+'"><span class="small">Ich zahle 1 € zur verifizierten Nachfrageprüfung. Nichtanlage oder Nichtstart wird binnen 90 Tagen erstattet; dies ist kein Investmentvertrag.</span></label><button type="button" data-reserve="'+x.id+'">1 € Nachfrage verifizieren</button></article>').join('')||'<p>Noch keine aggregierten Chancen.</p>';[...e('#clusters').querySelectorAll('article')].forEach((a,i)=>{const x=d.opportunities[i];a.querySelector('h3').textContent=x.title;a.querySelectorAll('p')[0].textContent=x.category+' · '+x.targetMarket+' · '+x.signalCount+' Signale';a.querySelectorAll('p')[1].textContent=x.description}) ; document.querySelectorAll('[data-reserve]').forEach(b=>b.onclick=async()=>{const id=Number(b.dataset.reserve),email=document.querySelector('[data-reservation-email="'+id+'"]').value,accepted=document.querySelector('[data-reservation-terms="'+id+'"]').checked;try{const r=await fetch('/api/public/demand/reservations',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({clusterId:id,email,consent:true,refundPolicyAccepted:accepted})});const x=await r.json();if(!r.ok)throw new Error(x.error);location.assign(x.checkoutUrl)}catch(err){alert(err.message)}})}e('#form').onsubmit=async ev=>{ev.preventDefault();e('#notice').textContent='Wird anonym erfasst …';try{const r=await fetch('/api/public/demand/signals',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({title:e('#title').value,description:e('#description').value,category:e('#category').value,targetMarket:e('#market').value,willingnessToPayMinor:Math.round(Number(e('#willingness').value)*100),urgency:Number(e('#urgency').value),consent:e('#consent').checked,website:e('input[name=website]').value})});const d=await r.json();if(!r.ok)throw new Error(d.error);e('#notice').textContent='Signal anonym erfasst. Danke – es wird mit ähnlichen Problemen verglichen.';ev.currentTarget.reset();await load()}catch(x){e('#notice').textContent=x.message}};load()</script></body></html>`);
 });
 
 app.get(['/login', '/register', '/verify-email', '/reset-password', '/'], (_req, res) => {
@@ -10395,8 +10495,37 @@ db.exec(schema, error => {
                 await tx.run('CREATE INDEX IF NOT EXISTS portal_global_demand_clusters_score ON portal_global_demand_clusters(opportunity_score DESC, signal_count DESC)');
                 await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', PORTAL_GLOBAL_DEMAND_MIGRATION_VERSION, Date.now());
             }
+            if (!versions.has(PORTAL_DEMAND_RESERVATION_MIGRATION_VERSION)) {
+                const clusterColumns = await tx.all('PRAGMA table_info(portal_global_demand_clusters)');
+                if (!clusterColumns.some(column => column.name === 'cluster_key')) {
+                    await tx.run("ALTER TABLE portal_global_demand_clusters ADD COLUMN cluster_key TEXT NOT NULL DEFAULT ''");
+                }
+                await tx.run('CREATE INDEX IF NOT EXISTS portal_global_demand_clusters_key ON portal_global_demand_clusters(cluster_key)');
+                await tx.run(`CREATE TABLE IF NOT EXISTS portal_global_demand_reservations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    cluster_key TEXT NOT NULL,
+                    cluster_title TEXT NOT NULL,
+                    currency TEXT NOT NULL CHECK(length(currency) = 3),
+                    amount_minor INTEGER NOT NULL CHECK(amount_minor > 0),
+                    email_hash TEXT NOT NULL,
+                    checkout_session_id TEXT NOT NULL UNIQUE,
+                    stripe_payment_intent_id TEXT UNIQUE,
+                    stripe_event_id TEXT,
+                    reservation_token TEXT NOT NULL UNIQUE,
+                    status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'paid', 'refunded', 'converted', 'expired')),
+                    refund_due_at INTEGER NOT NULL,
+                    paid_at INTEGER,
+                    refunded_at INTEGER,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                )`);
+                await tx.run('CREATE INDEX IF NOT EXISTS portal_global_demand_reservations_due ON portal_global_demand_reservations(status, refund_due_at)');
+                await tx.run('CREATE INDEX IF NOT EXISTS portal_global_demand_reservations_cluster ON portal_global_demand_reservations(cluster_key, status)');
+                await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', PORTAL_DEMAND_RESERVATION_MIGRATION_VERSION, Date.now());
+            }
         });
         await cleanupExpiredData();
+        await compileGlobalDemand();
     })().then(() => {
         const socialTimer = setInterval(() => {
             Promise.all([processSocialClipQueue(), publishDueSocialPosts(), processVideoSeriesQueue()]).catch(error => console.error('[Social] Automatik fehlgeschlagen:', error.message));
@@ -10412,6 +10541,7 @@ db.exec(schema, error => {
             Promise.all([
                 runAutonomousPlanner(),
                 compileGlobalDemand(),
+                processDueDemandReservationRefunds(),
             ]).catch(error => {
                 console.error('[Portal] Autonomie-Planlauf fehlgeschlagen:', error.message);
             });
