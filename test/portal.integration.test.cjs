@@ -216,7 +216,10 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(migration.version, 32);
         const home = await fetch(baseUrl);
         assert.equal(home.status, 200);
-        assert.match(await home.text(), /Konto erstellen/);
+        const homeText = await home.text();
+        assert.match(homeText, /Vom Problem zur geprüften Geschäftsidee/);
+        assert.match(homeText, /4,99 € pro Monat/);
+        assert.match(homeText, /70 %/);
         assert.equal(home.headers.get('x-frame-options'), 'DENY');
         assert.match(home.headers.get('content-security-policy'), /frame-ancestors 'none'/);
         assert.match(home.headers.get('set-cookie'), /nv_portal_csrf=/);
@@ -368,7 +371,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(dashboard.status, 200);
         const dashboardHtml = await dashboard.text();
         assert.match(dashboardHtml, /Workflow-Vorlagen/);
-        assert.match(dashboardHtml, /Unified Agent Dashboard/);
+        assert.match(dashboardHtml, /Economic Opportunity Workspace/);
         assert.match(dashboardHtml, /data-studio-module="workspace"/);
         assert.match(dashboardHtml, /workspace-project-form/);
         assert.match(dashboardHtml, /workspace-editor/);
