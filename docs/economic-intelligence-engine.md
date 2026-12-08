@@ -25,7 +25,7 @@ Diese Spezifikation verspricht keine Gewinne und erlaubt keine ungenehmigten Fin
 | Integrationen | verschlüsselte Connections, Event Ledger, Richtlinien, Outbound Actions | Nutzbar für weitere Evidenzquellen |
 | Governance | Freigaben, Policies, Emergency Stop, Playbooks, Allowlist | Wesentliche Sicherheitsbasis |
 | Optimierung | Playbook-Runs, Alerts und Empfehlungen | Erste Lernbasis, aber ohne belastbares Kausalmodell |
-| Revenue | Venture-Revenue, 30/70-Anteil, Stripe-Abos | Berechnung vorhanden; automatische Auszahlung und Connect-Abwicklung bewusst deaktiviert |
+| Revenue | Venture-Revenue, 30/70-Anteil, Stripe-Abos | Berechnung vorhanden; Connect-Onboarding und Settlement sind implementiert, Live-Modus bleibt bis zur externen Konto-/Compliance-Freigabe gesperrt |
 | Nutzerstart | First-Income-Blueprint und 14-Tage-Plan | Guter geführter Einstieg, noch nicht an Echt-Ergebnisentscheidungen gekoppelt |
 
 ### Neu festgelegt: Phase 0 – Closed Economic Exchange
@@ -288,6 +288,8 @@ Append-only Historie für Freigaben, Verbrauch, Sperren, Rückzahlungen und Anpa
 ### Migration 38 – Revenue Infrastructure
 
 Nur nach Rechts-, KYC-, Stripe-Connect- und Testfreigabe aktivieren:
+
+Technische Umsetzung im aktuellen Stand: Express Connect Onboarding, Status-Refresh, 30/70-Settlement-Vorbereitung, Einzelnutzerfreigabe und getrennte Admin-Ausführung sind implementiert. `PORTAL_STRIPE_CONNECT_MODE=disabled` ist der sichere Produktionsstandard. `sandbox` erlaubt Tests ohne echtes Geld; `live` ist technisch vorhanden, bleibt aber nur nach vollständiger Stripe-, KYC/KYB-, Steuer- und rechtlicher Freigabe zulässig.
 
 #### `portal_connect_accounts`
 

@@ -91,7 +91,9 @@ const PORTAL_ECONOMIC_EXCHANGE_MIGRATION_VERSION = 29;
 const PORTAL_DEMAND_COMPILER_MIGRATION_VERSION = 30;
 const PORTAL_GLOBAL_DEMAND_MIGRATION_VERSION = 31;
 const PORTAL_DEMAND_RESERVATION_MIGRATION_VERSION = 32;
-const PORTAL_BUSINESS_SCHEMA_VERSION = PORTAL_DEMAND_RESERVATION_MIGRATION_VERSION;
+const PORTAL_STRIPE_CONNECT_MIGRATION_VERSION = 33;
+const PORTAL_BUSINESS_SCHEMA_VERSION = PORTAL_STRIPE_CONNECT_MIGRATION_VERSION;
+const PORTAL_CONNECT_PLATFORM_SHARE_BPS = 3000;
 const PORTAL_PLAYBOOK_MAX_OPERATIONS_PER_RUN = 12;
 const PORTAL_PLAYBOOK_OPERATION_TYPES = new Set([
     'create_mission',
@@ -206,9 +208,12 @@ const portalBusinessIndustryTemplates = Object.freeze({
 const marketBenchmarkUrl = process.env.PORTAL_MARKET_DATA_URL?.trim() || '';
 const marketBenchmarkToken = process.env.PORTAL_MARKET_DATA_TOKEN?.trim() || '';
 const taxProfiles = parseTaxProfiles(process.env.PORTAL_TAX_PROFILES_JSON || '[]');
-if (process.env.PORTAL_STRIPE_CONNECT_ENABLED === 'true') {
-    throw new Error('Stripe Connect ist noch nicht freigabefähig; Onboarding und Zahlungsflüsse sind deaktiviert.');
+const portalStripeConnectMode = String(process.env.PORTAL_STRIPE_CONNECT_MODE || 'disabled').toLowerCase();
+if (process.env.PORTAL_STRIPE_CONNECT_ENABLED === 'true' && !['sandbox', 'live'].includes(portalStripeConnectMode)) {
+    throw new Error('PORTAL_STRIPE_CONNECT_MODE muss sandbox oder live sein, wenn Stripe Connect aktiviert ist.');
 }
+const portalStripeConnectEnabled = process.env.PORTAL_STRIPE_CONNECT_ENABLED === 'true';
+const portalStripeConnectLive = portalStripeConnectEnabled && portalStripeConnectMode === 'live';
 if (marketBenchmarkUrl) {
     const url = new URL(marketBenchmarkUrl);
     if (!['https:', ...(process.env.NODE_ENV === 'test' ? ['http:'] : [])].includes(url.protocol)
@@ -4232,12 +4237,21 @@ app.post('/api/portal/stripe-webhook', express.raw({ type: 'application/json', l
         'invoice.paid',
         'invoice.payment_failed',
         'charge.refunded',
+        'account.updated',
     ]);
     if (!supportedEvents.has(event.type)) {
         res.json({ received: true });
         return;
     }
     try {
+        if (event.type === 'account.updated') {
+            const remote = event.data.object;
+            const status = remote.charges_enabled && remote.payouts_enabled && remote.details_submitted
+                ? 'enabled' : remote.requirements?.disabled_reason ? 'restricted' : 'pending';
+            await run(`UPDATE portal_connect_accounts SET country = ?, currency = ?, status = ?, charges_enabled = ?, payouts_enabled = ?, details_submitted = ?, updated_at = ? WHERE stripe_account_id = ?`,
+                remote.country, remote.default_currency || 'eur', status, Number(Boolean(remote.charges_enabled)), Number(Boolean(remote.payouts_enabled)), Number(Boolean(remote.details_submitted)), Date.now(), remote.id);
+            return res.json({ received: true, connectStatus: status });
+        }
         const reservation = await processGlobalDemandReservation(event);
         const result = reservation || await processStripeEvent(event);
         res.json({ received: true, ...result });
@@ -7981,12 +7995,157 @@ app.get('/api/billing/checkout-status', requireUser, async (req, res, next) => {
     }
 });
 
-app.get('/api/billing/connect-status', requireUser, (_req, res) => {
-    res.json({
-        enabled: false,
-        status: 'not_available',
-        message: 'Händler-Onboarding, Auszahlungen und Nutzerverkäufe sind bis zur technischen und rechtlichen Abnahme deaktiviert.',
-    });
+app.get('/api/billing/connect-status', requireUser, async (req, res, next) => {
+    try {
+        const account = await get(`SELECT id, stripe_account_id AS stripeAccountId, country, currency, status,
+                charges_enabled AS chargesEnabled, payouts_enabled AS payoutsEnabled,
+                details_submitted AS detailsSubmitted, created_at AS createdAt, updated_at AS updatedAt
+             FROM portal_connect_accounts WHERE user_id = ?`, req.portalUser.id);
+        res.json({
+            enabled: portalStripeConnectEnabled,
+            mode: portalStripeConnectMode,
+            live: portalStripeConnectLive,
+            status: account?.status || 'not_started',
+            account: account ? { ...account, chargesEnabled: Boolean(account.chargesEnabled), payoutsEnabled: Boolean(account.payoutsEnabled), detailsSubmitted: Boolean(account.detailsSubmitted) } : null,
+            message: portalStripeConnectLive
+                ? 'Stripe Connect Live ist aktiviert; Auszahlungen bleiben bis zur Kontofreigabe und zusätzlichen Admin-Freigabe gesperrt.'
+                : portalStripeConnectEnabled
+                    ? 'Stripe Connect Sandbox ist aktiv. Kein echtes Geld wird übertragen.'
+                    : 'Stripe Connect ist deaktiviert.',
+        });
+    } catch (error) { next(error); }
+});
+
+app.post('/api/billing/connect/start', requireUser, async (req, res, next) => {
+    if (!portalStripeConnectEnabled || !stripe) return res.status(409).json({ error: 'Stripe Connect ist nicht aktiviert.' });
+    try {
+        const country = String(req.body?.country || 'DE').trim().toUpperCase();
+        if (!/^[A-Z]{2}$/.test(country)) return res.status(400).json({ error: 'Ländercode ist ungültig.' });
+        let account = await get('SELECT * FROM portal_connect_accounts WHERE user_id = ?', req.portalUser.id);
+        if (!account) {
+            const created = await stripe.accounts.create({
+                type: 'express', country, capabilities: { card_payments: { requested: true }, transfers: { requested: true } },
+                metadata: { portalUserId: String(req.portalUser.id), portalEnvironment: portalStripeConnectMode },
+            });
+            const now = Date.now();
+            await run(`INSERT INTO portal_connect_accounts
+                (user_id, stripe_account_id, country, currency, status, charges_enabled, payouts_enabled, details_submitted, created_at, updated_at)
+                VALUES (?, ?, ?, ?, 'onboarding', ?, ?, ?, ?, ?)`, req.portalUser.id, created.id, country,
+                String(created.default_currency || 'eur').toLowerCase(), Number(Boolean(created.charges_enabled)),
+                Number(Boolean(created.payouts_enabled)), Number(Boolean(created.details_submitted)), now, now);
+            account = await get('SELECT * FROM portal_connect_accounts WHERE user_id = ?', req.portalUser.id);
+        }
+        const link = await stripe.accountLinks.create({
+            account: account.stripe_account_id,
+            refresh_url: `${getPublicBaseUrl()}/dashboard?module=account&connect=refresh`,
+            return_url: `${getPublicBaseUrl()}/dashboard?module=account&connect=return`,
+            type: 'account_onboarding',
+        });
+        res.json({ url: link.url, mode: portalStripeConnectMode });
+    } catch (error) {
+        console.error('[Stripe Connect Onboarding]', error.message);
+        res.status(502).json({ error: 'Stripe-Connect-Onboarding konnte nicht gestartet werden.' });
+    }
+});
+
+app.post('/api/billing/connect/reconcile-revenue/:revenueId', requireUser, async (req, res, next) => {
+    try {
+        const revenueId = Number(req.params.revenueId);
+        const result = await transaction(async tx => {
+            const account = await tx.get(`SELECT id, stripe_account_id, status, currency FROM portal_connect_accounts WHERE user_id = ?`, req.portalUser.id);
+            if (!account || account.status !== 'enabled') throw Object.assign(new Error('Stripe-Connect-Konto ist noch nicht auszahlungsfähig.'), { statusCode: 409 });
+            const revenue = await tx.get(`SELECT id, amount_cents, platform_share_cents, owner_share_cents, status
+                FROM portal_venture_revenue WHERE id = ? AND user_id = ?`, revenueId, req.portalUser.id);
+            if (!revenue || revenue.status !== 'verified') throw Object.assign(new Error('Nur extern verifizierter Venture-Umsatz kann abgerechnet werden.'), { statusCode: 409 });
+            const platformAmount = Math.round(revenue.amount_cents * PORTAL_CONNECT_PLATFORM_SHARE_BPS / 10000);
+            const ownerAmount = revenue.amount_cents - platformAmount;
+            if (ownerAmount !== revenue.owner_share_cents || platformAmount !== revenue.platform_share_cents) throw Object.assign(new Error('Gespeicherte 30/70-Anteile stimmen nicht mit der aktuellen Abrechnung überein.'), { statusCode: 409 });
+            const inserted = await tx.run(`INSERT INTO portal_connect_settlements
+                (user_id, connect_account_id, venture_revenue_id, gross_amount_minor, platform_amount_minor, owner_amount_minor,
+                 currency, status, live_mode, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'pending_approval', ?, ?, ?)`, req.portalUser.id, account.id, revenue.id,
+                revenue.amount_cents, platformAmount, ownerAmount, account.currency, Number(portalStripeConnectLive), Date.now(), Date.now());
+            await tx.run(`INSERT INTO portal_connect_settlement_events(settlement_id, event_type, actor, payload_json, created_at)
+                VALUES (?, 'settlement_created', ?, ?, ?)`, inserted.lastID, portalBusinessActor(req), JSON.stringify({ revenueId, mode: portalStripeConnectMode }), Date.now());
+            return tx.get('SELECT * FROM portal_connect_settlements WHERE id = ?', inserted.lastID);
+        });
+        res.status(201).json({ settlement: result });
+    } catch (error) {
+        if (error.code === 'SQLITE_CONSTRAINT') return res.status(409).json({ error: 'Für diesen verifizierten Umsatz besteht bereits eine Abrechnung.' });
+        if (error.statusCode) return res.status(error.statusCode).json({ error: error.message });
+        next(error);
+    }
+});
+
+app.get('/api/billing/connect/settlements', requireUser, async (req, res, next) => {
+    try {
+        const settlements = await all(`SELECT id, gross_amount_minor AS grossAmountMinor, platform_amount_minor AS platformAmountMinor,
+                owner_amount_minor AS ownerAmountMinor, currency, stripe_transfer_id AS stripeTransferId, status,
+                live_mode AS liveMode, approval_actor AS approvalActor, approved_at AS approvedAt, error_message AS errorMessage,
+                created_at AS createdAt, updated_at AS updatedAt
+             FROM portal_connect_settlements WHERE user_id = ? ORDER BY id DESC`, req.portalUser.id);
+        res.json({ settlements });
+    } catch (error) { next(error); }
+});
+
+app.post('/api/billing/connect/settlements/:id/execute', requireUser, async (req, res, next) => {
+    try {
+        if (!portalStripeConnectLive) return res.status(409).json({ error: 'Live-Auszahlungen sind deaktiviert.' });
+        if (req.body?.adminSecondFactor !== String(process.env.CONNECT_SETTLEMENT_ADMIN_APPROVAL || '')) {
+            return res.status(403).json({ error: 'Zweite Ausführungsfreigabe fehlt.' });
+        }
+        const settlementId = Number(req.params.id);
+        const settlement = await get(`SELECT s.*, a.stripe_account_id AS stripeAccountId, a.payouts_enabled AS payoutsEnabled
+            FROM portal_connect_settlements s JOIN portal_connect_accounts a ON a.id = s.connect_account_id
+            WHERE s.id = ? AND s.user_id = ?`, settlementId, req.portalUser.id);
+        if (!settlement || settlement.status !== 'approved' || !settlement.payoutsEnabled) return res.status(409).json({ error: 'Abrechnung ist nicht auszahlungsfähig.' });
+        await run(`UPDATE portal_connect_settlements SET status = 'transferring', updated_at = ? WHERE id = ? AND status = 'approved'`, Date.now(), settlementId);
+        try {
+            const transfer = await stripe.transfers.create({
+                amount: settlement.owner_amount_minor,
+                currency: settlement.currency,
+                destination: settlement.stripeAccountId,
+                description: `NaturVitale 70% Venture Settlement ${settlement.id}`,
+                metadata: { settlementId: String(settlement.id), ventureRevenueId: String(settlement.venture_revenue_id), share: 'owner_70_percent' },
+            });
+            await run(`UPDATE portal_connect_settlements SET stripe_transfer_id = ?, status = 'paid', updated_at = ? WHERE id = ?`, transfer.id, Date.now(), settlementId);
+            await run(`INSERT INTO portal_connect_settlement_events(settlement_id, event_type, actor, payload_json, created_at) VALUES (?, 'transfer_paid', ?, ?, ?)`, settlementId, 'admin-second-approval', JSON.stringify({ transferId: transfer.id }), Date.now());
+            res.json({ id: settlementId, status: 'paid', transferId: transfer.id });
+        } catch (error) {
+            await run(`UPDATE portal_connect_settlements SET status = 'failed', error_message = ?, updated_at = ? WHERE id = ?`, error.message.slice(0, 1000), Date.now(), settlementId);
+            throw error;
+        }
+    } catch (error) { next(error); }
+});
+
+app.post('/api/billing/connect/settlements/:id/approve', requireUser, async (req, res, next) => {
+    try {
+        if (!portalStripeConnectLive) return res.status(409).json({ error: 'Live-Auszahlungen sind erst nach vollständiger Stripe- und Rechtsfreigabe verfügbar.' });
+        const settlementId = Number(req.params.id);
+        const approvalPhrase = String(req.body?.approvalPhrase || '');
+        if (approvalPhrase !== 'LIVE-TRANSFER-70-30') return res.status(400).json({ error: 'Explizite Live-Transfer-Freigabe fehlt.' });
+        const settlement = await get(`SELECT s.*, a.stripe_account_id AS stripeAccountId
+            FROM portal_connect_settlements s JOIN portal_connect_accounts a ON a.id = s.connect_account_id
+            WHERE s.id = ? AND s.user_id = ?`, settlementId, req.portalUser.id);
+        if (!settlement || settlement.status !== 'pending_approval') return res.status(409).json({ error: 'Abrechnung ist nicht zur Freigabe verfügbar.' });
+        if (portalBusinessActor(req) !== 'portal-user') return res.status(403).json({ error: 'Auszahlung erfordert einen berechtigten Benutzerkontext.' });
+        await run(`UPDATE portal_connect_settlements SET status = 'approved', approval_actor = ?, approved_at = ?, updated_at = ? WHERE id = ?`, portalBusinessActor(req), Date.now(), Date.now(), settlementId);
+        res.status(202).json({ id: settlementId, status: 'approved', message: 'Abrechnung freigegeben. Eine separate Admin-Ausführung mit Zwei-Personen-Prüfung ist weiterhin erforderlich.' });
+    } catch (error) { next(error); }
+});
+
+app.post('/api/billing/connect/refresh', requireUser, async (req, res, next) => {
+    try {
+        const account = await get('SELECT * FROM portal_connect_accounts WHERE user_id = ?', req.portalUser.id);
+        if (!account) return res.status(404).json({ error: 'Stripe-Connect-Konto wurde noch nicht gestartet.' });
+        const remote = await stripe.accounts.retrieve(account.stripe_account_id);
+        const status = remote.charges_enabled && remote.payouts_enabled && remote.details_submitted
+            ? 'enabled' : remote.requirements?.disabled_reason ? 'restricted' : 'pending';
+        await run(`UPDATE portal_connect_accounts SET country = ?, currency = ?, status = ?, charges_enabled = ?, payouts_enabled = ?, details_submitted = ?, updated_at = ? WHERE id = ?`,
+            remote.country || account.country, remote.default_currency || account.currency, status,
+            Number(Boolean(remote.charges_enabled)), Number(Boolean(remote.payouts_enabled)), Number(Boolean(remote.details_submitted)), Date.now(), account.id);
+        res.json({ status, chargesEnabled: Boolean(remote.charges_enabled), payoutsEnabled: Boolean(remote.payouts_enabled), detailsSubmitted: Boolean(remote.details_submitted), currentlyDue: remote.requirements?.currently_due || [] });
+    } catch (error) { next(error); }
 });
 
 app.get('/api/code-agent/tasks', requireUser, async (req, res, next) => {
@@ -10552,6 +10711,36 @@ db.exec(schema, error => {
                 await tx.run('CREATE INDEX IF NOT EXISTS portal_global_demand_reservations_due ON portal_global_demand_reservations(status, refund_due_at)');
                 await tx.run('CREATE INDEX IF NOT EXISTS portal_global_demand_reservations_cluster ON portal_global_demand_reservations(cluster_key, status)');
                 await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', PORTAL_DEMAND_RESERVATION_MIGRATION_VERSION, Date.now());
+            }
+            if (!versions.has(PORTAL_STRIPE_CONNECT_MIGRATION_VERSION)) {
+                await tx.run(`CREATE TABLE IF NOT EXISTS portal_connect_settlements (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+                    connect_account_id INTEGER NOT NULL REFERENCES portal_connect_accounts(id) ON DELETE RESTRICT,
+                    venture_revenue_id INTEGER NOT NULL UNIQUE REFERENCES portal_venture_revenue(id) ON DELETE RESTRICT,
+                    gross_amount_minor INTEGER NOT NULL CHECK(gross_amount_minor > 0),
+                    platform_amount_minor INTEGER NOT NULL CHECK(platform_amount_minor >= 0),
+                    owner_amount_minor INTEGER NOT NULL CHECK(owner_amount_minor >= 0),
+                    currency TEXT NOT NULL CHECK(length(currency) = 3),
+                    stripe_transfer_id TEXT UNIQUE,
+                    status TEXT NOT NULL DEFAULT 'pending_approval' CHECK(status IN ('pending_approval', 'approved', 'transferring', 'paid', 'failed', 'reversed', 'cancelled')),
+                    live_mode INTEGER NOT NULL CHECK(live_mode IN (0, 1)),
+                    approval_actor TEXT,
+                    approved_at INTEGER,
+                    error_message TEXT,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                )`);
+                await tx.run('CREATE INDEX IF NOT EXISTS portal_connect_settlements_scope ON portal_connect_settlements(user_id, status, created_at DESC)');
+                await tx.run(`CREATE TABLE IF NOT EXISTS portal_connect_settlement_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    settlement_id INTEGER NOT NULL REFERENCES portal_connect_settlements(id) ON DELETE CASCADE,
+                    event_type TEXT NOT NULL,
+                    actor TEXT NOT NULL,
+                    payload_json TEXT NOT NULL DEFAULT '{}',
+                    created_at INTEGER NOT NULL
+                )`);
+                await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', PORTAL_STRIPE_CONNECT_MIGRATION_VERSION, Date.now());
             }
         });
         await cleanupExpiredData();
