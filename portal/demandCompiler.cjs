@@ -64,6 +64,7 @@ function compileDemand(signals) {
             + Math.min(10, averageIntent > 0 ? 10 : 0),
         ));
         return {
+            clusterKey: `${String(cluster.category).toLowerCase()}|${String(cluster.targetMarket).toLowerCase()}|${tokens(`${cluster.title} ${cluster.description}`).sort().slice(0, 18).join('-')}`.slice(0, 240),
             title: cluster.title,
             description: cluster.description,
             category: cluster.category,

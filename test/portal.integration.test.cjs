@@ -19,14 +19,27 @@ async function unusedPort() {
     return port;
 }
 
-function getDatabaseRow(databasePath, sql) {
+function getDatabaseRow(databasePath, sql, params = []) {
     const database = new sqlite3.Database(databasePath, sqlite3.OPEN_READONLY);
     return new Promise((resolve, reject) => {
-        database.get(sql, [], (error, row) => {
+        database.get(sql, params, (error, row) => {
             database.close(closeError => {
                 if (error) reject(error);
                 else if (closeError) reject(closeError);
                 else resolve(row);
+            });
+        });
+    });
+}
+
+function runDatabase(databasePath, sql, params = []) {
+    const database = new sqlite3.Database(databasePath);
+    return new Promise((resolve, reject) => {
+        database.run(sql, params, function onRun(error) {
+            database.close(closeError => {
+                if (error) reject(error);
+                else if (closeError) reject(closeError);
+                else resolve({ changes: this.changes, lastID: this.lastID });
             });
         });
     });
@@ -200,7 +213,7 @@ test('public portal generates local templates and fulfills paid workflow access 
     try {
         await waitForHealth();
         const migration = await getDatabaseRow(databasePath, 'SELECT MAX(version) AS version FROM portal_schema_migrations');
-        assert.equal(migration.version, 31);
+        assert.equal(migration.version, 32);
         const home = await fetch(baseUrl);
         assert.equal(home.status, 200);
         assert.match(await home.text(), /Konto erstellen/);
@@ -221,12 +234,14 @@ test('public portal generates local templates and fulfills paid workflow access 
         const imprint = await fetch(`${baseUrl}/imprint`);
         assert.match(await imprint.text(), /Verbraucherstreitbeilegung/);
         const terms = await fetch(`${baseUrl}/terms`);
-        assert.match(await terms.text(), /TikTok-Integration/);
+        const termsText = await terms.text();
+        assert.match(termsText, /TikTok-Integration/);
+        assert.match(termsText, /Opportunity-Reservierung von 1 EUR/);
         const publicStatus = await fetch(`${baseUrl}/api/public-status`);
         assert.equal(publicStatus.status, 200);
         const publicStatusData = await publicStatus.json();
         assert.equal(publicStatusData.status, 'operational');
-        assert.equal(publicStatusData.schemaVersion, 31);
+        assert.equal(publicStatusData.schemaVersion, 32);
         assert.equal(publicStatusData.capabilities.portal, true);
         const support = await fetch(`${baseUrl}/api/support`, {
             method: 'POST',
@@ -244,7 +259,9 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(publicDemand.status, 201);
         const publicOpportunities = await fetch(`${baseUrl}/api/public/demand/opportunities`);
         assert.equal(publicOpportunities.status, 200);
-        assert.ok((await publicOpportunities.json()).opportunities.length >= 1);
+        const publicOpportunityData = await publicOpportunities.json();
+        assert.ok(publicOpportunityData.opportunities.length >= 1);
+        assert.ok(publicOpportunityData.opportunities[0].clusterKey);
         const opportunitiesPage = await fetch(`${baseUrl}/opportunities`);
         assert.equal(opportunitiesPage.status, 200);
         assert.match(await opportunitiesPage.text(), /Demand Compiler|DEMAND COMPILER/);
@@ -1001,7 +1018,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         );
         assert.equal(integrationHealth.status, 200);
         const integrationHealthPayload = await integrationHealth.json();
-        assert.equal(integrationHealthPayload.schemaMigrationVersion, 31);
+        assert.equal(integrationHealthPayload.schemaMigrationVersion, 32);
         assert.equal(integrationHealthPayload.conversions.verifiedOutcomeCount >= 1, true);
         assert.equal(integrationHealthPayload.events7d.some(item => item.status === 'duplicate'), true);
         const outboundWithoutConsent = await fetch(
@@ -1159,7 +1176,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         );
         assert.equal(playbookAnalytics.status, 200);
         const playbookAnalyticsPayload = await playbookAnalytics.json();
-        assert.equal(playbookAnalyticsPayload.schemaMigrationVersion, 31);
+        assert.equal(playbookAnalyticsPayload.schemaMigrationVersion, 32);
         assert.equal(playbookAnalyticsPayload.summary.totalRuns >= 2, true);
         const inboundOutcomePayload = {
             tenantId: businessTenantId,
@@ -1380,6 +1397,41 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal((await fulfillment.json()).fulfillmentStatus, 'fulfilled');
         const duplicateFulfillment = await sendWebhook();
         assert.equal((await duplicateFulfillment.json()).duplicate, true);
+
+        const reservationSessionId = 'cs_test_demand_reservation_1';
+        const reservationToken = 'reservation_test_token_1';
+        await runDatabase(databasePath, `INSERT INTO portal_global_demand_reservations
+            (cluster_key, cluster_title, currency, amount_minor, email_hash, checkout_session_id, stripe_payment_intent_id,
+             reservation_token, status, refund_due_at, created_at, updated_at)
+            VALUES (?, ?, 'EUR', 100, ?, ?, NULL, ?, 'pending', ?, ?, ?)`,
+            [publicOpportunityData.opportunities[0].clusterKey, publicOpportunityData.opportunities[0].title,
+                'hashed-email', reservationSessionId, reservationToken, Date.now() + 90 * 86400000, Date.now(), Date.now()]);
+        const reservationPayload = JSON.stringify({
+            id: 'evt_demand_reservation_1',
+            type: 'checkout.session.completed',
+            data: { object: {
+                id: reservationSessionId,
+                mode: 'payment',
+                payment_status: 'paid',
+                currency: 'eur',
+                amount_total: 100,
+                payment_intent: 'pi_demand_reservation_1',
+                metadata: { kind: 'global_demand_reservation', clusterKey: publicOpportunityData.opportunities[0].clusterKey },
+            } },
+        });
+        const reservationTimestamp = Math.floor(Date.now() / 1000);
+        const reservationSignature = `t=${reservationTimestamp},v1=${createHmac('sha256', 'whsec_portaltestsecret')
+            .update(`${reservationTimestamp}.${reservationPayload}`).digest('hex')}`;
+        const reservationWebhook = await fetch(webhookUrl, {
+            method: 'POST', headers: { 'content-type': 'application/json', 'stripe-signature': reservationSignature }, body: reservationPayload,
+        });
+        assert.equal(reservationWebhook.status, 200);
+        assert.equal((await reservationWebhook.json()).fulfillmentStatus, 'demand_reserved');
+        const storedReservation = await getDatabaseRow(databasePath,
+            'SELECT status, stripe_payment_intent_id AS paymentIntentId FROM portal_global_demand_reservations WHERE checkout_session_id = ?',
+            [reservationSessionId]);
+        assert.equal(storedReservation.status, 'paid');
+        assert.equal(storedReservation.paymentIntentId, 'pi_demand_reservation_1');
 
         const publicCheckoutPayload = JSON.stringify({
             id: 'evt_public_checkout_pending',
