@@ -200,7 +200,7 @@ test('public portal generates local templates and fulfills paid workflow access 
     try {
         await waitForHealth();
         const migration = await getDatabaseRow(databasePath, 'SELECT MAX(version) AS version FROM portal_schema_migrations');
-        assert.equal(migration.version, 29);
+        assert.equal(migration.version, 30);
         const home = await fetch(baseUrl);
         assert.equal(home.status, 200);
         assert.match(await home.text(), /Konto erstellen/);
@@ -226,7 +226,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(publicStatus.status, 200);
         const publicStatusData = await publicStatus.json();
         assert.equal(publicStatusData.status, 'operational');
-        assert.equal(publicStatusData.schemaVersion, 29);
+        assert.equal(publicStatusData.schemaVersion, 30);
         assert.equal(publicStatusData.capabilities.portal, true);
         const support = await fetch(`${baseUrl}/api/support`, {
             method: 'POST',
@@ -538,6 +538,16 @@ test('public portal generates local templates and fulfills paid workflow access 
         const exchange = await (await fetch(`${baseUrl}/api/economic-exchange`, { headers: { cookie: firstCookie } })).json();
         assert.equal(exchange.listings.length, 2);
         assert.ok(exchange.matches.some(match => match.score >= 35 && match.status === 'proposed'));
+        const demandSignal = await fetch(`${baseUrl}/api/demand-compiler/signals`, {
+            method: 'POST', headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({ title: 'Buchhaltung kostet kleine Teams täglich Zeit', description: 'Rechnungen und Belege müssen von kleinen Teams manuell abgeglichen werden und verursachen wiederkehrende Verzögerungen.', category: 'finance', targetMarket: 'Deutschland', willingnessToPayMinor: 4900, reservationMinor: 0, urgency: 5, verificationStatus: 'interviewed' }),
+        });
+        assert.equal(demandSignal.status, 201);
+        const compileDemand = await fetch(`${baseUrl}/api/demand-compiler/compile`, { method: 'POST', headers: { cookie: firstCookie, origin: baseUrl } });
+        assert.equal(compileDemand.status, 200);
+        const demandData = await compileDemand.json();
+        assert.equal(demandData.clusters.length, 1);
+        assert.equal(demandData.clusters[0].signalCount, 1);
         const codeTaskResponse = await fetch(`${baseUrl}/api/code-agent/tasks`, {
             method: 'POST',
             headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
@@ -980,7 +990,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         );
         assert.equal(integrationHealth.status, 200);
         const integrationHealthPayload = await integrationHealth.json();
-        assert.equal(integrationHealthPayload.schemaMigrationVersion, 29);
+        assert.equal(integrationHealthPayload.schemaMigrationVersion, 30);
         assert.equal(integrationHealthPayload.conversions.verifiedOutcomeCount >= 1, true);
         assert.equal(integrationHealthPayload.events7d.some(item => item.status === 'duplicate'), true);
         const outboundWithoutConsent = await fetch(
@@ -1138,7 +1148,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         );
         assert.equal(playbookAnalytics.status, 200);
         const playbookAnalyticsPayload = await playbookAnalytics.json();
-        assert.equal(playbookAnalyticsPayload.schemaMigrationVersion, 29);
+        assert.equal(playbookAnalyticsPayload.schemaMigrationVersion, 30);
         assert.equal(playbookAnalyticsPayload.summary.totalRuns >= 2, true);
         const inboundOutcomePayload = {
             tenantId: businessTenantId,

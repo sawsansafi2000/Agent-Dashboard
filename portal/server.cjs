@@ -15,6 +15,7 @@ const Stripe = require('stripe');
 const { getStripeProducts } = require('../src/stripeCatalog.cjs');
 const socialAutomation = require('./socialAutomation.cjs');
 const videoSeries = require('./videoSeries.cjs');
+const demandCompiler = require('./demandCompiler.cjs');
 const userWorkspace = require('./userWorkspace.cjs');
 const autonomyEngine = require('./autonomyEngine.cjs');
 const { parseLocalTaskCommand, executeLocalTaskCommand, LocalTaskInputError } = require('../src/localTaskExecutor.cjs');
@@ -87,7 +88,8 @@ const PORTAL_CAMPAIGN_METRICS_MIGRATION_VERSION = 26;
 const PORTAL_CAMPAIGN_BOT_FILTER_MIGRATION_VERSION = 27;
 const PORTAL_CAMPAIGN_HISTORY_FILTER_MIGRATION_VERSION = 28;
 const PORTAL_ECONOMIC_EXCHANGE_MIGRATION_VERSION = 29;
-const PORTAL_BUSINESS_SCHEMA_VERSION = PORTAL_ECONOMIC_EXCHANGE_MIGRATION_VERSION;
+const PORTAL_DEMAND_COMPILER_MIGRATION_VERSION = 30;
+const PORTAL_BUSINESS_SCHEMA_VERSION = PORTAL_DEMAND_COMPILER_MIGRATION_VERSION;
 const PORTAL_PLAYBOOK_MAX_OPERATIONS_PER_RUN = 12;
 const PORTAL_PLAYBOOK_OPERATION_TYPES = new Set([
     'create_mission',
@@ -8238,6 +8240,70 @@ function exchangeMatchScore(demand, capability) {
     return { score: Math.min(100, score), overlap, sameMarket, sameCategory };
 }
 
+app.get('/api/demand-compiler', requireUser, async (req, res, next) => {
+    try {
+        const signals = await all(`SELECT * FROM portal_demand_signals WHERE user_id = ? ORDER BY created_at DESC LIMIT 1000`, req.portalUser.id);
+        const compiled = demandCompiler.compileDemand(signals);
+        const clusters = await all(`SELECT id, title, category, target_market AS targetMarket, currency,
+                signal_count AS signalCount, willingness_to_pay_minor AS willingnessToPayMinor,
+                verified_reservation_minor AS verifiedReservationMinor, opportunity_score AS opportunityScore,
+                status, compiled_at AS compiledAt, created_at AS createdAt
+             FROM portal_demand_clusters WHERE user_id = ? ORDER BY opportunity_score DESC, updated_at DESC`, req.portalUser.id);
+        res.json({ signals: signals.map(signal => ({ ...signal, problemTitle: signal.problem_title, problemDescription: signal.problem_description, problem_title: undefined, problem_description: undefined })), compiled, clusters });
+    } catch (error) { next(error); }
+});
+
+app.post('/api/demand-compiler/signals', requireUser, async (req, res, next) => {
+    try {
+        const title = String(req.body?.title || '').trim();
+        const description = String(req.body?.description || '').trim();
+        const category = String(req.body?.category || '').trim().toLowerCase();
+        const targetMarket = String(req.body?.targetMarket || 'Deutschland').trim();
+        const currency = normalizePortalCurrency(req.body?.currency, 'EUR');
+        const willingnessMinor = parsePortalMinorAmount(req.body?.willingnessToPayMinor);
+        const reservationMinor = parsePortalMinorAmount(req.body?.reservationMinor);
+        const urgency = Number(req.body?.urgency);
+        const verificationStatus = String(req.body?.verificationStatus || 'self_reported');
+        if (title.length < 5 || title.length > 160 || description.length < 20 || description.length > 2000
+            || category.length < 2 || category.length > 80 || targetMarket.length < 2 || targetMarket.length > 120
+            || willingnessMinor === null || reservationMinor === null
+            || !Number.isInteger(urgency) || urgency < 1 || urgency > 5
+            || !['self_reported', 'interviewed', 'purchase_intent', 'verified'].includes(verificationStatus)) {
+            return res.status(400).json({ error: 'Demand-Signal enthält ungültige oder zu kurze Felder.' });
+        }
+        const fingerprint = hashValue(`${req.portalUser.id}|${category}|${targetMarket}|${demandCompiler.tokens(title + ' ' + description).slice(0, 20).sort().join(' ')}`);
+        const now = Date.now();
+        const result = await run(`INSERT OR IGNORE INTO portal_demand_signals
+            (user_id, problem_title, problem_description, category, target_market, currency, willingness_to_pay_minor,
+             reservation_minor, urgency, verification_status, evidence_reference, fingerprint_hash, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            req.portalUser.id, title, description, category, targetMarket, currency, willingnessMinor,
+            reservationMinor, urgency, verificationStatus, String(req.body?.evidenceReference || '').trim().slice(0, 300), fingerprint, now, now);
+        if (!result.changes) return res.status(409).json({ error: 'Ein gleiches Demand-Signal wurde bereits erfasst.' });
+        res.status(201).json({ signalId: Number(result.lastID), verificationStatus });
+    } catch (error) { next(error); }
+});
+
+app.post('/api/demand-compiler/compile', requireUser, async (req, res, next) => {
+    try {
+        const signals = await all(`SELECT * FROM portal_demand_signals WHERE user_id = ? ORDER BY created_at DESC LIMIT 1000`, req.portalUser.id);
+        const compiled = demandCompiler.compileDemand(signals);
+        await transaction(async tx => {
+            await tx.run('DELETE FROM portal_demand_clusters WHERE user_id = ?', req.portalUser.id);
+            for (const cluster of compiled) {
+                await tx.run(`INSERT INTO portal_demand_clusters
+                    (user_id, title, description, category, target_market, currency, signal_count, willingness_to_pay_minor,
+                     verified_reservation_minor, opportunity_score, status, source_signal_ids_json, compiled_at, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                    req.portalUser.id, cluster.title, cluster.description, cluster.category, cluster.targetMarket, cluster.currency,
+                    cluster.signalCount, cluster.willingnessToPayMinor, cluster.verifiedReservationMinor, cluster.opportunityScore,
+                    cluster.status, JSON.stringify(cluster.signalIds), Date.now(), Date.now(), Date.now());
+            }
+        });
+        res.json({ clusters: compiled });
+    } catch (error) { next(error); }
+});
+
 app.get('/api/economic-exchange', requireUser, async (req, res, next) => {
     try {
         const [listings, matches] = await Promise.all([
@@ -10170,6 +10236,47 @@ db.exec(schema, error => {
                 )`);
                 await tx.run('CREATE INDEX IF NOT EXISTS portal_economic_exchange_matches_owner ON portal_economic_exchange_matches(user_id, status, score DESC)');
                 await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', PORTAL_ECONOMIC_EXCHANGE_MIGRATION_VERSION, Date.now());
+            }
+            if (!versions.has(PORTAL_DEMAND_COMPILER_MIGRATION_VERSION)) {
+                await tx.run(`CREATE TABLE IF NOT EXISTS portal_demand_signals (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+                    problem_title TEXT NOT NULL,
+                    problem_description TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    target_market TEXT NOT NULL,
+                    currency TEXT NOT NULL CHECK(length(currency) = 3),
+                    willingness_to_pay_minor INTEGER NOT NULL CHECK(willingness_to_pay_minor >= 0),
+                    reservation_minor INTEGER NOT NULL DEFAULT 0 CHECK(reservation_minor >= 0),
+                    urgency INTEGER NOT NULL CHECK(urgency BETWEEN 1 AND 5),
+                    verification_status TEXT NOT NULL CHECK(verification_status IN ('self_reported', 'interviewed', 'purchase_intent', 'verified')),
+                    evidence_reference TEXT NOT NULL DEFAULT '',
+                    fingerprint_hash TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    UNIQUE(user_id, fingerprint_hash)
+                )`);
+                await tx.run('CREATE INDEX IF NOT EXISTS portal_demand_signals_owner ON portal_demand_signals(user_id, category, created_at DESC)');
+                await tx.run(`CREATE TABLE IF NOT EXISTS portal_demand_clusters (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+                    title TEXT NOT NULL,
+                    description TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    target_market TEXT NOT NULL,
+                    currency TEXT NOT NULL CHECK(length(currency) = 3),
+                    signal_count INTEGER NOT NULL CHECK(signal_count > 0),
+                    willingness_to_pay_minor INTEGER NOT NULL DEFAULT 0 CHECK(willingness_to_pay_minor >= 0),
+                    verified_reservation_minor INTEGER NOT NULL DEFAULT 0 CHECK(verified_reservation_minor >= 0),
+                    opportunity_score INTEGER NOT NULL CHECK(opportunity_score BETWEEN 0 AND 100),
+                    status TEXT NOT NULL CHECK(status IN ('early_signal', 'validation_candidate', 'investment_candidate')),
+                    source_signal_ids_json TEXT NOT NULL DEFAULT '[]',
+                    compiled_at INTEGER NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                )`);
+                await tx.run('CREATE INDEX IF NOT EXISTS portal_demand_clusters_owner ON portal_demand_clusters(user_id, opportunity_score DESC, updated_at DESC)');
+                await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', PORTAL_DEMAND_COMPILER_MIGRATION_VERSION, Date.now());
             }
         });
         await cleanupExpiredData();
