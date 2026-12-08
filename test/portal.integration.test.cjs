@@ -167,6 +167,9 @@ test('public portal generates local templates and fulfills paid workflow access 
             BUSINESS_OS_SECRET_KEY: '1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef',
             INTERNAL_AGENT_API_TOKEN: 'agent-internal-test-token-12345678901234567890',
             SOCIAL_PUBLISHING_ENABLED: 'true',
+            PORTAL_STRIPE_CONNECT_ENABLED: 'false',
+            PORTAL_STRIPE_CONNECT_MODE: 'disabled',
+            CONNECT_SETTLEMENT_ADMIN_APPROVAL: 'test-second-approval',
             PORTAL_MONTHLY_TOKEN_LIMIT: '1300',
             PORTAL_PREMIUM_MONTHLY_TOKEN_LIMIT: '5000',
             OPENAI_API_KEY: 'test-key',
@@ -213,7 +216,7 @@ test('public portal generates local templates and fulfills paid workflow access 
     try {
         await waitForHealth();
         const migration = await getDatabaseRow(databasePath, 'SELECT MAX(version) AS version FROM portal_schema_migrations');
-        assert.equal(migration.version, 32);
+        assert.equal(migration.version, 33);
         const home = await fetch(baseUrl);
         assert.equal(home.status, 200);
         const homeText = await home.text();
@@ -244,7 +247,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(publicStatus.status, 200);
         const publicStatusData = await publicStatus.json();
         assert.equal(publicStatusData.status, 'operational');
-        assert.equal(publicStatusData.schemaVersion, 32);
+        assert.equal(publicStatusData.schemaVersion, 33);
         assert.equal(publicStatusData.capabilities.portal, true);
         const support = await fetch(`${baseUrl}/api/support`, {
             method: 'POST',
@@ -1021,7 +1024,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         );
         assert.equal(integrationHealth.status, 200);
         const integrationHealthPayload = await integrationHealth.json();
-        assert.equal(integrationHealthPayload.schemaMigrationVersion, 32);
+        assert.equal(integrationHealthPayload.schemaMigrationVersion, 33);
         assert.equal(integrationHealthPayload.conversions.verifiedOutcomeCount >= 1, true);
         assert.equal(integrationHealthPayload.events7d.some(item => item.status === 'duplicate'), true);
         const outboundWithoutConsent = await fetch(
@@ -1179,7 +1182,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         );
         assert.equal(playbookAnalytics.status, 200);
         const playbookAnalyticsPayload = await playbookAnalytics.json();
-        assert.equal(playbookAnalyticsPayload.schemaMigrationVersion, 32);
+        assert.equal(playbookAnalyticsPayload.schemaMigrationVersion, 33);
         assert.equal(playbookAnalyticsPayload.summary.totalRuns >= 2, true);
         const inboundOutcomePayload = {
             tenantId: businessTenantId,
@@ -1362,6 +1365,15 @@ test('public portal generates local templates and fulfills paid workflow access 
         });
         assert.equal(lockedWorkflow.status, 403);
 
+        const connectDisabled = await fetch(`${baseUrl}/api/billing/connect-status`, { headers: { cookie: firstCookie } });
+        assert.equal(connectDisabled.status, 200);
+        const connectDisabledData = await connectDisabled.json();
+        assert.equal(connectDisabledData.enabled, false);
+        assert.equal(connectDisabledData.mode, 'disabled');
+        const connectStartDisabled = await fetch(`${baseUrl}/api/billing/connect/start`, {
+            method: 'POST', headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl }, body: JSON.stringify({ country: 'DE' }),
+        });
+        assert.equal(connectStartDisabled.status, 409);
         const catalog = await fetch(`${baseUrl}/api/products`);
         assert.equal(catalog.status, 200);
         const catalogData = await catalog.json();

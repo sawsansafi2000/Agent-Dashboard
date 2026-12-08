@@ -637,6 +637,7 @@
                 <div id="subscriptions"></div>
                 <div id="invoices"></div>
                 <div class="notice" id="billing-notice" role="status" aria-live="polite"></div>
+                <article class="card"><h3>Stripe Connect · Venture-Auszahlungen</h3><p>Verifizierte Venture-Umsätze können 70/30 als Abrechnung vorbereitet werden. Live-Auszahlungen bleiben gesperrt, bis Stripe das Plattform- und Händlerkonto vollständig geprüft hat und zusätzlich eine separate Admin-Freigabe vorliegt.</p><p class="notice" id="connect-status">Connect-Status wird geprüft …</p><button class="secondary" id="connect-start" type="button">Stripe-Konto verbinden oder verifizieren</button><button class="secondary" id="connect-refresh" type="button">Connect-Status aktualisieren</button><div id="connect-settlements"></div></article>
             </section>
             <section class="card billing studio-module" data-module="account" hidden>
                 <h2>Deine Daten und dein Konto</h2>
@@ -1274,13 +1275,22 @@
         }
 
         async function renderBilling() {
-            const [catalog, access, usage, subscriptions, invoices] = await Promise.all([
+            const [catalog, access, usage, subscriptions, invoices, connect, settlements] = await Promise.all([
                 api('/api/products'),
                 api('/api/billing/entitlements'),
                 api('/api/billing/usage'),
                 api('/api/billing/subscriptions'),
-                api('/api/billing/invoices')
+                api('/api/billing/invoices'),
+                api('/api/billing/connect-status'),
+                api('/api/billing/connect/settlements')
             ]);
+            $('#connect-status').textContent = connect.account
+                ? `${connect.status} · ${connect.mode} · Zahlungen ${connect.account.chargesEnabled ? 'aktiv' : 'gesperrt'} · Auszahlungen ${connect.account.payoutsEnabled ? 'aktiv' : 'gesperrt'}`
+                : connect.message;
+            $('#connect-start').disabled = !connect.enabled;
+            $('#connect-start').onclick = async () => { try { const result = await api('/api/billing/connect/start', { method: 'POST', body: JSON.stringify({ country: 'DE' }) }); location.assign(result.url); } catch (error) { $('#connect-status').textContent = error.message; } };
+            $('#connect-refresh').onclick = async () => { try { const result = await api('/api/billing/connect/refresh', { method: 'POST' }); $('#connect-status').textContent = `${result.status} · Auszahlungen ${result.payoutsEnabled ? 'aktiv' : 'gesperrt'}`; await renderBilling(); } catch (error) { $('#connect-status').textContent = error.message; } };
+            $('#connect-settlements').innerHTML = settlements.settlements.map(item => `<p class="invoice">${formatMoney(item.grossAmountMinor / 100, item.currency)} · Plattform ${formatMoney(item.platformAmountMinor / 100, item.currency)} · Nutzer ${formatMoney(item.ownerAmountMinor / 100, item.currency)} · ${escapeHtml(item.status)}${item.stripeTransferId ? ` · ${escapeHtml(item.stripeTransferId)}` : ''}</p>`).join('') || '<p>Noch keine 70/30-Abrechnungen vorbereitet.</p>';
             const hasPremium = access.premiumEnabled;
             $('#billing-status').textContent = hasPremium
                 ? 'Dein Premium-Zugang ist aktiv.'
