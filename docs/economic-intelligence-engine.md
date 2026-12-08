@@ -32,7 +32,9 @@ Diese Spezifikation verspricht keine Gewinne und erlaubt keine ungenehmigten Fin
 
 Migration 29 führt einen zunächst geschlossenen Wirtschaftsmarktplatz für Ventures desselben Eigentümers ein. Ventures können Nachfrage oder eigene Kapazitäten veröffentlichen; der Matching-Kern schlägt Kombinationen anhand semantischer Übereinstimmungen, Kategorie und Zielmarkt vor. Vorschläge bleiben Empfehlungen und erzeugen weder Verträge, Zahlungen noch externe Veröffentlichungen.
 
-Migration 30 ergänzt den **Demand Compiler**. Nutzer erfassen ungelöste Probleme, Zielmarkt, Dringlichkeit, Kaufbereitschaft und Belegstatus. Ähnliche Signale werden zu Opportunity-Clustern gebündelt. Selbstberichtete Signale bleiben `early_signal`; verifizierte Reservierungen erhöhen den Score, lösen aber weder Venture-Gründung noch Investition automatisch aus. Externe Reservierungszahlungen, rechtliche Verpflichtungen und Kapitalfreigaben bleiben gesperrt. Diese Phase prüft den wirtschaftlichen Netzwerkeffekt mit minimalem Risiko, bevor externe Organisationen zugelassen werden. Migration 31 setzt danach mit dem Economic Truth Layer fort.
+Migration 30 ergänzt den **Demand Compiler**. Nutzer erfassen ungelöste Probleme, Zielmarkt, Dringlichkeit, Kaufbereitschaft und Belegstatus. Ähnliche Signale werden zu Opportunity-Clustern gebündelt. Selbstberichtete Signale bleiben `early_signal`.
+
+Migration 31 öffnet den anonymisierten Demand-Eingang öffentlich und kompiliert globale Opportunity-Hypothesen. Migration 32 ergänzt eine geschützte **1-EUR-Stripe-Nachfragereservierung** mit signiertem Webhook, stabilen Cluster-Schlüsseln, Ablaufstatus und einer geplanten vollständigen Rückerstattung nach 90 Tagen, sofern keine genehmigte Validierungs- oder Entwicklungsphase begonnen hat. Reservierungen sind weder Investments noch Produktkäufe und lösen weder Venture-Gründung noch Kapitalfreigabe automatisch aus. Danach setzt Migration 33 mit dem Economic Truth Layer fort.
 
 ### Zentrale Lücken
 
@@ -148,7 +150,7 @@ Ein Lerntransfer ist zulässig, wenn:
 
 Alle neuen Tabellen verwenden `user_id` oder gleichwertige Tenant-Zuordnung. Währungen werden nach ISO 4217 gespeichert; monetäre Werte grundsätzlich in Minor Units. Zeitfelder sind Integer-Millisekunden, sofern nicht ausdrücklich anders angegeben.
 
-### Migration 31 – Venture Truth Core
+### Migration 33 – Venture Truth Core
 
 #### `portal_economic_ledger`
 
@@ -192,7 +194,7 @@ Invarianten:
 
 Rohbelege bleiben getrennt von bereinigten Kennzahlen.
 
-### Migration 32 – Decision and Causality
+### Migration 34 – Decision and Causality
 
 #### `portal_economic_decisions`
 
@@ -234,7 +236,7 @@ Ein Measurement Plan wird vor Ausführung eingefroren und erhält einen Hash.
 
 `delta_net_profit_minor` darf nur bei ausreichender Datenqualität und `verified`-Belegen positiv ausgewiesen werden. Sonst `null` mit `inconclusive`.
 
-### Migration 33 – Universal Business Memory
+### Migration 35 – Universal Business Memory
 
 #### `portal_business_memory_records`
 
@@ -253,7 +255,7 @@ Rohpersonen-, Vertrags- und Kundendaten bleiben außerhalb gemeinsam nutzbarer M
 
 Graphähnliche Relationen zwischen Quelle, abgeleitetem Wissen, Experiment, Outcome und Zielventure.
 
-### Migration 34 – Capital Intelligence
+### Migration 36 – Capital Intelligence
 
 #### `portal_capital_pools`
 
@@ -276,14 +278,14 @@ Graphähnliche Relationen zwischen Quelle, abgeleitetem Wissen, Experiment, Outc
 
 Append-only Historie für Freigaben, Verbrauch, Sperren, Rückzahlungen und Anpassungen.
 
-### Migration 35 – Learning and Portfolio Evaluation
+### Migration 37 – Learning and Portfolio Evaluation
 
 - `portal_venture_scores`: Wirtschaftlichkeit, Belegstärke, Risiko, Datenreife und Skalierungsstatus;
 - `portal_learning_transfers`: geplante Übertragung, Quellenkonfidenz, Zieltest und Ergebnis;
 - `portal_policy_overrides`: dokumentierte, eng begrenzte Ausnahmen;
 - `portal_economic_model_runs`: Version, Modell/Regel, Eingaben-Hash, Ergebnis und Freigabe.
 
-### Migration 36 – Revenue Infrastructure
+### Migration 38 – Revenue Infrastructure
 
 Nur nach Rechts-, KYC-, Stripe-Connect- und Testfreigabe aktivieren:
 
@@ -526,7 +528,7 @@ Der erste Referenzlauf verwendet ein bestehendes oder neues, bewusst kleines Ven
 
 ### P1 – Economic Truth Layer
 
-- Migration 31;
+- Migration 37;
 - Ledger-, Evidence- und Refund-Flows;
 - Stripe-/Webhook-Reconciliation;
 - wirtschaftliche Scorecard mit Brutto, Kosten und Nettogewinn.
@@ -535,7 +537,7 @@ Der erste Referenzlauf verwendet ein bestehendes oder neues, bewusst kleines Ven
 
 ### P2 – Decision and Causal Measurement
 
-- Migration 32;
+- Migration 38;
 - Entscheidungen und eingefrorene Messpläne;
 - historische Baseline/Handle-Gruppe;
 - Delta-Nettogewinn mit Konfidenz und Evidenzstatus.
@@ -544,7 +546,7 @@ Der erste Referenzlauf verwendet ein bestehendes oder neues, bewusst kleines Ven
 
 ### P3 – Universal Business Memory
 
-- Migration 33;
+- Migration 37;
 - strukturierte Lerndatensätze;
 - Herkunft, Konfidenz und Korrektur;
 - datenschutzgefilterte Suche.
@@ -553,7 +555,7 @@ Der erste Referenzlauf verwendet ein bestehendes oder neues, bewusst kleines Ven
 
 ### P4 – Capital Intelligence
 
-- Migration 34;
+- Migration 38;
 - Pool- und Allocationsmodell;
 - harte Caps, Stop-Loss, Freigaben und Notfallstopp;
 - keine direkte Agent-Ausgabe.
@@ -562,7 +564,7 @@ Der erste Referenzlauf verwendet ein bestehendes oder neues, bewusst kleines Ven
 
 ### P5 – Controlled Cross-Venture Learning
 
-- Migration 35;
+- Migration 37;
 - Transfer-Guard und kleine Zieltests;
 - separate Transfer-Messung.
 
@@ -570,7 +572,7 @@ Der erste Referenzlauf verwendet ein bestehendes oder neues, bewusst kleines Ven
 
 ### P6 – Revenue Infrastructure
 
-- Migration 36;
+- Migration 38;
 - Stripe Connect, KYC/KYB, 30/70-Settlement, FX und Auszahlung;
 - erst nach Rechts-, Steuer- und Compliance-Freigabe.
 
@@ -580,7 +582,7 @@ Der erste Referenzlauf verwendet ein bestehendes oder neues, bewusst kleines Ven
 
 Als unmittelbar nächsten Implementierungsschritt nach dem geschlossenen Exchange sollte **P1**, nicht das Gesamtportfolio, umgesetzt werden:
 
-1. `portal_economic_ledger` und `portal_economic_evidence` als Migration 31 anlegen.
+1. `portal_economic_ledger` und `portal_economic_evidence` als Migration 33 anlegen.
 2. Ventureregister mit Rechnungs-, Kosten-, Refund- und Währungsbelegen verbinden.
 3. Scorecard-API für Bruttoumsatz, Gebühren, Kosten, Nettogewinn und Belegquote ergänzen.
 4. Bestehende verifizierte Stripe-Outcomes in das Ledger idempotent überführen.
