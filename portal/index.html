@@ -4,19 +4,19 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#09110f">
-    <meta name="description" content="NaturVitale bündelt Ideen, Agenten, sichere Workflows, Social Publishing und verifizierte Umsätze in einem persönlichen Studio. Starter ab 4,99 € monatlich.">
+    <meta name="description" content="NaturVitale hilft Selbstständigen und kleinen Teams, eine Geschäftsidee in einen belegbaren 14-Tage-Plan zu überführen – mit Nachfrageprüfung, sicheren Agenten und messbarem Venture-Umsatz.">
     <meta property="og:type" content="website">
     <meta property="og:locale" content="de_DE">
-    <meta property="og:title" content="NaturVitale – sichere Agenten und Workflows">
-    <meta property="og:description" content="Ideen, Automatisierung, Social Media und Venture-Umsätze in einem Studio.">
+    <meta property="og:title" content="NaturVitale – vom Problem zum geprüften Geschäftsmodell">
+    <meta property="og:description" content="Idee in 5 Minuten strukturieren, Nachfrage belegen und den nächsten bezahlten Test planen.">
     <meta property="og:url" content="https://naturvitale.tech/">
-    <meta property="og:image" content="https://naturvitale.tech/assets/vantra-brand.png">
+    <meta property="og:image" content="https://naturvitale.tech/assets/naturvitale-brand.png">
     <meta name="twitter:card" content="summary_large_image">
     <link rel="canonical" href="https://naturvitale.tech/">
-    <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"NaturVitale Studio","applicationCategory":"BusinessApplication","operatingSystem":"Web","url":"https://naturvitale.tech/","description":"Persönliches Studio für Ideen, sichere Agenten, Workflows, Social Publishing und verifizierte Umsätze.","offers":{"@type":"Offer","name":"NaturVitale Starter","price":"4.99","priceCurrency":"EUR","availability":"https://schema.org/InStock","url":"https://naturvitale.tech/go/starter?source=website&medium=organic&campaign=naturvitale-starter","priceSpecification":{"@type":"UnitPriceSpecification","price":"4.99","priceCurrency":"EUR","referenceQuantity":{"@type":"QuantitativeValue","value":1,"unitCode":"MON"}}},"provider":{"@type":"Organization","name":"NaturVitale","url":"https://naturvitale.tech/","email":"kontakt@natur-vitale.de"}}</script>
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"NaturVitale","applicationCategory":"BusinessApplication","operatingSystem":"Web","url":"https://naturvitale.tech/","description":"Werkzeuge zur Strukturierung, Nachfrageprüfung und wirtschaftlichen Umsetzung von Geschäftsideen.","offers":{"@type":"Offer","name":"NaturVitale Starter","price":"4.99","priceCurrency":"EUR","availability":"https://schema.org/InStock","url":"https://naturvitale.tech/go/starter?source=website&medium=organic&campaign=naturvitale-starter","priceSpecification":{"@type":"UnitPriceSpecification","price":"4.99","priceCurrency":"EUR","referenceQuantity":{"@type":"QuantitativeValue","value":1,"unitCode":"MON"}}},"provider":{"@type":"Organization","name":"NaturVitale","url":"https://naturvitale.tech/","email":"kontakt@natur-vitale.de"}}</script>
     <link rel="icon" href="/assets/favicon.png" type="image/png">
-    <link rel="apple-touch-icon" href="/assets/vantra-brand.png">
-    <title>Natur Vitale | Ideen- und Workflow-Portal</title>
+    <link rel="apple-touch-icon" href="/assets/naturvitale-brand.png">
+    <title>NaturVitale | Idee prüfen, Kunden testen, Venture aufbauen</title>
     <style>
         :root { color-scheme: dark; font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #09110f; color: #eef5ef; }
         * { box-sizing: border-box; }
@@ -189,6 +189,11 @@
         @media(max-width:700px){.guide-avatar{grid-template-columns:1fr}.avatar-visual{width:150px;margin:auto}.guide-chapters{grid-template-columns:1fr}}
         .policy-item { padding:12px;border:1px solid #24352c;border-radius:9px;background:#0d1712; }
         .policy-item strong { display:block;margin-top:5px;color:#a7efbd;font-size:12px; }
+        .landing-actions { display:flex;justify-content:center;gap:10px;margin-top:22px;flex-wrap:wrap; }
+        .landing-proof { display:flex;justify-content:center;gap:18px;flex-wrap:wrap;margin-top:22px;color:#b9c9bd;font-size:12px; }
+        .landing-proof span { display:inline-flex;align-items:center;gap:7px; }
+        .landing-proof span::before { content:'✓';color:#a7efbd;font-weight:800; }
+        .pricing-note { margin-top:12px;color:#9fb2a5;font-size:12px;text-align:center; }
         @media(max-width:800px){.policy-grid{grid-template-columns:1fr}}
         @media(max-width:700px){.agent-grid,.production-grid,.studio-form-grid,.security-grid{grid-template-columns:1fr}.activity-item{grid-template-columns:9px 1fr}.activity-item>.studio-status{grid-column:2}}
         [hidden] { display: none !important; }
@@ -198,29 +203,32 @@
 </head>
 <body>
     <header>
-        <div class="brand"><span class="mark" aria-hidden="true">◈</span> Natur Vitale Studio</div>
+        <div class="brand"><span class="mark" aria-hidden="true">◈</span> NaturVitale</div>
         <nav id="nav"></nav>
     </header>
     <main>
         <section id="home">
             <div class="hero">
-                <div class="eyebrow">Das wiederhergestellte Unified Agent Dashboard</div>
-                <h1>Idee, Software, Venture und Umsatz in einem sicheren Studio.</h1>
-                <p>Ein persönlicher Arbeitsbereich verbindet Validierung, Workflows, lokalen 0-€-Code-Agenten und verifizierte Venture-Umsätze. Keine mehrfachen Dashboards, keine versteckten Modellkosten.</p>
-                <div style="display:flex;justify-content:center;gap:10px;margin-top:22px;flex-wrap:wrap"><a class="button" href="/register">Kostenloses Studio eröffnen</a><a class="button secondary" href="/login">Zum Dashboard</a><a class="button secondary" href="/opportunities">Problem melden · Marktchance entdecken</a><a class="button" href="https://naturvitale.tech/go/starter?source=website&amp;medium=organic&amp;campaign=naturvitale-starter">Starter · 4,99 €/Monat</a></div>
+                <div class="eyebrow">Für Selbstständige, Solopreneure und kleine Teams ohne fertiges Geschäftsmodell</div>
+                <h1>Vom Problem zur geprüften Geschäftsidee – in 5 Minuten starten.</h1>
+                <p>NaturVitale verwandelt deine Erfahrung, Interessen und Zeit in einen konkreten 14-Tage-Plan: Zielkunde, Angebot, Preis, Nachfrageprüfung und nächster bezahlter Test. Keine Umsatzgarantie – nur nachvollziehbare Schritte und Belege.</p>
+                <div class="landing-actions"><a class="button" href="/register">Idee jetzt kostenlos prüfen</a><a class="button secondary" href="/opportunities">Nur ein Problem melden</a></div>
+                <div class="landing-proof"><span>Kostenlos starten</span><span>Kein Vorwissen nötig</span><span>Freigaben bleiben bei dir</span></div>
+                <p class="pricing-note">Premium ab 4,99 € pro Monat · monatlich kündbar · gesetzlicher Widerruf bleibt unberührt.</p>
             </div>
             <div class="studio-metrics">
-                <article class="studio-metric"><span>Start</span><strong>0 €</strong><small>lokale Templates und Code-Agent</small></article>
-                <article class="studio-metric"><span>Module</span><strong>6</strong><small>Übersicht, Ventures, Ideen, Workflows, Code, Konto</small></article>
-                <article class="studio-metric"><span>Abrechnung</span><strong>30 / 70</strong><small>nur auf extern verifizierten Umsatz</small></article>
-                <article class="studio-metric"><span>Kontrolle</span><strong>100 %</strong><small>Freigaben bleiben beim Nutzer</small></article>
+                <article class="studio-metric"><span>Dein erster Schritt</span><strong>5 Min.</strong><small>Erfahrung und Interesse strukturieren</small></article>
+                <article class="studio-metric"><span>Dein Plan</span><strong>14 Tage</strong><small>bis zum klaren bezahlten Pilotversuch</small></article>
+                <article class="studio-metric"><span>Bei Venture-Umsatz</span><strong>70 %</strong><small>dir gehören 70 %, NaturVitale 30 %</small></article>
+                <article class="studio-metric"><span>Startmodell</span><strong>0 €</strong><small>Grundlagen, Ideenprüfung und Code-Entwürfe</small></article>
             </div>
             <div class="grid">
-                <article class="card"><h2>Ideen und Nachfrage</h2><p>Geschäftsideen, Annahmen, Validierung, Social-Entwürfe und Verkaufstests in einem Portfolio.</p></article>
-                <article class="card"><h2>Software ohne Vorabkosten</h2><p>Lokale Code-Aufgaben erklären, prüfen, strukturieren und mit sicheren Testplänen ausarbeiten.</p></article>
-                <article class="card"><h2>Venture und Umsatz</h2><p>Mehrere Ventures verwalten; Einnahmen zählen erst nach externer Stripe-Referenz oder Belegstatus.</p></article>
+                <article class="card"><h2>1. Passende Idee finden</h2><p>Das System bewertet deine Erfahrung, Interessen, Zeit und dein Budget und schlägt einen kleinen, realistischen Start vor.</p></article>
+                <article class="card"><h2>2. Nachfrage belegen</h2><p>Gezielte Gespräche, Kaufabsicht, Reservierungen und externe Zahlungsnachweise statt unbelegter Marktprognosen.</p></article>
+                <article class="card"><h2>3. Venture aufbauen</h2><p>Danach folgen Angebot, Inhalte, Social Publishing, Workflows und verifizierte Umsatzmessung in einem Arbeitsbereich.</p></article>
             </div>
-            <div class="disclaimer">Die Plattform automatisiert Softwarearbeit, nicht reale Kaufentscheidungen. Einnahmen, Partnerfreigaben, Erfüllung, Steuern und Auszahlungen setzen externe Verträge und Nachweise voraus. Es gibt keine Umsatzgarantie.</div>
+            <article class="card" style="margin-top:14px"><h2>So funktioniert 30 / 70</h2><p>Bei einem extern verifizierten Venture-Umsatz von 1.000 € werden rechnerisch 700 € dir und 300 € NaturVitale zugeordnet. Gebühren, Rückerstattungen, Steuern und Auszahlungen werden separat behandelt. Der Anteil gilt nur für qualifizierte Venture-Umsätze – nicht für dein 4,99-€-Starter-Abo. Die automatische Auszahlung ist noch nicht aktiv.</p></article>
+            <div class="disclaimer">NaturVitale ist eine digitale Plattform zur Ideen-, Nachfrage- und Venture-Entwicklung. Es garantiert weder Verkäufe noch Einkommen. Die Markenleistung und die bereits bestehenden Garten- oder Reinigungsdienste sind rechtlich und operativ getrennte Angebote; dieses Portal verkauft ausschließlich die digitale Plattform und ihre Funktionen.</div>
         </section>
         <section class="panel" id="auth" hidden>
             <h2 id="auth-title">Anmelden</h2>
@@ -243,7 +251,7 @@
         <section class="panel" id="dashboard" hidden>
             <div id="studio-shell">
                 <aside class="studio-sidebar">
-                    <p class="eyebrow">Natur Vitale Studio</p>
+                    <p class="eyebrow">NaturVitale</p>
                     <nav class="studio-nav" aria-label="Studio-Bereiche">
                         <button class="active" data-studio-module="overview" type="button">Übersicht</button>
                         <button data-studio-module="activity" type="button">Agenten-Aktivität</button>
@@ -267,7 +275,7 @@
                 </aside>
                 <div class="studio-content">
             <div class="studio-heading">
-                <div><div class="eyebrow">Unified Agent Dashboard</div><h2>Ein Arbeitsbereich für Idee, Code, Venture und Umsatz.</h2><p id="welcome"></p></div>
+                <div><div class="eyebrow">Economic Opportunity Workspace</div><h2>Von der geprüften Idee zum wirtschaftlich belegten Venture.</h2><p id="welcome"></p></div>
                 <div class="studio-security"><span class="dot"></span> Lokal, tenant-isoliert, extern verifiziert</div>
             </div>
             <section class="studio-module" data-module="overview">
@@ -584,7 +592,7 @@
                 <input id="topic" name="topic" minlength="3" maxlength="120" placeholder="z. B. gesunde Mahlzeiten im Schichtdienst" required>
                 <label for="audience">Wunsch-Zielgruppe (optional)</label>
                 <input id="audience" name="audience" maxlength="120" placeholder="z. B. Pflegekraefte">
-                <label for="strengths">Deine Staerken (optional)</label>
+                <label for="strengths">Deine Stärken (optional)</label>
                 <input id="strengths" name="strengths" maxlength="120" placeholder="z. B. Ernaehrungsberatung, Organisation">
                 <label for="industry">Branche</label>
                 <select id="industry" name="industry" required>
