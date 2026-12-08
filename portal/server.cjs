@@ -89,7 +89,8 @@ const PORTAL_CAMPAIGN_BOT_FILTER_MIGRATION_VERSION = 27;
 const PORTAL_CAMPAIGN_HISTORY_FILTER_MIGRATION_VERSION = 28;
 const PORTAL_ECONOMIC_EXCHANGE_MIGRATION_VERSION = 29;
 const PORTAL_DEMAND_COMPILER_MIGRATION_VERSION = 30;
-const PORTAL_BUSINESS_SCHEMA_VERSION = PORTAL_DEMAND_COMPILER_MIGRATION_VERSION;
+const PORTAL_GLOBAL_DEMAND_MIGRATION_VERSION = 31;
+const PORTAL_BUSINESS_SCHEMA_VERSION = PORTAL_GLOBAL_DEMAND_MIGRATION_VERSION;
 const PORTAL_PLAYBOOK_MAX_OPERATIONS_PER_RUN = 12;
 const PORTAL_PLAYBOOK_OPERATION_TYPES = new Set([
     'create_mission',
@@ -4145,6 +4146,7 @@ app.use((req, res, next) => {
     if (process.env.NODE_ENV !== 'test'
         && req.path.startsWith('/api/')
         && !req.path.startsWith('/api/portal/stripe-webhook')
+        && !req.path.startsWith('/api/public/demand/')
         && !req.path.startsWith('/api/integrations/business-os/outcomes')
         && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)
         && req.get('x-csrf-token') !== csrfToken) {
@@ -8240,6 +8242,77 @@ function exchangeMatchScore(demand, capability) {
     return { score: Math.min(100, score), overlap, sameMarket, sameCategory };
 }
 
+async function compileGlobalDemand() {
+    const signals = await all(`SELECT id, problem_title, problem_description, category, target_market,
+            currency, willingness_to_pay_minor, reservation_minor, urgency, verification_status, created_at
+         FROM portal_global_demand_signals ORDER BY created_at DESC LIMIT 10000`);
+    const compiled = demandCompiler.compileDemand(signals);
+    await transaction(async tx => {
+        await tx.run('DELETE FROM portal_global_demand_clusters');
+        for (const cluster of compiled) {
+            const now = Date.now();
+            await tx.run(`INSERT INTO portal_global_demand_clusters
+                (title, description, category, target_market, currency, signal_count, willingness_to_pay_minor,
+                 verified_reservation_minor, opportunity_score, status, source_signal_ids_json, compiled_at, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                cluster.title, cluster.description, cluster.category, cluster.targetMarket, cluster.currency,
+                cluster.signalCount, cluster.willingnessToPayMinor, cluster.verifiedReservationMinor, cluster.opportunityScore,
+                cluster.status, JSON.stringify(cluster.signalIds), now, now, now);
+        }
+    });
+    return compiled;
+}
+
+app.post('/api/public/demand/signals', rateLimit('global-demand-ip', 20, 60 * 60 * 1000, clientIp), async (req, res, next) => {
+    try {
+        if (String(req.body?.website || '').trim()) return res.status(400).json({ error: 'Anfrage konnte nicht verarbeitet werden.' });
+        if (req.body?.consent !== true) return res.status(400).json({ error: 'Bitte bestätige die anonyme öffentliche Auswertung.' });
+        const title = String(req.body?.title || '').trim();
+        const description = String(req.body?.description || '').trim();
+        const category = String(req.body?.category || '').trim().toLowerCase();
+        const targetMarket = String(req.body?.targetMarket || '').trim();
+        const currency = normalizePortalCurrency(req.body?.currency, 'EUR');
+        const willingnessMinor = parsePortalMinorAmount(req.body?.willingnessToPayMinor);
+        const urgency = Number(req.body?.urgency);
+        if (title.length < 5 || title.length > 160 || description.length < 20 || description.length > 2000
+            || category.length < 2 || category.length > 80 || targetMarket.length < 2 || targetMarket.length > 120
+            || willingnessMinor === null || !Number.isInteger(urgency) || urgency < 1 || urgency > 5) {
+            return res.status(400).json({ error: 'Problem, Kategorie, Zielmarkt, Zahlungsbereitschaft oder Dringlichkeit sind ungültig.' });
+        }
+        const fingerprint = hashValue(`${category}|${targetMarket}|${willingnessMinor}|${demandCompiler.tokens(`${title} ${description}`).slice(0, 30).sort().join(' ')}`);
+        const now = Date.now();
+        const result = await run(`INSERT OR IGNORE INTO portal_global_demand_signals
+            (problem_title, problem_description, category, target_market, currency, willingness_to_pay_minor,
+             reservation_minor, urgency, verification_status, evidence_reference, fingerprint_hash, consent_at, source_hash, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, 0, ?, 'self_reported', '', ?, ?, ?, ?, ?)`,
+            title, description, category, targetMarket, currency, willingnessMinor, urgency, fingerprint,
+            now, hashValue(`${clientIp(req)}:${String(req.get('user-agent') || '')}`), now, now);
+        if (!result.changes) return res.status(409).json({ error: 'Ein gleiches anonymes Nachfrage-Signal wurde bereits erfasst.' });
+        await compileGlobalDemand();
+        res.status(201).json({ success: true, signalId: Number(result.lastID), privacy: 'Ohne Name oder Kontakt; nur aggregierte Marktcluster werden öffentlich angezeigt.' });
+    } catch (error) { next(error); }
+});
+
+app.get('/api/public/demand/opportunities', rateLimit('global-demand-read', 120, 15 * 60 * 1000, clientIp), async (_req, res, next) => {
+    try {
+        const rows = await all(`SELECT id, title, description, category, target_market AS targetMarket, currency,
+                signal_count AS signalCount, willingness_to_pay_minor AS willingnessToPayMinor,
+                verified_reservation_minor AS verifiedReservationMinor, opportunity_score AS opportunityScore,
+                status, compiled_at AS compiledAt
+             FROM portal_global_demand_clusters ORDER BY opportunity_score DESC, signal_count DESC, compiled_at DESC LIMIT 50`);
+        res.set('Cache-Control', 'public, max-age=60').json({ opportunities: rows, disclaimer: 'Aggregierte Bedarfssignale sind Hypothesen und keine Nachfrage- oder Gewinngarantie.' });
+    } catch (error) { next(error); }
+});
+
+app.post('/api/public/demand/recompile', async (req, res, next) => {
+    try {
+        const token = String(req.get('x-internal-agent-token') || '');
+        if (!token || token !== String(process.env.INTERNAL_AGENT_API_TOKEN || '')) return res.status(403).json({ error: 'Interne Berechtigung fehlt.' });
+        const clusters = await compileGlobalDemand();
+        res.json({ clusterCount: clusters.length });
+    } catch (error) { next(error); }
+});
+
 app.get('/api/demand-compiler', requireUser, async (req, res, next) => {
     try {
         const signals = await all(`SELECT * FROM portal_demand_signals WHERE user_id = ? ORDER BY created_at DESC LIMIT 1000`, req.portalUser.id);
@@ -8871,6 +8944,10 @@ app.post('/api/support', rateLimit('support-ip', 5, 60 * 60 * 1000, clientIp), a
     } catch (error) { next(error); }
 });
 app.get('/status', (_req, res) => res.send(legalPage('Systemstatus', `<p>Aktueller Portalstatus: <strong id="system-status">wird geprüft …</strong></p><ul id="system-capabilities"></ul><p>Die Anzeige prüft technische Konfigurationen. Sie ersetzt keine externe Leistungs- oder Rechtsprüfung.</p><script>fetch('/api/public-status').then(r=>r.json()).then(data=>{document.querySelector('#system-status').textContent=data.status==='operational'?'Betriebsbereit':'Eingeschränkt';document.querySelector('#system-capabilities').innerHTML=Object.entries(data.capabilities||{}).map(([key,value])=>'<li>'+key+': '+(value?'konfiguriert':'nicht vollständig konfiguriert')+'</li>').join('')}).catch(()=>document.querySelector('#system-status').textContent='nicht erreichbar')</script>`)));
+app.get('/opportunities', (_req, res) => {
+    res.send(`<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Opportunity Genesis · NaturVitale</title><meta name="description" content="Melde anonym ein ungelöstes Problem. NaturVitale bündelt ähnliche Signale zu überprüfbaren Marktchancen."><style>body{margin:0;background:#07120d;color:#eef5ef;font:16px system-ui}.wrap{max-width:1050px;margin:auto;padding:32px 20px}.hero{display:grid;grid-template-columns:1.1fr .9fr;gap:24px;align-items:start}.card{padding:20px;border:1px solid #294336;border-radius:14px;background:#0d1d15}input,textarea,select,button{box-sizing:border-box;width:100%;margin:7px 0 14px;padding:11px;border:1px solid #395644;border-radius:8px;background:#102319;color:#eef5ef;font:inherit}button{background:#a7efbd;color:#102017;font-weight:700;cursor:pointer}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}.muted{color:#aac0b2}.score{color:#a7efbd;font-weight:800}.notice{padding:10px;border-left:4px solid #a7efbd}.consent{display:flex;gap:8px;align-items:flex-start}.consent input{width:auto}.small{font-size:13px}.honeypot{position:absolute;left:-9999px}@media(max-width:800px){.hero{grid-template-columns:1fr}}</style></head><body><main class="wrap"><p><a style="color:#a7efbd" href="/">← NaturVitale</a></p><div class="hero"><section><p>DEMAND COMPILER · OPPORTUNITY GENESIS</p><h1>Welches Problem braucht einen Markt?</h1><p>Beschreibe ein echtes, ungelöstes Problem. NaturVitale bündelt ähnliche Signale anonym zu Chancen-Clustern. Erst verifizierte Nachfrage kann eine Venture-Entscheidung begründen.</p><p class="muted">Keine Namen, Kontaktdaten oder Kundendaten eingeben. Dieses Formular erzeugt weder Vertrag noch Zahlung.</p></section><form id="form" class="card"><input class="honeypot" name="website" tabindex="-1" autocomplete="off"><label>Unerfülltes Problem<input id="title" minlength="5" maxlength="160" required></label><label>Konkreter Kontext<textarea id="description" minlength="20" maxlength="2000" required rows="4"></textarea></label><label>Kategorie<input id="category" minlength="2" maxlength="80" required placeholder="z. B. finance, health, education"></label><label>Land / Markt<input id="market" value="Deutschland" required maxlength="120"></label><label>Monatliche Zahlungsbereitschaft in EUR<input id="willingness" type="number" min="0" step="0.01" required value="49"></label><label>Dringlichkeit<select id="urgency"><option value="1">1 gering</option><option value="2">2</option><option value="3" selected>3 mittel</option><option value="4">4</option><option value="5">5 akut</option></select></label><label class="consent"><input id="consent" type="checkbox" required><span>Ich stimme der anonymen, öffentlichen Auswertung und Bündelung dieses Problems zu. Keine personenbezogenen Daten.</span></label><button>Problem anonym melden</button><div id="notice" class="notice" role="status"></div></form></div><section><h2>Aktuell gebündelte Chancen</h2><div id="clusters" class="grid"></div><p class="small muted">Signale sind Hypothesen. Verifizierte Kaufabsicht, Wirtschaftlichkeit, Kosten, Risiken und menschliche Freigaben sind erforderlich, bevor daraus ein Venture oder eine Investition werden kann.</p></section></main><script>const e=s=>document.querySelector(s);async function load(){const r=await fetch('/api/public/demand/opportunities');const d=await r.json();e('#clusters').innerHTML=d.opportunities.map(x=>'<article class="card"><div class="score">'+x.opportunityScore+'/100 · '+x.status+'</div><h3></h3><p class="muted"></p><p></p></article>').join('')||'<p>Noch keine aggregierten Chancen.</p>';[...e('#clusters').querySelectorAll('article')].forEach((a,i)=>{const x=d.opportunities[i];a.querySelector('h3').textContent=x.title;a.querySelectorAll('p')[0].textContent=x.category+' · '+x.targetMarket+' · '+x.signalCount+' Signale';a.querySelectorAll('p')[1].textContent=x.description})}e('#form').onsubmit=async ev=>{ev.preventDefault();e('#notice').textContent='Wird anonym erfasst …';try{const r=await fetch('/api/public/demand/signals',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({title:e('#title').value,description:e('#description').value,category:e('#category').value,targetMarket:e('#market').value,willingnessToPayMinor:Math.round(Number(e('#willingness').value)*100),urgency:Number(e('#urgency').value),consent:e('#consent').checked,website:e('input[name=website]').value})});const d=await r.json();if(!r.ok)throw new Error(d.error);e('#notice').textContent='Signal anonym erfasst. Danke – es wird mit ähnlichen Problemen verglichen.';ev.currentTarget.reset();await load()}catch(x){e('#notice').textContent=x.message}};load()</script></body></html>`);
+});
+
 app.get(['/login', '/register', '/verify-email', '/reset-password', '/'], (_req, res) => {
     res.sendFile(path.join(__dirname, 'index.html'));
 });
@@ -10278,6 +10355,46 @@ db.exec(schema, error => {
                 await tx.run('CREATE INDEX IF NOT EXISTS portal_demand_clusters_owner ON portal_demand_clusters(user_id, opportunity_score DESC, updated_at DESC)');
                 await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', PORTAL_DEMAND_COMPILER_MIGRATION_VERSION, Date.now());
             }
+            if (!versions.has(PORTAL_GLOBAL_DEMAND_MIGRATION_VERSION)) {
+                await tx.run(`CREATE TABLE IF NOT EXISTS portal_global_demand_signals (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    problem_title TEXT NOT NULL,
+                    problem_description TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    target_market TEXT NOT NULL,
+                    currency TEXT NOT NULL CHECK(length(currency) = 3),
+                    willingness_to_pay_minor INTEGER NOT NULL CHECK(willingness_to_pay_minor >= 0),
+                    reservation_minor INTEGER NOT NULL DEFAULT 0 CHECK(reservation_minor >= 0),
+                    urgency INTEGER NOT NULL CHECK(urgency BETWEEN 1 AND 5),
+                    verification_status TEXT NOT NULL CHECK(verification_status IN ('self_reported', 'interviewed', 'purchase_intent', 'verified')),
+                    evidence_reference TEXT NOT NULL DEFAULT '',
+                    fingerprint_hash TEXT NOT NULL UNIQUE,
+                    consent_at INTEGER NOT NULL,
+                    source_hash TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                )`);
+                await tx.run('CREATE INDEX IF NOT EXISTS portal_global_demand_signals_scope ON portal_global_demand_signals(category, target_market, created_at DESC)');
+                await tx.run(`CREATE TABLE IF NOT EXISTS portal_global_demand_clusters (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL,
+                    description TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    target_market TEXT NOT NULL,
+                    currency TEXT NOT NULL CHECK(length(currency) = 3),
+                    signal_count INTEGER NOT NULL CHECK(signal_count > 0),
+                    willingness_to_pay_minor INTEGER NOT NULL DEFAULT 0 CHECK(willingness_to_pay_minor >= 0),
+                    verified_reservation_minor INTEGER NOT NULL DEFAULT 0 CHECK(verified_reservation_minor >= 0),
+                    opportunity_score INTEGER NOT NULL CHECK(opportunity_score BETWEEN 0 AND 100),
+                    status TEXT NOT NULL CHECK(status IN ('early_signal', 'validation_candidate', 'investment_candidate')),
+                    source_signal_ids_json TEXT NOT NULL DEFAULT '[]',
+                    compiled_at INTEGER NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                )`);
+                await tx.run('CREATE INDEX IF NOT EXISTS portal_global_demand_clusters_score ON portal_global_demand_clusters(opportunity_score DESC, signal_count DESC)');
+                await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', PORTAL_GLOBAL_DEMAND_MIGRATION_VERSION, Date.now());
+            }
         });
         await cleanupExpiredData();
     })().then(() => {
@@ -10292,7 +10409,10 @@ db.exec(schema, error => {
         }, 60 * 60 * 1000);
         cleanupTimer.unref();
         const autonomyTimer = setInterval(() => {
-            runAutonomousPlanner().catch(error => {
+            Promise.all([
+                runAutonomousPlanner(),
+                compileGlobalDemand(),
+            ]).catch(error => {
                 console.error('[Portal] Autonomie-Planlauf fehlgeschlagen:', error.message);
             });
         }, 60 * 60 * 1000);

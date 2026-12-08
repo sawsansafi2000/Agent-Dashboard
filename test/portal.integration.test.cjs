@@ -200,7 +200,7 @@ test('public portal generates local templates and fulfills paid workflow access 
     try {
         await waitForHealth();
         const migration = await getDatabaseRow(databasePath, 'SELECT MAX(version) AS version FROM portal_schema_migrations');
-        assert.equal(migration.version, 30);
+        assert.equal(migration.version, 31);
         const home = await fetch(baseUrl);
         assert.equal(home.status, 200);
         assert.match(await home.text(), /Konto erstellen/);
@@ -226,7 +226,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(publicStatus.status, 200);
         const publicStatusData = await publicStatus.json();
         assert.equal(publicStatusData.status, 'operational');
-        assert.equal(publicStatusData.schemaVersion, 30);
+        assert.equal(publicStatusData.schemaVersion, 31);
         assert.equal(publicStatusData.capabilities.portal, true);
         const support = await fetch(`${baseUrl}/api/support`, {
             method: 'POST',
@@ -237,6 +237,17 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal((await support.json()).status, 'open');
         const supportPage = await fetch(`${baseUrl}/support`);
         assert.match(await supportPage.text(), /support-form/);
+        const publicDemand = await fetch(`${baseUrl}/api/public/demand/signals`, {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ title: 'Rechnungsabgleich kostet kleine Teams täglich Zeit', description: 'Kleine Teams müssen Belege und Rechnungen manuell abgleichen und benötigen eine sichere einfache Lösung.', category: 'finance', targetMarket: 'Deutschland', willingnessToPayMinor: 4900, urgency: 5, consent: true }),
+        });
+        assert.equal(publicDemand.status, 201);
+        const publicOpportunities = await fetch(`${baseUrl}/api/public/demand/opportunities`);
+        assert.equal(publicOpportunities.status, 200);
+        assert.ok((await publicOpportunities.json()).opportunities.length >= 1);
+        const opportunitiesPage = await fetch(`${baseUrl}/opportunities`);
+        assert.equal(opportunitiesPage.status, 200);
+        assert.match(await opportunitiesPage.text(), /Demand Compiler|DEMAND COMPILER/);
         const statusPage = await fetch(`${baseUrl}/status`);
         assert.match(await statusPage.text(), /Systemstatus/);
         const robots = await fetch(`${baseUrl}/robots.txt`);
@@ -990,7 +1001,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         );
         assert.equal(integrationHealth.status, 200);
         const integrationHealthPayload = await integrationHealth.json();
-        assert.equal(integrationHealthPayload.schemaMigrationVersion, 30);
+        assert.equal(integrationHealthPayload.schemaMigrationVersion, 31);
         assert.equal(integrationHealthPayload.conversions.verifiedOutcomeCount >= 1, true);
         assert.equal(integrationHealthPayload.events7d.some(item => item.status === 'duplicate'), true);
         const outboundWithoutConsent = await fetch(
@@ -1148,7 +1159,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         );
         assert.equal(playbookAnalytics.status, 200);
         const playbookAnalyticsPayload = await playbookAnalytics.json();
-        assert.equal(playbookAnalyticsPayload.schemaMigrationVersion, 30);
+        assert.equal(playbookAnalyticsPayload.schemaMigrationVersion, 31);
         assert.equal(playbookAnalyticsPayload.summary.totalRuns >= 2, true);
         const inboundOutcomePayload = {
             tenantId: businessTenantId,
