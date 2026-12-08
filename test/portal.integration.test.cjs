@@ -1432,6 +1432,17 @@ test('public portal generates local templates and fulfills paid workflow access 
             [reservationSessionId]);
         assert.equal(storedReservation.status, 'paid');
         assert.equal(storedReservation.paymentIntentId, 'pi_demand_reservation_1');
+        await runDatabase(databasePath, `INSERT INTO portal_global_demand_reservations
+            (cluster_key, cluster_title, currency, amount_minor, email_hash, checkout_session_id, reservation_token,
+             status, refund_due_at, created_at, updated_at)
+            VALUES (?, ?, 'EUR', 100, 'expired-email', 'cs_test_demand_reservation_expired', 'reservation_expired_token', 'pending', ?, ?, ?)`,
+            [publicOpportunityData.opportunities[0].clusterKey, publicOpportunityData.opportunities[0].title, Date.now() + 3600000, Date.now(), Date.now()]);
+        const expiredPayload = JSON.stringify({ id: 'evt_demand_reservation_expired_1', type: 'checkout.session.expired', data: { object: { id: 'cs_test_demand_reservation_expired' } } });
+        const expiredTimestamp = Math.floor(Date.now() / 1000);
+        const expiredSignature = `t=${expiredTimestamp},v1=${createHmac('sha256', 'whsec_portaltestsecret').update(`${expiredTimestamp}.${expiredPayload}`).digest('hex')}`;
+        const expiredWebhook = await fetch(webhookUrl, { method: 'POST', headers: { 'content-type': 'application/json', 'stripe-signature': expiredSignature }, body: expiredPayload });
+        assert.equal(expiredWebhook.status, 200);
+        assert.equal((await getDatabaseRow(databasePath, `SELECT status FROM portal_global_demand_reservations WHERE checkout_session_id = 'cs_test_demand_reservation_expired'`)).status, 'expired');
 
         const publicCheckoutPayload = JSON.stringify({
             id: 'evt_public_checkout_pending',
