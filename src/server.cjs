@@ -2622,6 +2622,19 @@ async function retryPendingMissions() {
     }
 }
 
+app.get('/api/email-readiness', async (req, res) => {
+    if (!isDashboardAuthenticated(req)) return res.status(403).json({ success: false, error: 'E-Mail-Prüfung ist nur im Admin-Bereich verfügbar.' });
+    const token = String(process.env.PORTAL_ERROR_TOKEN || '');
+    if (token.length < 32) return res.status(503).json({ ready: false, reason: 'Interner E-Mail-Prüftoken fehlt.' });
+    try {
+        const response = await fetch('http://portal:3200/internal/email-readiness', { headers: { 'x-portal-error-token': token }, signal: AbortSignal.timeout(20_000) });
+        const body = await response.json().catch(() => ({}));
+        res.status(response.status).json(body);
+    } catch (error) {
+        res.status(502).json({ ready: false, reason: `Portal-E-Mail-Prüfung nicht erreichbar: ${error.message}` });
+    }
+});
+
 app.get('/api/products', (req, res) => {
     try {
         const configuration = getStripeConfiguration();
