@@ -27,6 +27,16 @@
         redir /agenten-intern/ 308
     }
 
+    handle /agenten-intern/api/email-readiness {
+        basic_auth {
+            {$DASHBOARD_USERNAME} {$CADDY_PASSWORD_HASH}
+        }
+        rewrite * /internal/email-readiness
+        reverse_proxy portal:3200 {
+            header_up X-Portal-Error-Token {$PORTAL_ERROR_TOKEN}
+        }
+    }
+
     handle /agenten-intern/api/portal-errors {
         basic_auth {
             {$DASHBOARD_USERNAME} {$CADDY_PASSWORD_HASH}

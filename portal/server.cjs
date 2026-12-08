@@ -441,6 +441,21 @@ function getPublicBaseUrl() {
     return url.origin;
 }
 
+async function checkPortalEmailProvider() {
+    const apiKey = process.env.BREVO_API_KEY?.trim();
+    const senderEmail = (process.env.SENDER_EMAIL || process.env.EMAIL_FROM || '').trim();
+    if (!apiKey || !senderEmail) return { configured: false, ready: false, status: 503, reason: 'BREVO_API_KEY oder Absender fehlt.' };
+    try {
+        const response = await fetch('https://api.brevo.com/v3/account', { headers: { 'api-key': apiKey, accept: 'application/json' }, signal: AbortSignal.timeout(15_000) });
+        const body = await response.text();
+        if (!response.ok) return { configured: true, ready: false, status: response.status, reason: body.slice(0, 300) };
+        const account = JSON.parse(body || '{}');
+        return { configured: true, ready: true, status: 200, accountEmail: String(account.email || '').replace(/(^.).*(@.*$)/, '$1***$2') || null };
+    } catch (error) {
+        return { configured: true, ready: false, status: 0, reason: error.message.slice(0, 300) };
+    }
+}
+
 async function sendPortalEmail(email, subject, textContent, htmlContent) {
     const apiKey = process.env.BREVO_API_KEY?.trim();
     const senderEmail = (process.env.SENDER_EMAIL || process.env.EMAIL_FROM || '').trim();
@@ -4431,6 +4446,14 @@ app.get('/ready', async (_req, res) => {
     } catch {
         res.status(503).json({ status: 'not_ready' });
     }
+});
+
+app.get('/internal/email-readiness', async (req, res) => {
+    const expectedToken = String(process.env.PORTAL_ERROR_TOKEN || '');
+    const suppliedToken = String(req.get('x-portal-error-token') || '');
+    if (expectedToken.length < 32 || suppliedToken !== expectedToken) return res.status(401).json({ error: 'Interne E-Mail-Prüfung ist nicht autorisiert.' });
+    const result = await checkPortalEmailProvider();
+    res.status(result.ready ? 200 : 503).json(result);
 });
 
 app.get('/internal/errors', async (req, res, next) => {
