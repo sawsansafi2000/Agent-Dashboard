@@ -4158,6 +4158,12 @@ app.use((req, res, next) => {
 });
 
 async function processGlobalDemandReservation(event) {
+    if (event.type === 'checkout.session.expired') {
+        const reservation = await get(`SELECT id FROM portal_global_demand_reservations WHERE checkout_session_id = ? AND status = 'pending'`, event.data.object?.id);
+        if (!reservation) return null;
+        await run(`UPDATE portal_global_demand_reservations SET status = 'expired', stripe_event_id = ?, updated_at = ? WHERE id = ?`, event.id, Date.now(), reservation.id);
+        return { fulfillmentStatus: 'demand_reservation_expired', reservationId: reservation.id };
+    }
     if (event.type === 'charge.refunded') {
         const paymentIntentId = stripeObjectId(event.data.object?.payment_intent);
         if (!paymentIntentId) return null;
@@ -4204,6 +4210,7 @@ app.post('/api/portal/stripe-webhook', express.raw({ type: 'application/json', l
         'payment_intent.succeeded',
         'checkout.session.completed',
         'checkout.session.async_payment_succeeded',
+        'checkout.session.expired',
         'customer.subscription.created',
         'customer.subscription.updated',
         'customer.subscription.deleted',
