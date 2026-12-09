@@ -84,6 +84,25 @@
         .entry-actions button { min-height: 34px; }
         .editor { margin-top: 12px; }
         .studio-layout { width: 100%; }
+        .universal-agent-hero { position: relative; overflow: hidden; margin-bottom: 24px; padding: 26px; border: 1px solid #42644e; border-radius: 18px; background: radial-gradient(circle at 86% 10%, #254a34 0, transparent 34%), linear-gradient(135deg, #12271b, #0d1712 62%); box-shadow: 0 18px 70px #0004; }
+        .universal-agent-hero:after { content: ''; position: absolute; right: -44px; bottom: -74px; width: 220px; height: 220px; border: 1px solid #72d9a144; border-radius: 50%; box-shadow: 0 0 0 32px #72d9a10a, 0 0 0 64px #72d9a108; pointer-events: none; }
+        .universal-agent-layout { position: relative; z-index: 1; display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(260px, .6fr); gap: 24px; align-items: end; }
+        .universal-agent-hero h2 { max-width: 760px; margin: 8px 0 10px; font-size: clamp(28px, 4vw, 48px); letter-spacing: -.055em; }
+        .universal-agent-hero h2 span { color: #a7efbd; }
+        .universal-agent-hero p { max-width: 780px; margin: 0; }
+        .universal-agent-form { display: grid; grid-template-columns: 1fr auto; gap: 10px; margin-top: 22px; }
+        .universal-agent-form textarea { min-height: 76px; font-size: 15px; }
+        .universal-agent-form button { min-width: 150px; }
+        .universal-agent-chips { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 13px; }
+        .universal-agent-chips span { padding: 6px 9px; border: 1px solid #365542; border-radius: 999px; background: #0c1711cc; color: #cce0d2; font-size: 10px; }
+        .universal-agent-side { padding: 16px; border: 1px solid #31503d; border-radius: 13px; background: #0a130eaa; }
+        .universal-agent-side strong { display: block; color: #a7efbd; font-size: 13px; }
+        .universal-agent-side p { margin: 7px 0 12px; font-size: 12px; }
+        .universal-agent-task { margin-top: 16px; padding-top: 16px; border-top: 1px solid #294333; }
+        .universal-agent-actions { display: grid; gap: 9px; margin-top: 12px; }
+        .universal-agent-action { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 13px; border: 1px solid #2d4436; border-radius: 10px; background: #0c1712; }
+        .universal-agent-action strong { display: block; color: #e8f4eb; font-size: 13px; }
+        .universal-agent-action p { margin: 4px 0 0; font-size: 11px; }
         body.studio-mode main { width: min(100% - 28px, 1460px); padding: 28px 0 70px; }
         body.studio-mode header { position: sticky; top: 0; z-index: 8; padding-inline: max(22px, calc((100% - 1460px) / 2)); background: #09110ff2; backdrop-filter: blur(16px); }
         body.studio-mode footer { max-width: 1460px !important; }
@@ -197,7 +216,7 @@
         @media(max-width:800px){.policy-grid{grid-template-columns:1fr}}
         @media(max-width:700px){.agent-grid,.production-grid,.studio-form-grid,.security-grid{grid-template-columns:1fr}.activity-item{grid-template-columns:9px 1fr}.activity-item>.studio-status{grid-column:2}}
         [hidden] { display: none !important; }
-        @media (max-width: 900px) { #studio-shell { grid-template-columns: 1fr; } .studio-sidebar { position: static; } .studio-nav { grid-template-columns: repeat(3, 1fr); } .studio-nav button { justify-content: center; } .studio-metrics { grid-template-columns: repeat(2, 1fr); } .studio-two-column, .studio-overview-grid { grid-template-columns: 1fr; } }
+        @media (max-width: 900px) { #studio-shell { grid-template-columns: 1fr; } .studio-sidebar { position: static; } .studio-nav { grid-template-columns: repeat(3, 1fr); } .studio-nav button { justify-content: center; } .studio-metrics { grid-template-columns: repeat(2, 1fr); } .studio-two-column, .studio-overview-grid, .universal-agent-layout { grid-template-columns: 1fr; } .universal-agent-form, .universal-agent-action { grid-template-columns: 1fr; } .universal-agent-form button { width: 100%; } }
         @media (max-width: 560px) { header { padding: 13px 16px; } main { width: min(100% - 28px, 980px); padding-top: 25px; } .panel { padding: 20px; } .studio-heading { align-items: flex-start; flex-direction: column; } .studio-security { white-space: normal; } .studio-nav { grid-template-columns: repeat(2, 1fr); } .studio-metrics { grid-template-columns: 1fr; } }
     </style>
 </head>
@@ -249,6 +268,28 @@
             <div class="notice" id="auth-extra-notice" role="status" aria-live="polite"></div>
         </section>
         <section class="panel" id="dashboard" hidden>
+            <article class="universal-agent-hero" aria-labelledby="universal-agent-heading">
+                <div class="universal-agent-layout">
+                    <div>
+                        <div class="eyebrow">NV Universal Agent · 0 € lokale Startschritte</div>
+                        <h2 id="universal-agent-heading">Sag mir dein Ziel. <span>Ich plane, arbeite und führe dich sicher durch den Browser.</span></h2>
+                        <p>Ein zentraler Agent für Projekte, Inhalte, Videos, Plattformen und wiederkehrende Schritte. Er erstellt zuerst kostenlose lokale Ergebnisse. Für externe Konten öffnet er nur offizielle Seiten und wartet bei Login, MFA, CAPTCHA, Zahlungen und Veröffentlichungen auf deine Freigabe.</p>
+                        <form class="universal-agent-form" id="universal-agent-form">
+                            <textarea id="universal-agent-prompt" required minlength="8" maxlength="4000" placeholder="Zum Beispiel: Entwickle eine Kinderserie und bereite YouTube, Drehbücher, Videos und die Veröffentlichung vor."></textarea>
+                            <button type="submit">Agenten starten</button>
+                        </form>
+                        <div class="universal-agent-chips"><span>Browser sichtbar begleiten</span><span>Kostenlos planen und lokal bauen</span><span>Keine Passwörter lesen</span><span>Freigabe vor externer Aktion</span><span>Jeden Schritt protokollieren</span></div>
+                        <div class="notice" id="universal-agent-notice" role="status" aria-live="polite"></div>
+                    </div>
+                    <aside class="universal-agent-side">
+                        <strong>Browser-Begleiter</strong>
+                        <p id="universal-agent-companion-status">Noch nicht installiert. Nach Installation kann der Agent offizielle Plattformseiten neben dem Dashboard begleiten und bestätigte Fortschritte beobachten.</p>
+                        <a class="button secondary" href="/assets/naturvitale-browser-companion.zip" download>Browser-Begleiter installieren</a>
+                        <p style="margin-top:12px">Beobachtet werden nur erlaubte Plattform-Domains und vom Nutzer bestätigte Schritte – nie Formularinhalte, Passwörter, Cookies oder Sitzungsdaten.</p>
+                    </aside>
+                </div>
+                <div class="universal-agent-task" id="universal-agent-task" hidden></div>
+            </article>
             <div id="studio-shell">
                 <aside class="studio-sidebar">
                     <p class="eyebrow">NaturVitale</p>
@@ -687,7 +728,7 @@
                 <article class="card"><h3>Projekt anlegen</h3><form id="workspace-project-form"><label>Projektname<input id="workspace-project-name" minlength="3" maxlength="80" required placeholder="Meine Website oder Automatisierung"></label><label>Sprache<select id="workspace-project-language"><option value="javascript">JavaScript</option><option value="typescript">TypeScript</option><option value="python">Python</option><option value="html">HTML</option><option value="css">CSS</option><option value="sql">SQL</option><option value="other">Andere</option></select></label><label>Beschreibung<textarea id="workspace-project-description" maxlength="1000" placeholder="Was soll der Agent erreichen?"></textarea></label><button type="submit">Projekt erstellen</button></form><div id="workspace-project-list" class="production-grid"></div></article>
                 <article class="card" id="workspace-editor-card" hidden><div class="studio-toolbar"><div><h3 id="workspace-project-title">Projekt</h3><p id="workspace-capability-note"></p></div><button class="secondary" id="workspace-validate" type="button">Sicher prüfen</button></div><div style="display:grid;grid-template-columns:minmax(160px,260px) 1fr;gap:16px"><div><label>Suche<input id="workspace-search" placeholder="Dateiinhalt suchen"></label><div id="workspace-file-list" class="integration-list"></div></div><div><label>Dateipfad<input id="workspace-file-path" placeholder="src/index.js"></label><textarea id="workspace-editor" rows="20" spellcheck="false" style="font-family:ui-monospace,monospace" placeholder="Datei öffnen oder einen neuen Pfad eingeben."></textarea><div class="guide-controls"><button id="workspace-save" type="button">Datei speichern</button><button class="secondary" id="workspace-new" type="button">Neue Datei</button><button class="secondary" id="workspace-delete" type="button">Datei löschen</button></div></div></div><pre id="workspace-validation" class="notice" style="white-space:pre-wrap"></pre></article>
                 <article class="card"><h3>Plattformen mit Nutzeranmeldung einrichten</h3><p>Der Agent dokumentiert die Einrichtung und prüft die Verbindung. Login, MFA, CAPTCHA und Berechtigungen bestätigst du selbst im offiziellen Plattformfenster. Passwörter oder Session-Cookies werden niemals an NaturVitale gesendet.</p><div class="guide-controls"><a class="button secondary" href="/assets/naturvitale-browser-companion.zip" download>Browser-Begleiter herunterladen</a><span id="workspace-companion-status" class="notice">Noch nicht installiert</span></div><ol><li>Archiv entpacken.</li><li>Im Browser den Entwicklermodus für Erweiterungen aktivieren.</li><li>„Entpackte Erweiterung laden“ wählen und den entpackten Ordner laden.</li></ol><form id="workspace-browser-form"><label>Plattform<select id="workspace-browser-platform"><option value="tiktok">TikTok</option><option value="youtube">YouTube</option><option value="instagram">Instagram</option><option value="facebook">Facebook</option><option value="x">X</option></select></label><label>Ziel<textarea id="workspace-browser-goal" minlength="5" maxlength="500" required placeholder="Zum Beispiel: Konto verbinden und Veröffentlichung einrichten."></textarea></label><button type="submit">Setup-Agent starten</button></form><div id="workspace-browser-tasks" class="production-grid"></div></article>
-                <div class="disclaimer">Sichere Grenze: Dieses Workspace kann Dateien und statische Prüfungen im eigenen Nutzerprojekt ausführen. Es startet kein beliebiges Terminal und kein Produktions-Deployment. Der Browser-Begleiter zeigt nur offizielle, vom Nutzer bestätigte Schritte an; er liest keine Passwörter, Cookies, Tokens oder Formularinhalte.</div>
+                <div class="disclaimer">Sichere Grenze: Dieses Workspace kann Dateien und statische Prüfungen im eigenen Nutzerprojekt ausführen. Es startet kein beliebiges Terminal und kein Produktions-Deployment. Der Browser-Begleiter zeigt nur offizielle, vom Nutzer bestätigte Schritte an und meldet ausschließlich die erlaubte Plattform-Domain als Fortschrittsnachweis zurück; er liest keine Passwörter, Cookies, Tokens, Formularinhalte oder Seiteninhalte.</div>
             </section>
             <section class="card code-agent studio-module" data-module="code" hidden>
                 <h2>Code-Agent · 0 €</h2>
@@ -2075,7 +2116,7 @@
         }
         async function refreshBrowserTasks() {
             const data = await api('/api/workspace/browser/tasks');
-            $('#workspace-browser-tasks').innerHTML = data.tasks.map(task => `<article><span class="eyebrow">${escapeHtml(task.platform)} · ${escapeHtml(task.status)}</span><h3>${escapeHtml(task.goal)}</h3><ol>${task.steps.map(step => `<li>${escapeHtml(step.label)} · ${escapeHtml(step.status)}</li>`).join('')}</ol>${task.status === 'waiting_user' ? `<a class="button secondary" href="/api/social/oauth/${task.platform}/start">Offizielle ${escapeHtml(task.platform)}-Anmeldung öffnen</a><button class="secondary" type="button" data-browser-step="${task.currentStep}" data-browser-task="${task.id}">Diesen Schritt bestätigen</button>` : ''}</article>`).join('') || '<p>Noch kein Einrichtungsauftrag.</p>';
+            $('#workspace-browser-tasks').innerHTML = data.tasks.map(task => `<article><span class="eyebrow">${escapeHtml(task.platform)} · ${escapeHtml(task.status)}</span><h3>${escapeHtml(task.goal)}</h3><ol>${task.steps.map(step => `<li>${escapeHtml(step.label)} · ${escapeHtml(step.status)}${step.observation ? `<br><small>Browser gesehen: ${escapeHtml(step.observation.hostname)} · ${step.observation.visible ? 'sichtbar' : 'im Hintergrund'} · ${new Date(step.observation.observedAt).toLocaleString('de-DE')}</small>` : ''}</li>`).join('')}</ol>${task.status === 'waiting_user' ? `<a class="button secondary" href="/api/social/oauth/${task.platform}/start">Offizielle ${escapeHtml(task.platform)}-Anmeldung öffnen</a><button class="secondary" type="button" data-browser-step="${task.currentStep}" data-browser-task="${task.id}">Diesen Schritt bestätigen</button>` : ''}</article>`).join('') || '<p>Noch kein Einrichtungsauftrag.</p>';
             document.querySelectorAll('[data-browser-step]').forEach(button => button.onclick = async () => { await api(`/api/workspace/browser/tasks/${button.dataset.browserTask}/advance`, { method: 'POST', body: JSON.stringify({ step: button.dataset.browserStep }) }); await refreshBrowserTasks(); });
         }
         function setupUserWorkspace() {
@@ -2083,6 +2124,7 @@
             updateCompanionStatus();
             setInterval(updateCompanionStatus, 2000);
             window.addEventListener('naturvitale-browser-progress', refreshBrowserTasks);
+            window.addEventListener('naturvitale-browser-observation', refreshBrowserTasks);
             $('#workspace-refresh').onclick = async () => { await refreshUserProjects(); await refreshBrowserTasks(); };
             $('#workspace-project-form').onsubmit = async event => { event.preventDefault(); const form = event.currentTarget; try { const result = await api('/api/workspace/projects', { method: 'POST', body: JSON.stringify({ name: $('#workspace-project-name').value, language: $('#workspace-project-language').value, description: $('#workspace-project-description').value }) }); await refreshUserProjects(); await openUserProject(result.project.id, result.project.name); form.reset(); } catch (error) { $('#workspace-validation').textContent = error.message; } };
             $('#workspace-save').onclick = async () => { if (!workspaceProject) return; try { const result = await api(`/api/workspace/projects/${workspaceProject}/file`, { method: 'PUT', body: JSON.stringify({ path: $('#workspace-file-path').value, content: $('#workspace-editor').value, revision: workspaceFileRevision }) }); workspaceFileRevision = result.file.revision; $('#workspace-validation').textContent = `Gespeichert: ${result.file.path}`; await openUserProject(workspaceProject, $('#workspace-project-title').textContent); } catch (error) { $('#workspace-validation').textContent = error.message; } };
@@ -2473,6 +2515,68 @@
                 : '<p>Noch keine Code-Aufgaben vorhanden.</p>';
         }
 
+        function renderUniversalTask(task) {
+            const root = $('#universal-agent-task');
+            const output = task.output || {};
+            root.hidden = false;
+            root.innerHTML = `<div class="studio-toolbar"><div><span class="eyebrow">Arbeitsplan · Auftrag #${task.id}</span><h3>${escapeHtml(task.title || output.title || 'Universal-Agent Auftrag')}</h3><p>${escapeHtml(output.prompt || '')}</p></div><span class="studio-status">${escapeHtml(task.status || 'briefed')}</span></div><div class="universal-agent-actions">${(output.actions || []).map(action => {
+                const completed = action.status === 'completed';
+                const result = action.result || {};
+                const resultText = result.jobId ? `Serienauftrag #${result.jobId} gestartet.` : result.projectId ? `Privates Projekt erstellt.` : result.browserTaskId ? `Browser-Begleitung #${result.browserTaskId} wartet auf dich.` : '';
+                return `<article class="universal-agent-action"><div><strong>${completed ? '✓ ' : ''}${escapeHtml(action.label)}</strong><p>${escapeHtml(action.description)}</p>${resultText ? `<p class="notice ok">${escapeHtml(resultText)}</p>` : ''}${result.url ? `<a class="button secondary" href="${escapeHtml(result.url)}" target="_blank" rel="noopener">Offizielle Plattform öffnen</a>` : ''}</div>${completed ? '<span class="studio-status">erledigt</span>' : `<button type="button" data-universal-execute="${escapeHtml(action.id)}" ${action.requiresApproval ? 'data-requires-confirmation="true"' : ''}>${action.requiresApproval ? 'Browser begleiten' : 'Jetzt ausführen'}</button>`}</article>`;
+            }).join('')}</div><div class="disclaimer">${(output.safeguards || []).map(escapeHtml).join(' ')}</div>`;
+            root.querySelectorAll('[data-universal-execute]').forEach(button => button.onclick = async () => {
+                if (button.dataset.requiresConfirmation === 'true' && !confirm('Der offizielle Browser wird für einen sicheren geführten Ablauf vorbereitet. Login, MFA, CAPTCHA und Berechtigungen bleiben bei dir. Fortfahren?')) return;
+                button.disabled = true;
+                button.textContent = 'Arbeite …';
+                $('#universal-agent-notice').textContent = 'Sicherer Schritt wird ausgeführt …';
+                try {
+                    const response = await api(`/api/universal-agent/tasks/${task.id}/execute`, { method: 'POST', body: JSON.stringify({ actionId: button.dataset.universalExecute }) });
+                    const updated = response.task;
+                    $('#universal-agent-notice').textContent = response.result?.jobId ? `Videoauftrag #${response.result.jobId} läuft. Du findest den Fortschritt bei „Videos & Social Media“.` : response.result?.browserTaskId ? 'Browser-Begleitung bereit. Öffne die offizielle Plattform und bestätige jeden Schritt im Browser.' : 'Schritt erfolgreich abgeschlossen.';
+                    $('#universal-agent-notice').className = 'notice ok';
+                    renderUniversalTask(updated);
+                    if (response.result?.jobId) showStudioModule('media');
+                    if (response.result?.projectId) showStudioModule('workspace');
+                    await refreshStudio();
+                } catch (error) {
+                    $('#universal-agent-notice').textContent = error.message;
+                    $('#universal-agent-notice').className = 'notice';
+                    button.disabled = false;
+                    button.textContent = button.dataset.requiresConfirmation === 'true' ? 'Browser begleiten' : 'Jetzt ausführen';
+                }
+            });
+        }
+
+        function setupUniversalAgent() {
+            const updateCompanion = () => {
+                const ready = document.documentElement.dataset.nvBrowserCompanion === 'ready';
+                $('#universal-agent-companion-status').textContent = ready
+                    ? 'Browser-Begleiter aktiv. Offizielle Plattformseiten können sichtbar begleitet und bestätigte Fortschritte zurückgemeldet werden.'
+                    : 'Noch nicht installiert. Nach Installation kann der Agent offizielle Plattformseiten neben dem Dashboard begleiten und bestätigte Fortschritte beobachten.';
+            };
+            updateCompanion();
+            window.addEventListener('naturvitale-browser-ready', updateCompanion);
+            $('#universal-agent-form').onsubmit = async event => {
+                event.preventDefault();
+                const button = event.currentTarget.querySelector('button');
+                button.disabled = true;
+                $('#universal-agent-notice').textContent = 'Ziel wird in sichere, kostenlose und freigabepflichtige Schritte zerlegt …';
+                $('#universal-agent-notice').className = 'notice';
+                try {
+                    const response = await api('/api/universal-agent/tasks', { method: 'POST', body: JSON.stringify({ prompt: $('#universal-agent-prompt').value }) });
+                    renderUniversalTask(response.task);
+                    $('#universal-agent-notice').textContent = `${response.task.output.actions.length} sichere Arbeitsschritte erstellt. Externe Aktionen bleiben freigabepflichtig.`;
+                    $('#universal-agent-notice').className = 'notice ok';
+                } catch (error) {
+                    $('#universal-agent-notice').textContent = error.message;
+                } finally { button.disabled = false; }
+            };
+            api('/api/universal-agent/tasks').then(data => {
+                if (data.tasks?.[0]) renderUniversalTask(data.tasks[0]);
+            }).catch(() => {});
+        }
+
         async function renderDashboard() {
             $('#home').hidden = true;
             $('#auth').hidden = true;
@@ -2501,6 +2605,7 @@
             setupGuide();
             setupSocialAutomation();
             setupUserWorkspace();
+            setupUniversalAgent();
             await refreshAutonomy();
             if ($('#autonomy-business-tenant-id').value.trim()) {
                 await refreshBusinessOs($('#autonomy-business-tenant-id').value.trim());

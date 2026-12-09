@@ -1,5 +1,6 @@
 const NV_TASKS_KEY = 'nvBrowserTasks';
 const NV_PENDING_KEY = 'nvPendingBrowserSteps';
+const NV_OBSERVATIONS_KEY = 'nvPendingBrowserObservations';
 const platformForHost = host => {
   if (host.endsWith('youtube.com')) return 'youtube';
   if (host.endsWith('tiktok.com')) return 'tiktok';
@@ -17,13 +18,20 @@ async function showGuide() {
   const task = tasks.find(item => item.platform === platform && item.status === 'waiting_user');
   if (!task) return;
 
+  const { [NV_OBSERVATIONS_KEY]: observations = [] } = await chrome.storage.local.get(NV_OBSERVATIONS_KEY);
+  const recent = observations.some(item => item.taskId === task.id && item.hostname === location.hostname && Date.now() - item.observedAt < 60_000);
+  if (!recent) {
+    observations.push({ taskId: task.id, hostname: location.hostname, visible: document.visibilityState === 'visible', observedAt: Date.now() });
+    await chrome.storage.local.set({ [NV_OBSERVATIONS_KEY]: observations.slice(-30) });
+  }
+
   const step = task.steps.find(item => item.key === task.currentStep);
   const panel = document.createElement('aside');
   panel.id = 'naturvitale-browser-guide';
   panel.innerHTML = `
     <strong>NaturVitale Setup-Agent</strong>
     <p></p>
-    <small>Login, MFA und CAPTCHA bleiben in deinem Browser. Die Erweiterung liest keine Passwörter, Cookies oder Seiteninhalte aus.</small>
+    <small>Login, MFA und CAPTCHA bleiben in deinem Browser. Die Erweiterung liest keine Passwörter, Cookies, Formularinhalte oder Seiteninhalte aus.</small>
     <button type="button">Schritt selbst bestätigen</button>
   `;
   panel.querySelector('p').textContent = `${step?.label || 'Nächster Schritt'}: ${task.goal}`;
@@ -39,3 +47,11 @@ async function showGuide() {
 }
 
 showGuide();
+setInterval(showGuide, 10_000);
+chrome.storage.onChanged.addListener((changes, areaName) => {
+  if (areaName === 'local' && (changes[NV_TASKS_KEY] || changes[NV_PENDING_KEY])) {
+    const panel = document.getElementById('naturvitale-browser-guide');
+    panel?.remove();
+    showGuide();
+  }
+});

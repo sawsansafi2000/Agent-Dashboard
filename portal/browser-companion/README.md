@@ -11,4 +11,4 @@ Lokale Manifest-V3-Erweiterung für Chrome, Edge und Chromium-kompatible Browser
 
 ## Sicherheitsgrenzen
 
-Die Erweiterung darf nur auf NaturVitale und den offiziellen Domains von YouTube, TikTok, Instagram, Facebook und X laufen. Sie liest ausschließlich NaturVitale-Aufgabendaten aus dem lokalen Extension-Speicher. Sie liest keine Passwörter, Cookies, Tokens, DOM-Formularinhalte oder Seiteninhalte aus. Login, MFA, CAPTCHA und abschließende Freigaben bleiben manuelle Nutzeraktionen.
+Die Erweiterung darf nur auf NaturVitale und den offiziellen Domains von YouTube, TikTok, Instagram, Facebook und X laufen. Sie liest ausschließlich NaturVitale-Aufgabendaten aus dem lokalen Extension-Speicher. Als Fortschritt darf sie nur die aktuelle offizielle Plattform-Domain sowie eine manuelle Schrittbestätigung an das Dashboard melden. Sie liest keine Passwörter, Cookies, Tokens, DOM-Formularinhalte oder Seiteninhalte aus. Login, MFA, CAPTCHA und abschließende Freigaben bleiben manuelle Nutzeraktionen.
