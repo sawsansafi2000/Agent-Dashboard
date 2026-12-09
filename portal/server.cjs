@@ -230,7 +230,7 @@ if (!Number.isSafeInteger(apiRateLimit) || apiRateLimit < 1 || apiRateLimit > 10
     throw new Error('Portal-Limits und Error-Retention müssen positive, begrenzte Ganzzahlen sein.');
 }
 const stripe = /^(?:sk|rk)_(test|live)_[A-Za-z0-9]+$/.test(process.env.STRIPE_SECRET_KEY || '')
-    ? new Stripe(process.env.STRIPE_SECRET_KEY)
+    ? new Stripe(process.env.STRIPE_SECRET_KEY, { httpClient: Stripe.createFetchHttpClient(fetch) })
     : null;
 const portalStripeWebhookSecret = () => {
     const dedicated = process.env.STRIPE_PORTAL_WEBHOOK_SECRET || '';
