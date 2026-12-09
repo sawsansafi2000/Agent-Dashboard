@@ -8023,16 +8023,30 @@ app.post('/api/billing/connect/start', requireUser, async (req, res, next) => {
         if (!/^[A-Z]{2}$/.test(country)) return res.status(400).json({ error: 'Ländercode ist ungültig.' });
         let account = await get('SELECT * FROM portal_connect_accounts WHERE user_id = ?', req.portalUser.id);
         if (!account) {
-            const created = await stripe.accounts.create({
-                type: 'express', country, capabilities: { card_payments: { requested: true }, transfers: { requested: true } },
-                metadata: { portalUserId: String(req.portalUser.id), portalEnvironment: portalStripeConnectMode },
-            });
+            const portalUserEmail = String(req.portalUser.email || '').trim().toLowerCase();
+            let connectedAccount = null;
+            if (portalUserEmail) {
+                const remoteAccounts = await stripe.accounts.list({ limit: 100 });
+                connectedAccount = remoteAccounts.data.find(remote =>
+                    String(remote.metadata?.portalUserEmail || '').trim().toLowerCase() === portalUserEmail
+                ) || null;
+            }
+            if (!connectedAccount) {
+                connectedAccount = await stripe.accounts.create({
+                    type: 'express', country, capabilities: { card_payments: { requested: true }, transfers: { requested: true } },
+                    metadata: {
+                        portalUserId: String(req.portalUser.id),
+                        portalUserEmail,
+                        portalEnvironment: portalStripeConnectMode,
+                    },
+                });
+            }
             const now = Date.now();
             await run(`INSERT INTO portal_connect_accounts
                 (user_id, stripe_account_id, country, currency, status, charges_enabled, payouts_enabled, details_submitted, created_at, updated_at)
-                VALUES (?, ?, ?, ?, 'onboarding', ?, ?, ?, ?, ?)`, req.portalUser.id, created.id, country,
-                String(created.default_currency || 'eur').toLowerCase(), Number(Boolean(created.charges_enabled)),
-                Number(Boolean(created.payouts_enabled)), Number(Boolean(created.details_submitted)), now, now);
+                VALUES (?, ?, ?, ?, 'onboarding', ?, ?, ?, ?, ?)`, req.portalUser.id, connectedAccount.id, country,
+                String(connectedAccount.default_currency || 'eur').toLowerCase(), Number(Boolean(connectedAccount.charges_enabled)),
+                Number(Boolean(connectedAccount.payouts_enabled)), Number(Boolean(connectedAccount.details_submitted)), now, now);
             account = await get('SELECT * FROM portal_connect_accounts WHERE user_id = ?', req.portalUser.id);
         }
         const link = await stripe.accountLinks.create({
