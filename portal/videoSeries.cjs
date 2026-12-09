@@ -14,7 +14,56 @@ function planSeries(topic, count = 3) {
     const subject = cleanText(topic, 160);
     if (subject.length < 3) throw new Error('Das Serienthema muss mindestens 3 Zeichen lang sein.');
     const episodeCount = Math.max(1, Math.min(MAX_EPISODES, Number.parseInt(count, 10) || 3));
-    const angles = [
+    const childSeries = /\b(kinder|kinderserie|kindgerechte|kids|kindergarten|grundschule)\b/i.test(subject);
+    const seriesName = cleanText(subject.split(':')[0], 48).replace(/\s+(für|über)\s+.*/i, '') || 'Sternenfreunde';
+    const childAngles = [
+        {
+            title: 'Die verlorene Sternenkarte',
+            scenes: [
+                `${seriesName}: Am Morgen entdecken Milo, Luma und Rudi eine leere Sternenkarte.`,
+                'Milo will sofort losrennen. Luma fragt: „Was brauchen wir zuerst?“ Rudi hört genau hin.',
+                'Gemeinsam teilen sie die Karte in drei Aufgaben, sammeln Hinweise und helfen einander.',
+                'Am Ziel merkt Milo: Gute Teams planen gemeinsam. Lernpunkt: Teamgeist und Problemlösen.',
+            ],
+        },
+        {
+            title: 'Der Mut über der Wolke',
+            scenes: [
+                `${seriesName}: Eine Brücke aus Wolken führt zum Mutstern. Milo ist unsicher.`,
+                'Rudi sagt: „Mut heißt nicht, keine Angst zu haben. Mut heißt, einen sicheren kleinen Schritt zu machen.“',
+                'Luma schlägt vor, die Brücke gemeinsam zu prüfen, Pausen zu machen und um Hilfe zu bitten.',
+                'Der Mutstern leuchtet. Lernpunkt: Gefühle ernst nehmen und sichere Schritte wählen.',
+            ],
+        },
+        {
+            title: 'Das Geheimnis der Mondblume',
+            scenes: [
+                `${seriesName}: Die kleine Mondblume lässt ihre Blätter hängen. Was fehlt ihr wohl?`,
+                'Die Freunde beobachten Licht, Boden und Wasser, statt sofort zu raten.',
+                'Mit einem kleinen Experiment finden sie heraus: Weniger Wasser und mehr sonniges Licht helfen.',
+                'Die Blume öffnet sich. Lernpunkt: Beobachten, vergleichen und die Natur respektieren.',
+            ],
+        },
+        {
+            title: 'Das Wir-hören-zu-Fest',
+            scenes: [
+                `${seriesName}: Luma, Milo und Rudi planen eine Überraschung, doch jeder versteht etwas anderes.`,
+                'Sie sprechen nacheinander, wiederholen die Wünsche und einigen sich auf eine gemeinsame Idee.',
+                'Die Überraschung wird einfach: Ein Lied, selbstgemachte Sterne und Platz für jede Stimme.',
+                'Lernpunkt: Zuhören und freundlich nachfragen verhindert Missverständnisse.',
+            ],
+        },
+        {
+            title: 'Rudis großer kleiner Plan',
+            scenes: [
+                `${seriesName}: Rudi möchte den Weltraumgarten aufräumen, aber die Aufgabe wirkt riesig.`,
+                'Milo teilt alles in kleine Bereiche. Luma macht daraus eine übersichtliche Reihenfolge.',
+                'Nach jedem Bereich feiern die Freunde den Fortschritt und schenken Unbrauchbares nicht weiter.',
+                'Lernpunkt: Große Aufgaben beginnen mit einem kleinen, verantwortungsvollen Schritt.',
+            ],
+        },
+    ];
+    const businessAngles = [
         { title: 'Der Einstieg', hook: `Warum ${subject} gerade jetzt wichtig ist.`, lesson: 'Starte mit dem Problem, das deine Zielgruppe sofort erkennt.', action: 'Notiere heute einen konkreten Schritt.' },
         { title: 'Der häufigste Fehler', hook: `Was bei ${subject} oft Zeit und Geld kostet.`, lesson: 'Trenne sichtbare Aktivität von messbarem Ergebnis und prüfe Annahmen klein.', action: 'Prüfe einen Ablauf auf unnötige Schritte.' },
         { title: 'Das sichere Vorgehen', hook: `So testest du ${subject} ohne großes Risiko.`, lesson: 'Definiere eine kleine Zielgruppe, ein klares Versprechen und ein messbares Erfolgskriterium.', action: 'Plane einen Test für die nächsten sieben Tage.' },
@@ -22,7 +71,19 @@ function planSeries(topic, count = 3) {
         { title: 'Nächster Schritt', hook: `So entwickelst du ${subject} weiter.`, lesson: 'Nutze echte Signale, verbessere einen Engpass und wiederhole nur den funktionierenden Teil.', action: 'Wähle heute eine Kennzahl für die nächste Folge.' },
     ];
     return Array.from({ length: episodeCount }, (_, index) => {
-        const angle = angles[index];
+        if (childSeries) {
+            const angle = childAngles[index];
+            return {
+                episode: index + 1,
+                title: `${seriesName}: ${angle.title}`,
+                hook: angle.scenes[0],
+                durationSeconds: 60,
+                scenes: angle.scenes,
+                caption: `${angle.scenes.join(' ')}\n\nKindgerechte Originalgeschichte · keine Veröffentlichung ohne Freigabe.`,
+                format: 'childrens-story',
+            };
+        }
+        const angle = businessAngles[index];
         const scenes = [
             angle.hook,
             angle.lesson,
@@ -36,6 +97,7 @@ function planSeries(topic, count = 3) {
             durationSeconds: 60,
             scenes,
             caption: `${scenes.join(' ')}\n\nMehr: https://naturvitale.tech/`,
+            format: 'business',
         };
     });
 }
