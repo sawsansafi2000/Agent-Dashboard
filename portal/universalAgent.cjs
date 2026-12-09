@@ -21,16 +21,26 @@ function detectPlatform(prompt) {
     return null;
 }
 
+function extractChildSeriesName(prompt) {
+    const match = prompt.match(/\bKinderserie\s+(?:mit dem Namen\s+|namens\s+|„([^“]+)“|"([^"]+)"|([\p{L}\p{N}][\p{L}\p{N}\- ]{2,34}))/iu);
+    return (match?.[1] || match?.[2] || match?.[3] || '')
+        .replace(/\s+(mit|für|über|und|entwickle).*$/iu, '')
+        .trim()
+        .slice(0, 48);
+}
+
 function planUniversalTask(value) {
     const prompt = cleanPrompt(value);
     const lower = prompt.toLowerCase();
+    const childSeriesName = extractChildSeriesName(prompt);
+    const conciseTitle = childSeriesName ? `${childSeriesName} · sichere Produktion` : prompt.slice(0, 120);
     const actions = [];
     if (/kinderserie|kinderbuch|kinder.*video|serie|video|clip|social.?media/.test(lower)) {
         actions.push({
             id: 'create-series', type: 'series', status: 'ready', requiresApproval: false,
             label: 'Originalvideos lokal erstellen',
             description: 'Plant bis zu drei Folgen und rendert sichere 60-Sekunden-MP4s kostenlos auf dem Server.',
-            topic: prompt.slice(0, 160), count: 3,
+            topic: childSeriesName ? `${childSeriesName}: Kinderserie – ${prompt}`.slice(0, 160) : prompt.slice(0, 160), count: 3,
         });
     }
     if (/app|webseite|website|system|software|code|projekt|automatis|drehbuch|konzept|entwick/.test(lower)) {
@@ -38,7 +48,7 @@ function planUniversalTask(value) {
             id: 'create-workspace', type: 'workspace', status: 'ready', requiresApproval: false,
             label: 'Sicheres Arbeitsprojekt anlegen',
             description: 'Erstellt einen privaten Workspace mit Auftrag, README und sicherem Editor.',
-            name: prompt.slice(0, 70), descriptionText: prompt,
+            name: childSeriesName ? `${childSeriesName} – Produktionsprojekt` : prompt.slice(0, 70), descriptionText: prompt,
         });
     }
     const platform = detectPlatform(prompt);
@@ -56,12 +66,12 @@ function planUniversalTask(value) {
             id: 'create-workspace', type: 'workspace', status: 'ready', requiresApproval: false,
             label: 'Auftrag in einen privaten Arbeitsplan überführen',
             description: 'Legt einen sicheren Projektordner mit dem vollständigen Auftrag an. Danach können Dateien und nächste Schritte dort weiterentwickelt werden.',
-            name: prompt.slice(0, 70), descriptionText: prompt,
+            name: childSeriesName ? `${childSeriesName} – Produktionsprojekt` : prompt.slice(0, 70), descriptionText: prompt,
         });
     }
     return {
         prompt,
-        title: prompt.slice(0, 120),
+        title: conciseTitle.slice(0, 120),
         actions,
         safeguards: [
             'Kostenlose lokale Aktionen werden zuerst genutzt.',
