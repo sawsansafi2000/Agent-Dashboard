@@ -8091,8 +8091,9 @@ app.get('/api/billing/connect/settlements', requireUser, async (req, res, next) 
 app.post('/api/billing/connect/settlements/:id/execute', requireUser, async (req, res, next) => {
     try {
         if (!portalStripeConnectLive) return res.status(409).json({ error: 'Live-Auszahlungen sind deaktiviert.' });
-        if (req.body?.adminSecondFactor !== String(process.env.CONNECT_SETTLEMENT_ADMIN_APPROVAL || '')) {
-            return res.status(403).json({ error: 'Zweite Ausführungsfreigabe fehlt.' });
+        const configuredAdminApproval = String(process.env.CONNECT_SETTLEMENT_ADMIN_APPROVAL || '').trim();
+        if (!configuredAdminApproval || req.body?.adminSecondFactor !== configuredAdminApproval) {
+            return res.status(403).json({ error: 'Zweite Ausführungsfreigabe fehlt oder ist nicht konfiguriert.' });
         }
         const settlementId = Number(req.params.id);
         const settlement = await get(`SELECT s.*, a.stripe_account_id AS stripeAccountId, a.payouts_enabled AS payoutsEnabled
