@@ -8057,8 +8057,11 @@ app.post('/api/billing/connect/start', requireUser, async (req, res, next) => {
         });
         res.json({ url: link.url, mode: portalStripeConnectMode });
     } catch (error) {
-        console.error('[Stripe Connect Onboarding]', error.message);
-        res.status(502).json({ error: 'Stripe-Connect-Onboarding konnte nicht gestartet werden.' });
+        console.error('[Stripe Connect Onboarding]', error.type || error.name, error.code || '', error.message);
+        const stripeError = ['StripePermissionError', 'StripeInvalidRequestError', 'StripeConnectionError', 'StripeAPIError'].includes(error.type || '')
+            ? { stripeCode: error.code || error.type }
+            : {};
+        res.status(502).json({ error: 'Stripe-Connect-Onboarding konnte nicht gestartet werden.', ...stripeError });
     }
 });
 
