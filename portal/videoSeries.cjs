@@ -4,14 +4,19 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const { spawn } = require('node:child_process');
-const meSpeak = require('mespeak');
-const pureImage = require('pureimage');
-const ffmpegPath = require('ffmpeg-static') || 'ffmpeg';
-const overlayFont = pureImage.registerFont(require.resolve('dejavu-fonts-ttf/ttf/DejaVuSans.ttf'), 'NV Sans');
-overlayFont.loadSync();
+const meSpeak = require('./vendor/mespeak/src/index.js');
+let pureImage = null;
+let overlayFont = null;
+try {
+    pureImage = require('pureimage');
+    overlayFont = pureImage.registerFont(require.resolve('dejavu-fonts-ttf/ttf/DejaVuSans.ttf'), 'NV Sans');
+    overlayFont.loadSync();
+} catch (_) {}
+let ffmpegPath = 'ffmpeg';
+try { ffmpegPath = require('ffmpeg-static') || ffmpegPath; } catch (_) {}
 
-meSpeak.loadConfig(require('mespeak/src/mespeak_config.json'));
-meSpeak.loadVoice(require('mespeak/voices/de.json'));
+meSpeak.loadConfig(require('./vendor/mespeak/src/mespeak_config.json'));
+meSpeak.loadVoice(require('./vendor/mespeak/voices/de.json'));
 
 const MAX_EPISODES = 5;
 const SCENE_SECONDS = 7.5;
@@ -249,6 +254,7 @@ async function encodePng(bitmap, filePath) {
 }
 
 async function createSceneOverlay(scene, episode, sceneIndex, directory) {
+    if (!pureImage || !overlayFont) return null;
     const pathOut = path.join(directory, `overlay-${sceneIndex}.png`);
     const bitmap = pureImage.make(720, 1280);
     const context = bitmap.getContext('2d');
@@ -267,7 +273,7 @@ async function createSceneOverlay(scene, episode, sceneIndex, directory) {
 }
 
 async function createCharacterSprites(characters, directory) {
-    if (!characters?.length) return [];
+    if (!pureImage || !overlayFont || !characters?.length) return [];
     const sprites = [];
     for (const character of characters) {
         const bitmap = pureImage.make(150, 300);
@@ -292,6 +298,30 @@ async function createCharacterSprites(characters, directory) {
     return sprites;
 }
 
+function systemCharacterFilters(characters, sceneIndex, action) {
+    if (!characters?.length) return [];
+    const bases = [82, 294, 506];
+    return characters.flatMap((character, index) => {
+        const phase = index * 1.7 + sceneIndex * 0.65;
+        const move = action === 'characters-enter' || action === 'teamwork' || action === 'first-step' ? 24 : 10;
+        const x = `${bases[index] || bases[0]}+${move}*sin(t*1.25+${phase})`;
+        const y = `790+${move / 2}*cos(t*1.7+${phase})`;
+        const body = character.bodyColor.replace('#', '0x');
+        const accent = character.accentColor.replace('#', '0x');
+        return [
+            `drawbox=x='${x}':y='${y}':w=128:h=172:color=${body}@1:t=fill`,
+            `drawbox=x='${x}+18':y='${y}-105':w=92:h=92:color=${accent}@1:t=fill`,
+            `drawbox=x='${x}+31':y='${y}-79':w=10:h=10:color=0x15251f@1:t=fill`,
+            `drawbox=x='${x}+69':y='${y}-79':w=10:h=10:color=0x15251f@1:t=fill`,
+            `drawbox=x='${x}+42':y='${y}+36':w=44:h=9:color=${accent}@1:t=fill`,
+        ];
+    });
+}
+
+function ffmpegText(value) {
+    return cleanText(value, 500).replace(/\\/g, '\\\\').replace(/:/g, '\\:').replace(/'/g, '’').replace(/%/g, '\\%');
+}
+
 function wavDuration(buffer) {
     const sampleRate = buffer.readUInt32LE(24);
     const byteRate = buffer.readUInt32LE(28);
@@ -314,21 +344,39 @@ async function renderScene(scene, episode, sceneIndex, directory, sprites) {
     const duration = Number(scene.duration || SCENE_SECONDS);
     const audioTempo = Math.max(1, narration.duration ? narration.duration / Math.max(1, duration - 0.45) : 1);
     const movement = (sceneIndex % 2 ? 1 : -1) * (5 + sceneIndex % 3);
-    const args = ['-y', '-f', 'lavfi', '-i', `color=c=${palette[0].replace('#', '0x')}:s=720x1280:r=30:d=${duration}`, '-i', narration.path, '-loop', '1', '-i', overlayPath];
-    for (const sprite of sprites) args.push('-loop', '1', '-i', sprite.path);
-    const filters = [
-        `[0:v]drawbox=x=0:y=0:w=iw:h=ih:color=${palette[0]}@1:t=fill,drawbox=x=0:y=0:w=iw:h=560:color=${palette[1]}@0.35:t=fill,drawbox=x='-30+${movement}*sin(t*.7)':y=0:w=210:h=1280:color=${palette[2]}@0.11:t=fill,drawbox=x='530-${movement}*sin(t*.9)':y=0:w=180:h=1280:color=${palette[2]}@0.08:t=fill,fade=t=in:st=0:d=0.22,fade=t=out:st=${Math.max(0, duration - 0.25)}:d=0.25[bg]`,
-        `[bg][2:v]overlay=0:0:shortest=1[tmp0]`,
-    ];
-    let last = 'tmp0';
-    sprites.forEach((sprite, index) => {
-        const x = [76, 285, 494][index] || 76;
-        const amplitude = scene.action === 'teamwork' || scene.action === 'characters-enter' ? 24 : 10;
-        const phase = index * 1.7 + sceneIndex * 0.65;
-        const next = `tmp${index + 1}`;
-        filters.push(`[${last}][${index + 3}:v]overlay=x='${x}+${amplitude}*sin(t*1.25+${phase})':y='690+${amplitude / 2}*cos(t*1.7+${phase})':shortest=1[${next}]`);
-        last = next;
-    });
+    const usePngLayers = Boolean(overlayPath && sprites.length);
+    const args = ['-y', '-f', 'lavfi', '-i', `color=c=${palette[0].replace('#', '0x')}:s=720x1280:r=30:d=${duration}`, '-i', narration.path];
+    if (usePngLayers) {
+        args.push('-loop', '1', '-i', overlayPath);
+        for (const sprite of sprites) args.push('-loop', '1', '-i', sprite.path);
+    }
+    const backgroundFilters = `drawbox=x=0:y=0:w=iw:h=ih:color=${palette[0]}@1:t=fill,drawbox=x=0:y=0:w=iw:h=560:color=${palette[1]}@0.35:t=fill,drawbox=x='-30+${movement}*sin(t*.7)':y=0:w=210:h=1280:color=${palette[2]}@0.11:t=fill,drawbox=x='530-${movement}*sin(t*.9)':y=0:w=180:h=1280:color=${palette[2]}@0.08:t=fill,fade=t=in:st=0:d=0.22,fade=t=out:st=${Math.max(0, duration - 0.25)}:d=0.25`;
+    let filters;
+    let last;
+    if (usePngLayers) {
+        filters = [`[0:v]${backgroundFilters}[bg]`, `[bg][2:v]overlay=0:0:shortest=1[tmp0]`];
+        last = 'tmp0';
+        sprites.forEach((sprite, index) => {
+            const x = [76, 285, 494][index] || 76;
+            const amplitude = scene.action === 'teamwork' || scene.action === 'characters-enter' ? 24 : 10;
+            const phase = index * 1.7 + sceneIndex * 0.65;
+            const next = `tmp${index + 1}`;
+            filters.push(`[${last}][${index + 3}:v]overlay=x='${x}+${amplitude}*sin(t*1.25+${phase})':y='690+${amplitude / 2}*cos(t*1.7+${phase})':shortest=1[${next}]`);
+            last = next;
+        });
+    } else {
+        const subtitle = wrapText(scene.subtitle || scene.narration, 31, 4).replace(/\n/g, '\\n');
+        const title = wrapText(episode.title, 28, 2).replace(/\n/g, '\\n');
+        const visualFilters = [
+            ...systemCharacterFilters(episode.seriesBible?.characters, sceneIndex, scene.action),
+            `drawtext=font='DejaVu Sans':text='${ffmpegText(episode.seriesBible?.title || 'NaturVitale')}':fontcolor=white:fontsize=24:x=42:y=52`,
+            `drawtext=font='DejaVu Sans':text='${ffmpegText(`FOLGE ${episode.episode} · ${sceneIndex + 1}/${episode.scenes.length}`)}':fontcolor=${palette[2]}:fontsize=22:x=42:y=96`,
+            `drawtext=font='DejaVu Sans':text='${ffmpegText(title)}':fontcolor=white:fontsize=30:x=42:y=150:line_spacing=5:box=1:boxcolor=${palette[0]}@0.65:boxborderw=14`,
+            `drawtext=font='DejaVu Sans':text='${ffmpegText(subtitle)}':fontcolor=white:fontsize=31:x=42:y=1015:line_spacing=10:box=1:boxcolor=${palette[0]}@0.82:boxborderw=20`,
+        ];
+        filters = [`[0:v]${backgroundFilters},${visualFilters.join(',')}[vout]`];
+        last = 'vout';
+    }
     args.push('-filter_complex', filters.join(';'), '-map', `[${last}]`, '-map', '1:a:0');
     args.push('-af', `atempo=${Math.min(2, audioTempo).toFixed(4)},apad,volume=0.82,afade=t=in:st=0:d=0.15,afade=t=out:st=${Math.max(0, duration - 0.35)}:d=0.3`, '-t', String(duration), '-shortest', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '25', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '96k', '-ar', '44100', '-ac', '2', '-movflags', '+faststart', outputPath);
     await runFfmpeg(args);
