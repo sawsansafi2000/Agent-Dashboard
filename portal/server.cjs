@@ -4282,8 +4282,8 @@ async function renderVideoSeriesProduction(productionId) {
         const userId = Number(production.user_id);
         const account = job.accountId ? await get(`SELECT id, platform FROM portal_social_accounts WHERE id = ? AND user_id = ? AND status = 'active'`, job.accountId, userId) : null;
         const userDirectory = path.join(socialMediaRoot, String(userId), 'series');
-        const created = [];
-        for (const episode of plan) {
+        const created = Array.isArray(job.episodes) ? job.episodes.slice(0, plan.length) : [];
+        for (const episode of plan.slice(created.length)) {
             const mediaId = crypto.randomUUID();
             const clipId = crypto.randomUUID();
             const filename = `${String(job.topic).replace(/[^a-zA-Z0-9äöüÄÖÜß-]+/g, '-').slice(0, 40) || 'naturvitale-serie'}-folge-${episode.episode}.mp4`;
@@ -4302,7 +4302,20 @@ async function renderVideoSeriesProduction(productionId) {
                         job.autoPublish ? 'approved' : 'draft', job.autoPublish ? now : null, now, now);
                 }
             });
-            created.push({ ...episode, clipId, mediaId, downloadUrl: `/api/social/clips/${clipId}/download`, postCreated: Boolean(account), publishMode: account ? (job.autoPublish ? 'approved' : 'draft') : 'none' });
+            created.push({
+                ...episode,
+                clipId,
+                mediaId,
+                downloadUrl: `/api/social/clips/${clipId}/download`,
+                postCreated: Boolean(account),
+                publishMode: account ? (job.autoPublish ? 'approved' : 'draft') : 'none',
+                bytes: rendered.bytes,
+                sceneCount: rendered.sceneCount,
+                durationSeconds: rendered.durationSeconds,
+                hasNarration: rendered.hasNarration,
+                renderingMode: rendered.renderingMode,
+                characterRegistry: rendered.characterRegistry,
+            });
             await run(`UPDATE portal_studio_productions SET output_json = ?, updated_at = ? WHERE id = ?`, JSON.stringify({ ...job, completed: created.length, episodes: created }), Date.now(), productionId);
         }
         await run(`UPDATE portal_studio_productions SET status = 'completed', output_json = ?, updated_at = ? WHERE id = ?`, JSON.stringify({ ...job, completed: created.length, episodes: created }), Date.now(), productionId);
@@ -4348,7 +4361,7 @@ app.post('/api/social/series', requireUser, express.json({ limit: '16kb' }), rat
             && process.env.SOCIAL_PUBLISHING_ENABLED === 'true'
             && String(req.portalUser.email || '').toLowerCase() === String(process.env.SUPPORT_EMAIL || '').toLowerCase();
         const now = Date.now();
-        const output = { topic, count, accountId: account?.id || null, autoPublish, completed: 0, plan };
+        const output = { topic, count, accountId: account?.id || null, autoPublish, completed: 0, seriesBible: plan[0]?.seriesBible || null, plan };
         const result = await run(`INSERT INTO portal_studio_productions(user_id, kind, title, status, brief, output_json, created_at, updated_at)
             VALUES (?, 'series', ?, 'producing', ?, ?, ?, ?)`, req.portalUser.id, `1-Minuten-Serie: ${topic}`.slice(0, 160), topic, JSON.stringify(output), now, now);
         setImmediate(() => { void renderVideoSeriesProduction(Number(result.lastID)); });
@@ -9192,7 +9205,7 @@ app.post('/api/universal-agent/tasks/:taskId/execute', requireUser, rateLimit('u
                 WHERE user_id = ? AND kind = 'series' AND created_at > ?`, req.portalUser.id, now - 24 * 60 * 60 * 1000);
             if (Number(recentSeries?.count || 0) >= 6) return res.status(429).json({ error: 'Das kostenlose Tageslimit von sechs Serienproduktionen ist erreicht.' });
             const plan = videoSeries.planSeries(action.topic, action.count);
-            const seriesOutput = { topic: action.topic, count: action.count, accountId: null, autoPublish: false, completed: 0, plan, universalAgentTaskId: taskId };
+            const seriesOutput = { topic: action.topic, count: action.count, accountId: null, autoPublish: false, completed: 0, seriesBible: plan[0]?.seriesBible || null, plan, universalAgentTaskId: taskId };
             const inserted = await run(`INSERT INTO portal_studio_productions(user_id, kind, title, status, brief, output_json, created_at, updated_at)
                 VALUES (?, 'series', ?, 'producing', ?, ?, ?, ?)`, req.portalUser.id, `Universal-Agent-Serie: ${action.topic}`.slice(0, 160), action.topic, JSON.stringify(seriesOutput), now, now);
             setImmediate(() => { void renderVideoSeriesProduction(Number(inserted.lastID)); });
