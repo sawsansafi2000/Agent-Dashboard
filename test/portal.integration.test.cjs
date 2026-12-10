@@ -481,6 +481,9 @@ test('public portal generates local templates and fulfills paid workflow access 
         const unauthenticatedDashboard = await fetch(`${baseUrl}/dashboard`, { redirect: 'manual' });
         assert.equal(unauthenticatedDashboard.status, 302);
         assert.equal(unauthenticatedDashboard.headers.get('location'), '/login');
+        const ownerEntryPage = await fetch(`${baseUrl}/owner`);
+        assert.equal(ownerEntryPage.status, 200);
+        assert.match(await ownerEntryPage.text(), /NV Owner Workspace/);
         const loginPage = await fetch(`${baseUrl}/login`);
         const loginHtml = await loginPage.text();
         assert.match(loginHtml, /function renderAuth/);

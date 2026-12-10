@@ -38,7 +38,8 @@
 const prefix = location.pathname.startsWith('/agenten-intern/') ? '/agenten-intern' : '';
 const api = async (path, options={}) => {
   const csrfToken=document.cookie.split('; ').find(value=>value.startsWith('nv_admin_csrf='))?.slice(14)||'';
-  const response = await fetch(prefix + path, {credentials:'same-origin',...options,headers:{...(options.body?{'Content-Type':'application/json'}:{}),...(options.method&&!['GET','HEAD'].includes(options.method)?{'X-CSRF-Token':csrfToken}:{}),...options.headers}});
+  const gatewayAuth=typeof window.__NV_GATEWAY_AUTH__==='string'?window.__NV_GATEWAY_AUTH__:'';
+  const response = await fetch(prefix + path, {credentials:'same-origin',...options,headers:{...(gatewayAuth?{'Authorization':gatewayAuth}:{}),...(options.body?{'Content-Type':'application/json'}:{}),...(options.method&&!['GET','HEAD'].includes(options.method)?{'X-CSRF-Token':csrfToken}:{}),...options.headers}});
   const data = response.status===204 ? {} : await response.json().catch(()=>({}));
   if(!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
   return data;
