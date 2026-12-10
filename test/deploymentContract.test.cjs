@@ -7,8 +7,8 @@ const test = require('node:test');
 async function read(path) { return fs.readFile(path, 'utf8'); }
 
 test('production Compose and Caddy routes match the documented topology', async () => {
-    const [compose, caddy, dockerfile, example] = await Promise.all([
-        read('compose.yaml'), read('deploy/Caddyfile'), read('Dockerfile'), read('.env.example'),
+    const [compose, caddy, dockerfile, example, entrypoint] = await Promise.all([
+        read('compose.yaml'), read('deploy/Caddyfile'), read('Dockerfile'), read('.env.example'), read('deploy/docker-entrypoint.sh'),
     ]);
     for (const service of ['portal:', 'portal-egress-proxy:', 'portal-backup:', 'portal-offsite-backup:', 'app:', 'caddy:']) {
         assert.match(compose, new RegExp(`^  ${service.replace(':', '\\:')}`, 'm'));
@@ -19,6 +19,8 @@ test('production Compose and Caddy routes match the documented topology', async 
     assert.match(compose, /RCLONE_CONFIG_HETZNER_ENDPOINT: \$\{PORTAL_OFFSITE_ENDPOINT:-https:\/\/hel1\.your-objectstorage\.com\}/);
     assert.match(compose, /RCLONE_CONFIG_HETZNER_REGION: \$\{PORTAL_OFFSITE_REGION:-hel1\}/);
     assert.match(caddy, /handle_path \/agenten-intern\/\*/);
+    assert.match(caddy, /handle \/agenten-intern\/ \{\s*redir \/agenten-intern\/admin-dev 308/);
+    assert.match(entrypoint, /caddy reload --config \/etc\/caddy\/Caddyfile/);
     assert.match(caddy, /@stripe_webhook path \/api\/stripe-webhook/);
     assert.match(caddy, /handle \/api\/\*/);
     assert.match(dockerfile, /\/app\/portal \.\/portal/);
