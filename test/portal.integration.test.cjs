@@ -483,7 +483,11 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(unauthenticatedDashboard.headers.get('location'), '/login');
         const ownerEntryPage = await fetch(`${baseUrl}/owner`);
         assert.equal(ownerEntryPage.status, 200);
-        assert.match(await ownerEntryPage.text(), /NV Owner Workspace/);
+        const ownerEntryHtml = await ownerEntryPage.text();
+        assert.match(ownerEntryHtml, /NV Owner Workspace/);
+        assert.match(ownerEntryHtml, /selector\.startsWith\('#'\)/);
+        assert.match(ownerEntryHtml, /selector\.slice\(1\)/);
+        assert.match(ownerEntryHtml, /\$\('#owner-login'\)\.onsubmit/);
         const loginPage = await fetch(`${baseUrl}/login`);
         const loginHtml = await loginPage.text();
         assert.match(loginHtml, /function renderAuth/);
