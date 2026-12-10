@@ -24,7 +24,11 @@
     }
 
     handle /agenten-intern {
-        redir /agenten-intern/ 308
+        redir /agenten-intern/admin-dev 308
+    }
+
+    handle /agenten-intern/ {
+        redir /agenten-intern/admin-dev 308
     }
 
     handle /agenten-intern/api/email-readiness {

@@ -498,6 +498,15 @@ db.serialize(() => {
         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
         updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
     )`);
+    db.run(`CREATE TABLE IF NOT EXISTS admin_copilot_messages (
+        id TEXT PRIMARY KEY,
+        actor TEXT NOT NULL,
+        role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+        message TEXT NOT NULL,
+        run_id TEXT REFERENCES admin_coding_runs(id) ON DELETE SET NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )`);
+    db.run('CREATE INDEX IF NOT EXISTS admin_copilot_messages_actor_time ON admin_copilot_messages(actor, created_at DESC)');
 
     db.run(`CREATE TABLE IF NOT EXISTS runner_control_audit (
         id TEXT PRIMARY KEY,
@@ -4811,6 +4820,82 @@ app.get('/api/admin-dev/readiness', requireAdminDev, (_req, res) => {
     res.json(systemReadiness(process.env));
 });
 
+app.get('/api/admin-dev/copilot/status', requireAdminDev, async (_req, res) => {
+    const baseUrl = (process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434').replace(/\/$/, '');
+    const configuredModel = process.env.OLLAMA_CODER_MODEL || 'qwen2.5-coder:0.5b';
+    let localModel = { ready: false, reason: 'Lokaler Modellserver wurde nicht erreicht.' };
+    try {
+        const response = await fetch(`${baseUrl}/api/tags`, { signal: AbortSignal.timeout(4000) });
+        const body = await response.json().catch(() => ({}));
+        if (response.ok) {
+            const models = Array.isArray(body.models) ? body.models.map(model => model.name).filter(Boolean) : [];
+            const configuredAvailable = models.includes(configuredModel);
+            localModel = { ready: configuredAvailable, reason: configuredAvailable ? `${configuredModel} ist verfügbar.` : models.length ? `${configuredModel} ist nicht installiert; verfügbar: ${models.join(', ').slice(0, 240)}.` : 'Kein lokales Modell installiert.', models };
+        } else localModel = { ready: false, reason: `Lokaler Modellserver antwortete mit HTTP ${response.status}.` };
+    } catch (error) { localModel = { ready: false, reason: `Lokaler Modellserver nicht erreichbar: ${error.message.slice(0, 180)}` }; }
+    res.json({
+        title: 'NV Owner Copilot',
+        localModel: { ...localModel, configuredModel },
+        externalModelCalls: 0,
+        costCents: 0,
+        writeEnabled: ADMIN_DEV_WRITE_ENABLED,
+        githubPromotionEnabled: process.env.GITHUB_PROMOTION_ENABLED === 'true',
+        branchProtectionVerified: process.env.GITHUB_BRANCH_PROTECTION_VERIFIED === 'true',
+        sandboxEngine: process.env.CODING_SANDBOX_ENGINE || 'docker',
+    });
+});
+
+app.get('/api/admin-dev/copilot/messages', requireAdminDev, (req, res) => {
+    db.all(
+        `SELECT id, role, message, run_id AS runId, created_at AS createdAt
+         FROM admin_copilot_messages WHERE actor = ? ORDER BY rowid DESC LIMIT 40`,
+        [req.adminDevActor || ADMIN_DEV_USERNAME],
+        (error, rows) => error
+            ? res.status(500).json({ success: false, error: error.message })
+            : res.json({ messages: rows.reverse() }),
+    );
+});
+
+app.post('/api/admin-dev/copilot', requireAdminDev, async (req, res) => {
+    const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+    if (message.length < 10 || message.length > 12_000) return res.status(400).json({ success: false, error: 'Auftrag muss 10 bis 12000 Zeichen lang sein.' });
+    const actor = req.adminDevActor || ADMIN_DEV_USERNAME;
+    const title = String(message.split(/[\n.!?]/, 1)[0] || 'Owner-Auftrag').trim().slice(0, 120);
+    const userMessageId = randomUUID();
+    try {
+        await new Promise((resolve, reject) => db.run(
+            `INSERT INTO admin_copilot_messages(id, actor, role, message) VALUES (?, ?, 'user', ?)`,
+            [userMessageId, actor, message],
+            error => error ? reject(error) : resolve(),
+        ));
+        const run = await executeCodingTask({ title: title.length >= 3 ? title : 'Owner-Auftrag', prompt: message, mode: 'local' });
+        await new Promise((resolve, reject) => db.run(
+            `INSERT INTO admin_coding_runs(id, actor, title, prompt, mode, model, cost_cents, status, payload_json)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [run.id, actor, run.title, run.prompt, run.mode, run.model, run.costCents, run.status, JSON.stringify(run)],
+            error => error ? reject(error) : resolve(),
+        ));
+        const assistantMessage = run.proposedPatch === 'NO_CHANGES'
+            ? 'Ich habe den Auftrag geprüft, aber keine sichere Code-Änderung gefunden. Bitte nenne gewünschte Dateien oder ein konkretes beobachtbares Ergebnis.'
+            : `Ich habe ${run.sourceRevisions.length} relevante Datei${run.sourceRevisions.length === 1 ? '' : 'en'} geladen und einen isoliert prüfbaren Patch vorbereitet. Kosten: 0 Cent. Starte die Freigabeprüfung, um Build und Tests in einem separaten Worktree auszuführen.`;
+        await new Promise((resolve, reject) => db.run(
+            `INSERT INTO admin_copilot_messages(id, actor, role, message, run_id) VALUES (?, ?, 'assistant', ?, ?)`,
+            [randomUUID(), actor, assistantMessage, run.id],
+            error => error ? reject(error) : resolve(),
+        ));
+        kernel.logAudit('ADMIN_OWNER_COPILOT_TASK', `${actor} stellte einen Owner-Copilot-Auftrag: ${run.title}.`);
+        res.status(201).json({ message: assistantMessage, run, costCents: 0, externalModelCalls: 1 });
+    } catch (error) {
+        const assistantMessage = `Der Auftrag konnte nicht ausgeführt werden: ${error.message}`;
+        await new Promise(resolve => db.run(
+            `INSERT INTO admin_copilot_messages(id, actor, role, message) VALUES (?, ?, 'assistant', ?)`,
+            [randomUUID(), actor, assistantMessage],
+            () => resolve(),
+        ));
+        res.status(Number.isSafeInteger(error.statusCode) ? error.statusCode : 500).json({ success: false, error: error.message, message: assistantMessage });
+    }
+});
+
 app.get('/api/admin-dev/session', (req, res) => {
     res.json({
         authenticated: adminDevAuthenticated(req),
@@ -5158,9 +5243,36 @@ function startRunnerProcess() {
     });
 }
 
+function runHostCommand(command, args, timeoutMs = 15_000) {
+    return new Promise((resolve, reject) => {
+        const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+        let stdout = '';
+        let stderr = '';
+        const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
+        child.stdout.on('data', chunk => { stdout += chunk; });
+        child.stderr.on('data', chunk => { stderr += chunk; });
+        child.once('error', error => { clearTimeout(timer); reject(error); });
+        child.once('close', code => { clearTimeout(timer); code === 0 ? resolve({ stdout, stderr }) : reject(new Error(stderr || `Befehl endete mit ${code}`)); });
+    });
+}
+
+async function reloadCaddyGateway() {
+    if (process.env.NODE_ENV !== 'production' || !fs.existsSync('/var/run/docker.sock')) return;
+    try {
+        const found = await runHostCommand('docker', ['ps', '-q', '--filter', 'label=com.docker.compose.service=caddy']);
+        const containerId = found.stdout.trim().split(/\s+/).find(Boolean);
+        if (!containerId) return;
+        await runHostCommand('docker', ['exec', containerId, 'caddy', 'reload', '--config', '/etc/caddy/Caddyfile', '--adapter', 'caddyfile']);
+        kernel.logAudit('GATEWAY_CONFIG_RELOADED', 'Caddy-Konfiguration nach App-Deployment erneut geladen.');
+    } catch (error) {
+        console.warn('[GATEWAY] Caddy-Konfiguration konnte nicht automatisch neu geladen werden:', error.message.slice(0, 300));
+    }
+}
+
 const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`[SERVER] Enterprise Agent OS läuft auf http://localhost:${PORT}`);
     void retryPendingMissions();
+    void reloadCaddyGateway();
     startRunnerProcess();
 });
 

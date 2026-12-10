@@ -20,7 +20,18 @@ function normalizeTask(input) {
 }
 
 function inferFiles(prompt) {
-    const matches = [...prompt.matchAll(/(?:^|\s)([A-Za-z0-9_.\-/]+\.(?:ts|tsx|js|cjs|mjs|html|css|ejs|json|md|yaml|yml))/g)].map(item => item[1]);
+    const matches = [...prompt.matchAll(/(?:^|\s)([A-Za-z0-9_.\-/]+\.(?:tsx|jsx|cjs|mjs|html|css|ejs|json|yaml|yml|ts|js|md))(?=\s|$|[),.;:!?])/g)].map(item => item[1]);
+    const lower = String(prompt).toLowerCase();
+    const contextualFiles = [
+        [/kinderserie|video.*serie|serien.*video|render|ffmpeg|charakter/, ['portal/videoSeries.cjs', 'portal/videoSeries.test.cjs']],
+        [/dashboard|nutz(er|eransicht)|landing|oberfläche|design|ui\b|frontend/, ['portal/index.html']],
+        [/universal.*agent|copilot|browser.*begleit|browser-agent/, ['portal/universalAgent.cjs', 'portal/server.cjs', 'portal/index.html']],
+        [/admin|owner|intern|programmi|coding-agent/, ['public/admin-dev.html', 'src/server.cjs', 'src/codingAgent.cjs']],
+        [/stripe|zahlung|checkout|connect|auszahlung|30\/70/, ['portal/server.cjs', 'test/portal.integration.test.cjs']],
+        [/social|facebook|instagram|youtube|tiktok|twitter|publiz/, ['portal/socialAutomation.cjs', 'portal/server.cjs']],
+        [/deployment|produktiv|docker|caddy|server/, ['compose.yaml', 'Dockerfile', 'deploy/Caddyfile', '.github/workflows/ci.yml']],
+    ];
+    for (const [pattern, files] of contextualFiles) if (pattern.test(lower)) matches.push(...files);
     return [...new Set(matches)].slice(0, 20);
 }
 
@@ -154,4 +165,4 @@ async function createRunWorkspace(root, runId) {
     return gitWorkspace.createWorktree(root, runId);
 }
 
-module.exports = { executeCodingTask, executeAutonomously, normalizeTask, runLocalModel, createRunWorkspace };
+module.exports = { executeCodingTask, executeAutonomously, normalizeTask, inferFiles, runLocalModel, createRunWorkspace };

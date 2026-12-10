@@ -481,6 +481,13 @@ test('public portal generates local templates and fulfills paid workflow access 
         const unauthenticatedDashboard = await fetch(`${baseUrl}/dashboard`, { redirect: 'manual' });
         assert.equal(unauthenticatedDashboard.status, 302);
         assert.equal(unauthenticatedDashboard.headers.get('location'), '/login');
+        const ownerEntryPage = await fetch(`${baseUrl}/owner`);
+        assert.equal(ownerEntryPage.status, 200);
+        const ownerEntryHtml = await ownerEntryPage.text();
+        assert.match(ownerEntryHtml, /NV Owner Workspace/);
+        assert.match(ownerEntryHtml, /selector\.startsWith\('#'\)/);
+        assert.match(ownerEntryHtml, /selector\.slice\(1\)/);
+        assert.match(ownerEntryHtml, /\$\('#owner-login'\)\.onsubmit/);
         const loginPage = await fetch(`${baseUrl}/login`);
         const loginHtml = await loginPage.text();
         assert.match(loginHtml, /function renderAuth/);
@@ -530,6 +537,39 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.ok(studioOverview.roleCatalog.some(role => role.name === 'Master-Orchestrator'));
         assert.ok(studioOverview.roleCatalog.some(role => role.name === 'Smart-Resume-Agent'));
         assert.ok(studioOverview.roleCatalog.some(role => role.name === 'Conversion- & Funnel-Agent'));
+        const universalTaskCreate = await fetch(`${baseUrl}/api/universal-agent/tasks`, {
+            method: 'POST', headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({ prompt: 'Entwickle eine Kinderserie, lege das Projekt an und richte YouTube sicher ein.' }),
+        });
+        assert.equal(universalTaskCreate.status, 201);
+        const universalTask = (await universalTaskCreate.json()).task;
+        assert.deepEqual(universalTask.output.actions.map(action => action.type), ['series', 'workspace', 'browser']);
+        const universalTaskList = await fetch(`${baseUrl}/api/universal-agent/tasks`, { headers: { cookie: firstCookie } });
+        assert.equal(universalTaskList.status, 200);
+        assert.equal((await universalTaskList.json()).tasks[0].id, universalTask.id);
+        const executeUniversalWorkspace = await fetch(`${baseUrl}/api/universal-agent/tasks/${universalTask.id}/execute`, {
+            method: 'POST', headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({ actionId: 'create-workspace' }),
+        });
+        assert.equal(executeUniversalWorkspace.status, 200);
+        assert.ok((await executeUniversalWorkspace.json()).result.projectId);
+        const executeUniversalBrowser = await fetch(`${baseUrl}/api/universal-agent/tasks/${universalTask.id}/execute`, {
+            method: 'POST', headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({ actionId: 'guide-browser' }),
+        });
+        assert.equal(executeUniversalBrowser.status, 200);
+        const universalBrowserTask = (await executeUniversalBrowser.json()).result;
+        assert.equal(universalBrowserTask.platform, 'youtube');
+        const observeUniversalBrowser = await fetch(`${baseUrl}/api/workspace/browser/tasks/${universalBrowserTask.browserTaskId}/observe`, {
+            method: 'POST', headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({ hostname: 'studio.youtube.com', visible: true }),
+        });
+        assert.equal(observeUniversalBrowser.status, 200);
+        const rejectUniversalObservation = await fetch(`${baseUrl}/api/workspace/browser/tasks/${universalBrowserTask.browserTaskId}/observe`, {
+            method: 'POST', headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({ hostname: 'example.test', visible: true }),
+        });
+        assert.equal(rejectUniversalObservation.status, 403);
         const bootstrapAgents = await fetch(`${baseUrl}/api/studio/agents/bootstrap`, { method: 'POST', headers: { cookie: firstCookie, origin: baseUrl } });
         assert.equal(bootstrapAgents.status, 201);
         const bootstrapData = await bootstrapAgents.json();

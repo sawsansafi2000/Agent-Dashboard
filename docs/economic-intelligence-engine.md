@@ -25,7 +25,7 @@ Diese Spezifikation verspricht keine Gewinne und erlaubt keine ungenehmigten Fin
 | Integrationen | verschlüsselte Connections, Event Ledger, Richtlinien, Outbound Actions | Nutzbar für weitere Evidenzquellen |
 | Governance | Freigaben, Policies, Emergency Stop, Playbooks, Allowlist | Wesentliche Sicherheitsbasis |
 | Optimierung | Playbook-Runs, Alerts und Empfehlungen | Erste Lernbasis, aber ohne belastbares Kausalmodell |
-| Revenue | Venture-Revenue, 30/70-Anteil, Stripe-Abos | Berechnung vorhanden; Connect-Onboarding und Settlement sind implementiert, Live-Modus bleibt bis zur externen Konto-/Compliance-Freigabe gesperrt |
+| Revenue | Venture-Revenue, 30/70-Anteil, Stripe-Abos | Berechnung und Connect-Onboarding sind live; Transfers bleiben bis zu Umsatzverifikation, Nutzerfreigabe, Händlerstatus und separater Admin-Freigabe gesperrt |
 | Nutzerstart | First-Income-Blueprint und 14-Tage-Plan | Guter geführter Einstieg, noch nicht an Echt-Ergebnisentscheidungen gekoppelt |
 
 ### Neu festgelegt: Phase 0 – Closed Economic Exchange
@@ -43,7 +43,7 @@ Migration 31 öffnet den anonymisierten Demand-Eingang öffentlich und kompilier
 3. **Keine formale Vergleichsbasis:** Historischer Vergleich, Kontrollgruppe, Holdout oder gematchte Baseline fehlen.
 4. **Kein übertragbares Lernobjekt:** Erkenntnisse besitzen noch keine Transferierbarkeits-, Kontext- und Konfidenzmetadaten.
 5. **Keine kontrollierte Kapitalallokation:** Budgets existieren als Grenzwerte, aber nicht als genehmigte Kapitalpositionen mit Freigabestatus und Wirtschaftlichkeitsbewertung.
-6. **Keine realen Auszahlungsflüsse:** Stripe Connect, KYC, Steuerprofile, Verteilung, Gebühren- und Refund-Logik sind noch nicht aktiviert.
+6. **Live-Abrechnung noch nicht Ende-zu-Ende im Verkehr nachgewiesen:** Stripe Connect, Händler-KYC, 30/70-Abrechnung und Zwei-Freigaben-Ausführung sind technisch live. Ein echter erster Umsatz-, Refund- und Auszahlungsdurchlauf sowie landesspezifische Steuerprofile müssen noch im Produktionsbetrieb belegt werden.
 7. **Keine klare Venture-Hierarchie:** Tenant, Venture, Experiment, Empfehlung und Entscheidung sind noch nicht durchgehend als eine gemeinsame Kette modelliert.
 8. **Keine personelle und rechtliche Identität für Unternehmensgründungen:** Das System darf keine Verträge, Auszahlungen oder neue juristische Personen eigenmächtig erzeugen.
 
@@ -517,7 +517,7 @@ Der erste Referenzlauf verwendet ein bestehendes oder neues, bewusst kleines Ven
 - KYC/KYB, Sanktionsprüfung und steuerliche Voraussetzungen vor Auszahlungen;
 - Zwei-Personen-Freigabe für Plattformkapital oberhalb eines noch festzulegenden Schwellenwerts;
 - Währungs- und Rundungsregeln pro Settlement dokumentieren;
-- Stripe Connect vorerst deaktiviert lassen;
+- Stripe Connect Live nur mit verifiziertem Händlerkonto und Zwei-Freigaben-Ausführung nutzen;
 - Refund-, Dispute- und Chargeback-Handling vor erster Auszahlung testen.
 
 ## 12. Umsetzung in kleinen Lieferpaketen

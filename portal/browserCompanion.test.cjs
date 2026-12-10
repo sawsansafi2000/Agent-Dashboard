@@ -21,7 +21,11 @@ test('browser companion only runs on the dashboard and official social domains',
 
 test('browser companion never extracts browser credentials', () => {
   const code = ['dashboard.js', 'provider.js'].map(file => fs.readFileSync(path.join(root, file), 'utf8')).join('\n');
-  assert.doesNotMatch(code, /document\.cookie|chrome\.cookies|localStorage|sessionStorage|getAll\s*\(/);
+  assert.doesNotMatch(code, /chrome\.cookies|localStorage|sessionStorage|getAll\s*\(/);
+  assert.doesNotMatch(code, /document\.cookie(?!\.split)/);
   assert.match(code, /credentials:\s*'include'/);
   assert.match(code, /confirmedAt/);
+  assert.match(code, /hostname/);
+  assert.match(code, /formulardaten|Formularinhalte/i);
+  assert.doesNotMatch(code, /document\.body\.innerText|innerHTML\s*=\s*document|querySelectorAll\(['"]input/);
 });

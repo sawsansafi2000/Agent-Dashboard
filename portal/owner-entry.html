@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow,noarchive">
+<title>NV Owner Workspace</title>
+<style>
+:root{color-scheme:dark;font-family:Inter,system-ui,sans-serif;background:#09110f;color:#edf6f0}*{box-sizing:border-box}body{min-height:100vh;margin:0;display:grid;place-items:center;background:radial-gradient(circle at 75% 12%,#183a29,transparent 33%),#09110f}.card{width:min(92vw,540px);padding:30px;border:1px solid #365443;border-radius:18px;background:#101c16;box-shadow:0 28px 90px #0008}.eyebrow{color:#72d9a1;font-size:11px;font-weight:750;letter-spacing:.14em;text-transform:uppercase}h1{margin:10px 0 12px;font-size:34px;letter-spacing:-.045em}p{color:#a8b9ae;line-height:1.6;font-size:13px}label{display:block;margin-top:14px;color:#cbd9d0;font-size:12px}input{width:100%;margin-top:6px;padding:11px 12px;border:1px solid #30483a;border-radius:8px;background:#0a130e;color:#eef7f1;font:inherit}button{width:100%;margin-top:20px;padding:12px;border:0;border-radius:9px;background:#a7efbd;color:#102017;font:750 14px inherit;cursor:pointer}button:disabled{opacity:.55}.notice{min-height:20px;margin-top:14px;color:#ff9a8b;font-size:12px}.safe{margin-top:18px;padding:12px;border:1px solid #284635;border-radius:9px;background:#0b1610;color:#bcd0c2;font-size:11px}.group{margin-top:22px;padding-top:18px;border-top:1px solid #263c31}.group strong{display:block;color:#dce9e0}
+</style>
+</head>
+<body>
+<main class="card">
+  <div class="eyebrow">NaturVitale · Owner Only</div>
+  <h1>NV Owner Workspace</h1>
+  <p>Öffnet deinen geschützten NV Owner Copilot mit Datei-Explorer, Code-Editor, Auditlog, lokalen 0-€-Coding-Aufträgen, Build/Test und kontrollierter PR-Erstellung.</p>
+  <form id="owner-login">
+    <div class="group"><strong>1 · Serverzugang</strong><label>Owner-Benutzer<input id="gateway-user" autocomplete="username" required></label><label>Owner-Serverpasswort<input id="gateway-password" type="password" autocomplete="current-password" required></label></div>
+    <div class="group"><strong>2 · Unabhängige Admin-Anmeldung</strong><label>Admin-Entwicklungsbenutzer<input id="admin-user" autocomplete="username" required></label><label>Admin-Entwicklungspasswort<input id="admin-password" type="password" autocomplete="current-password" required></label></div>
+    <button type="submit">Privaten Owner Copilot öffnen</button><div id="notice" class="notice" role="status"></div>
+  </form>
+  <div class="safe">Die Zugangsdaten werden nur für diese Browser-Sitzung im Arbeitsspeicher verwendet. Sie werden nicht in Local Storage, Session Storage, Logs oder im Chat gespeichert. Direktes Bearbeiten von Secret-, Git-, Datenbank- und Buildpfaden bleibt gesperrt.</div>
+</main>
+<script>
+'use strict';
+const $=selector=>document.getElementById(selector.startsWith('#')?selector.slice(1):selector);
+$('#owner-login').onsubmit=async event=>{
+  event.preventDefault(); const button=event.currentTarget.querySelector('button'); button.disabled=true; $('#notice').textContent='Zugang wird geprüft …';
+  try {
+    const gateway= btoa(unescape(encodeURIComponent(`${$('#gateway-user').value}:${$('#gateway-password').value}`)));
+    const auth=`Basic ${gateway}`;
+    const page=await fetch('/agenten-intern/admin-dev',{headers:{Authorization:auth},credentials:'same-origin',cache:'no-store'});
+    if(page.status===401) throw new Error('Serverzugang ist ungültig.');
+    if(!page.ok) throw new Error(`Owner-Bereich antwortet mit HTTP ${page.status}.`);
+    const html=await page.text();
+    const login=await fetch('/agenten-intern/api/admin-dev/login',{method:'POST',headers:{Authorization:auth,'content-type':'application/json'},credentials:'same-origin',body:JSON.stringify({username:$('#admin-user').value,password:$('#admin-password').value})});
+    const result=await login.json().catch(()=>({}));
+    if(!login.ok) throw new Error(result.error||`Admin-Anmeldung fehlgeschlagen (HTTP ${login.status}).`);
+    const credential=JSON.stringify(auth).replace(/<\/script/gi,'<\\/script');
+    history.replaceState({},'', '/agenten-intern/admin-dev');
+    const injected=html.replace('<head>',`<head><script>window.__NV_GATEWAY_AUTH__=${credential};<\/script>`);
+    document.open(); document.write(injected); document.close();
+  } catch(error) { $('#notice').textContent=error.message; button.disabled=false; }
+};
+</script>
+</body></html>

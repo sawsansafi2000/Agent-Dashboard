@@ -15,6 +15,7 @@ const Stripe = require('stripe');
 const { getStripeProducts } = require('../src/stripeCatalog.cjs');
 const socialAutomation = require('./socialAutomation.cjs');
 const videoSeries = require('./videoSeries.cjs');
+const universalAgent = require('./universalAgent.cjs');
 const demandCompiler = require('./demandCompiler.cjs');
 const userWorkspace = require('./userWorkspace.cjs');
 const autonomyEngine = require('./autonomyEngine.cjs');
@@ -230,7 +231,7 @@ if (!Number.isSafeInteger(apiRateLimit) || apiRateLimit < 1 || apiRateLimit > 10
     throw new Error('Portal-Limits und Error-Retention müssen positive, begrenzte Ganzzahlen sein.');
 }
 const stripe = /^(?:sk|rk)_(test|live)_[A-Za-z0-9]+$/.test(process.env.STRIPE_SECRET_KEY || '')
-    ? new Stripe(process.env.STRIPE_SECRET_KEY)
+    ? new Stripe(process.env.STRIPE_SECRET_KEY, { httpClient: Stripe.createFetchHttpClient(fetch) })
     : null;
 const portalStripeWebhookSecret = () => {
     const dedicated = process.env.STRIPE_PORTAL_WEBHOOK_SECRET || '';
@@ -4281,8 +4282,8 @@ async function renderVideoSeriesProduction(productionId) {
         const userId = Number(production.user_id);
         const account = job.accountId ? await get(`SELECT id, platform FROM portal_social_accounts WHERE id = ? AND user_id = ? AND status = 'active'`, job.accountId, userId) : null;
         const userDirectory = path.join(socialMediaRoot, String(userId), 'series');
-        const created = [];
-        for (const episode of plan) {
+        const created = Array.isArray(job.episodes) ? job.episodes.slice(0, plan.length) : [];
+        for (const episode of plan.slice(created.length)) {
             const mediaId = crypto.randomUUID();
             const clipId = crypto.randomUUID();
             const filename = `${String(job.topic).replace(/[^a-zA-Z0-9äöüÄÖÜß-]+/g, '-').slice(0, 40) || 'naturvitale-serie'}-folge-${episode.episode}.mp4`;
@@ -4301,7 +4302,20 @@ async function renderVideoSeriesProduction(productionId) {
                         job.autoPublish ? 'approved' : 'draft', job.autoPublish ? now : null, now, now);
                 }
             });
-            created.push({ ...episode, clipId, mediaId, downloadUrl: `/api/social/clips/${clipId}/download`, postCreated: Boolean(account), publishMode: account ? (job.autoPublish ? 'approved' : 'draft') : 'none' });
+            created.push({
+                ...episode,
+                clipId,
+                mediaId,
+                downloadUrl: `/api/social/clips/${clipId}/download`,
+                postCreated: Boolean(account),
+                publishMode: account ? (job.autoPublish ? 'approved' : 'draft') : 'none',
+                bytes: rendered.bytes,
+                sceneCount: rendered.sceneCount,
+                durationSeconds: rendered.durationSeconds,
+                hasNarration: rendered.hasNarration,
+                renderingMode: rendered.renderingMode,
+                characterRegistry: rendered.characterRegistry,
+            });
             await run(`UPDATE portal_studio_productions SET output_json = ?, updated_at = ? WHERE id = ?`, JSON.stringify({ ...job, completed: created.length, episodes: created }), Date.now(), productionId);
         }
         await run(`UPDATE portal_studio_productions SET status = 'completed', output_json = ?, updated_at = ? WHERE id = ?`, JSON.stringify({ ...job, completed: created.length, episodes: created }), Date.now(), productionId);
@@ -4347,7 +4361,7 @@ app.post('/api/social/series', requireUser, express.json({ limit: '16kb' }), rat
             && process.env.SOCIAL_PUBLISHING_ENABLED === 'true'
             && String(req.portalUser.email || '').toLowerCase() === String(process.env.SUPPORT_EMAIL || '').toLowerCase();
         const now = Date.now();
-        const output = { topic, count, accountId: account?.id || null, autoPublish, completed: 0, plan };
+        const output = { topic, count, accountId: account?.id || null, autoPublish, completed: 0, seriesBible: plan[0]?.seriesBible || null, plan };
         const result = await run(`INSERT INTO portal_studio_productions(user_id, kind, title, status, brief, output_json, created_at, updated_at)
             VALUES (?, 'series', ?, 'producing', ?, ?, ?, ?)`, req.portalUser.id, `1-Minuten-Serie: ${topic}`.slice(0, 160), topic, JSON.stringify(output), now, now);
         setImmediate(() => { void renderVideoSeriesProduction(Number(result.lastID)); });
@@ -8023,16 +8037,30 @@ app.post('/api/billing/connect/start', requireUser, async (req, res, next) => {
         if (!/^[A-Z]{2}$/.test(country)) return res.status(400).json({ error: 'Ländercode ist ungültig.' });
         let account = await get('SELECT * FROM portal_connect_accounts WHERE user_id = ?', req.portalUser.id);
         if (!account) {
-            const created = await stripe.accounts.create({
-                type: 'express', country, capabilities: { card_payments: { requested: true }, transfers: { requested: true } },
-                metadata: { portalUserId: String(req.portalUser.id), portalEnvironment: portalStripeConnectMode },
-            });
+            const portalUserEmail = String(req.portalUser.email || '').trim().toLowerCase();
+            let connectedAccount = null;
+            if (portalUserEmail) {
+                const remoteAccounts = await stripe.accounts.list({ limit: 100 });
+                connectedAccount = remoteAccounts.data.find(remote =>
+                    String(remote.metadata?.portalUserEmail || '').trim().toLowerCase() === portalUserEmail
+                ) || null;
+            }
+            if (!connectedAccount) {
+                connectedAccount = await stripe.accounts.create({
+                    type: 'express', country, capabilities: { card_payments: { requested: true }, transfers: { requested: true } },
+                    metadata: {
+                        portalUserId: String(req.portalUser.id),
+                        portalUserEmail,
+                        portalEnvironment: portalStripeConnectMode,
+                    },
+                });
+            }
             const now = Date.now();
             await run(`INSERT INTO portal_connect_accounts
                 (user_id, stripe_account_id, country, currency, status, charges_enabled, payouts_enabled, details_submitted, created_at, updated_at)
-                VALUES (?, ?, ?, ?, 'onboarding', ?, ?, ?, ?, ?)`, req.portalUser.id, created.id, country,
-                String(created.default_currency || 'eur').toLowerCase(), Number(Boolean(created.charges_enabled)),
-                Number(Boolean(created.payouts_enabled)), Number(Boolean(created.details_submitted)), now, now);
+                VALUES (?, ?, ?, ?, 'onboarding', ?, ?, ?, ?, ?)`, req.portalUser.id, connectedAccount.id, country,
+                String(connectedAccount.default_currency || 'eur').toLowerCase(), Number(Boolean(connectedAccount.charges_enabled)),
+                Number(Boolean(connectedAccount.payouts_enabled)), Number(Boolean(connectedAccount.details_submitted)), now, now);
             account = await get('SELECT * FROM portal_connect_accounts WHERE user_id = ?', req.portalUser.id);
         }
         const link = await stripe.accountLinks.create({
@@ -8043,8 +8071,11 @@ app.post('/api/billing/connect/start', requireUser, async (req, res, next) => {
         });
         res.json({ url: link.url, mode: portalStripeConnectMode });
     } catch (error) {
-        console.error('[Stripe Connect Onboarding]', error.message);
-        res.status(502).json({ error: 'Stripe-Connect-Onboarding konnte nicht gestartet werden.' });
+        console.error('[Stripe Connect Onboarding]', error.type || error.name, error.code || '', error.message);
+        const stripeError = ['StripePermissionError', 'StripeInvalidRequestError', 'StripeConnectionError', 'StripeAPIError'].includes(error.type || '')
+            ? { stripeCode: error.code || error.type }
+            : {};
+        res.status(502).json({ error: 'Stripe-Connect-Onboarding konnte nicht gestartet werden.', ...stripeError });
     }
 });
 
@@ -8091,8 +8122,9 @@ app.get('/api/billing/connect/settlements', requireUser, async (req, res, next) 
 app.post('/api/billing/connect/settlements/:id/execute', requireUser, async (req, res, next) => {
     try {
         if (!portalStripeConnectLive) return res.status(409).json({ error: 'Live-Auszahlungen sind deaktiviert.' });
-        if (req.body?.adminSecondFactor !== String(process.env.CONNECT_SETTLEMENT_ADMIN_APPROVAL || '')) {
-            return res.status(403).json({ error: 'Zweite Ausführungsfreigabe fehlt.' });
+        const configuredAdminApproval = String(process.env.CONNECT_SETTLEMENT_ADMIN_APPROVAL || '').trim();
+        if (!configuredAdminApproval || req.body?.adminSecondFactor !== configuredAdminApproval) {
+            return res.status(403).json({ error: 'Zweite Ausführungsfreigabe fehlt oder ist nicht konfiguriert.' });
         }
         const settlementId = Number(req.params.id);
         const settlement = await get(`SELECT s.*, a.stripe_account_id AS stripeAccountId, a.payouts_enabled AS payoutsEnabled
@@ -9134,6 +9166,85 @@ app.post('/api/workspace/projects/:projectId/validate', requireUser, requireProj
         res.json({ status: diagnostics.some(item => item.severity === 'error') ? 'blocked' : diagnostics.length ? 'warning' : 'ready', files: sourceFiles.length, bytes, diagnostics, note: 'Sichere statische Prüfung. Beliebige Shell-Ausführung ist für Nutzerprojekte absichtlich nicht verfügbar.' });
     } catch (error) { next(error); }
 });
+app.get('/api/universal-agent/tasks', requireUser, async (req, res, next) => {
+    try {
+        const rows = await all(`SELECT id, title, status, brief, output_json AS outputJson, created_at AS createdAt, updated_at AS updatedAt
+            FROM portal_studio_productions WHERE user_id = ? AND kind = 'automation' AND json_extract(output_json, '$.universalAgent') = 1
+            ORDER BY updated_at DESC LIMIT 20`, req.portalUser.id);
+        res.json({ tasks: rows.map(row => ({ ...row, output: JSON.parse(row.outputJson || '{}'), outputJson: undefined })) });
+    } catch (error) { next(error); }
+});
+
+app.post('/api/universal-agent/tasks', requireUser, rateLimit('universal-agent-plan-v1', 30, 60 * 60 * 1000, req => String(req.portalUser.id)), async (req, res, next) => {
+    try {
+        const plan = universalAgent.planUniversalTask(req.body?.prompt);
+        const now = Date.now();
+        const output = { universalAgent: 1, ...plan, createdAt: now, completedActions: [] };
+        const result = await run(`INSERT INTO portal_studio_productions(user_id, kind, title, status, brief, output_json, created_at, updated_at)
+            VALUES (?, 'automation', ?, 'briefed', ?, ?, ?, ?)`, req.portalUser.id, `Universal-Agent: ${plan.title}`.slice(0, 160), plan.prompt, JSON.stringify(output), now, now);
+        await auditAccountEvent(req.portalUser.id, 'universal_agent.task_created', { taskId: result.lastID, actionTypes: plan.actions.map(action => action.type) }, req);
+        res.status(201).json({ task: { id: result.lastID, title: plan.title, status: 'briefed', output, createdAt: now, updatedAt: now } });
+    } catch (error) { next(error); }
+});
+
+app.post('/api/universal-agent/tasks/:taskId/execute', requireUser, rateLimit('universal-agent-execute-v1', 60, 60 * 60 * 1000, req => String(req.portalUser.id)), async (req, res, next) => {
+    try {
+        const taskId = Number(req.params.taskId);
+        const actionId = String(req.body?.actionId || '');
+        const row = await get(`SELECT * FROM portal_studio_productions WHERE id = ? AND user_id = ? AND kind = 'automation'`, taskId, req.portalUser.id);
+        if (!row) return res.status(404).json({ error: 'Universal-Agent-Auftrag wurde nicht gefunden.' });
+        const output = JSON.parse(row.output_json || '{}');
+        if (output.universalAgent !== 1) return res.status(400).json({ error: 'Der Auftrag gehört nicht zum Universal-Agenten.' });
+        const action = (output.actions || []).find(item => item.id === actionId);
+        if (!action) return res.status(400).json({ error: 'Unbekannter Agenten-Schritt.' });
+        if (action.status === 'completed') return res.status(409).json({ error: 'Dieser Schritt ist bereits abgeschlossen.' });
+        const now = Date.now();
+        let result;
+        if (action.type === 'series') {
+            const recentSeries = await get(`SELECT COUNT(*) AS count FROM portal_studio_productions
+                WHERE user_id = ? AND kind = 'series' AND created_at > ?`, req.portalUser.id, now - 24 * 60 * 60 * 1000);
+            if (Number(recentSeries?.count || 0) >= 6) return res.status(429).json({ error: 'Das kostenlose Tageslimit von sechs Serienproduktionen ist erreicht.' });
+            const plan = videoSeries.planSeries(action.topic, action.count);
+            const seriesOutput = { topic: action.topic, count: action.count, accountId: null, autoPublish: false, completed: 0, seriesBible: plan[0]?.seriesBible || null, plan, universalAgentTaskId: taskId };
+            const inserted = await run(`INSERT INTO portal_studio_productions(user_id, kind, title, status, brief, output_json, created_at, updated_at)
+                VALUES (?, 'series', ?, 'producing', ?, ?, ?, ?)`, req.portalUser.id, `Universal-Agent-Serie: ${action.topic}`.slice(0, 160), action.topic, JSON.stringify(seriesOutput), now, now);
+            setImmediate(() => { void renderVideoSeriesProduction(Number(inserted.lastID)); });
+            result = { jobId: Number(inserted.lastID), status: 'producing', episodeCount: plan.length };
+        } else if (action.type === 'workspace') {
+            const count = await get(`SELECT COUNT(*) AS count FROM portal_user_projects WHERE user_id = ? AND status = 'active'`, req.portalUser.id);
+            if (Number(count?.count || 0) >= 20) return res.status(409).json({ error: 'Das Limit von 20 aktiven Projekten ist erreicht.' });
+            const projectId = crypto.randomUUID();
+            const language = 'other';
+            const description = String(action.descriptionText || action.description || output.prompt || '').slice(0, 1000);
+            const name = String(action.name || output.title || 'Universal-Agent Projekt').trim().slice(0, 80);
+            await run(`INSERT INTO portal_user_projects(id,user_id,name,description,language,status,created_at,updated_at) VALUES (?,?,?,?,?,'active',?,?)`, projectId, req.portalUser.id, name, description, language, now, now);
+            const root = userWorkspace.projectRoot(userWorkspaceRoot, req.portalUser.id, projectId);
+            await fs.promises.mkdir(root, { recursive: true, mode: 0o700 });
+            await userWorkspace.write(root, 'README.md', `# ${name}\n\n${description}\n\n## Sicherer Arbeitsplan\n\n1. Ziel und Abnahmekriterium bestätigen.\n2. Ein kleines, prüfbares Ergebnis erstellen.\n3. Gefahren, Kosten, Rechte und externe Freigaben prüfen.\n4. Erst nach Nutzerfreigabe veröffentlichen oder verbinden.\n`);
+            result = { projectId, name, status: 'ready' };
+        } else if (action.type === 'browser') {
+            const steps = [
+                { key: 'open', label: `${action.platform}-Offiziellseite im Nutzerbrowser öffnen`, status: 'waiting_user' },
+                { key: 'login', label: 'Anmeldung, MFA und CAPTCHA durch Nutzer', status: 'waiting_user' },
+                { key: 'consent', label: 'Berechtigungen ausdrücklich prüfen und bestätigen', status: 'waiting_user' },
+                { key: 'verify', label: 'Verbindung im NaturVitale-Dashboard prüfen', status: 'waiting_user' },
+            ];
+            const browserTaskId = crypto.randomUUID();
+            await run(`INSERT INTO portal_user_browser_tasks(id,user_id,platform,goal,current_step,status,steps_json,created_at,updated_at) VALUES (?,?,?,?,'open','waiting_user',?,?,?)`, browserTaskId, req.portalUser.id, action.platform, output.prompt.slice(0, 500), JSON.stringify(steps), now, now);
+            result = { browserTaskId, platform: action.platform, url: action.url, status: 'waiting_user' };
+        } else {
+            return res.status(400).json({ error: 'Dieser Agenten-Schritt kann noch nicht ausgeführt werden.' });
+        }
+        action.status = 'completed';
+        action.result = result;
+        output.completedActions = output.completedActions || [];
+        output.completedActions.push({ id: action.id, completedAt: now, result });
+        await run(`UPDATE portal_studio_productions SET status = 'approved', output_json = ?, updated_at = ? WHERE id = ?`, JSON.stringify(output), now, taskId);
+        await auditAccountEvent(req.portalUser.id, 'universal_agent.action_executed', { taskId, actionId, actionType: action.type }, req);
+        res.json({ task: { id: taskId, status: 'approved', output }, result });
+    } catch (error) { next(error); }
+});
+
 app.get('/api/workspace/browser/tasks', requireUser, async (req, res, next) => { try { const tasks = await all(`SELECT id, platform, goal, current_step AS currentStep, status, steps_json AS stepsJson, created_at AS createdAt, updated_at AS updatedAt FROM portal_user_browser_tasks WHERE user_id = ? ORDER BY updated_at DESC LIMIT 50`, req.portalUser.id); res.json({ tasks: tasks.map(task => ({ ...task, steps: JSON.parse(task.stepsJson || '[]'), stepsJson: undefined })) }); } catch (error) { next(error); } });
 app.post('/api/workspace/browser/tasks', requireUser, async (req, res, next) => {
     try {
@@ -9149,6 +9260,27 @@ app.post('/api/workspace/browser/tasks', requireUser, async (req, res, next) => 
         res.status(201).json({ task: { id, platform, goal, status: 'waiting_user', currentStep: 'login', steps } });
     } catch (error) { next(error); }
 });
+app.post('/api/workspace/browser/tasks/:taskId/observe', requireUser, async (req, res, next) => {
+    try {
+        const task = await get(`SELECT * FROM portal_user_browser_tasks WHERE id = ? AND user_id = ?`, req.params.taskId, req.portalUser.id);
+        if (!task) return res.status(404).json({ error: 'Aufgabe nicht gefunden.' });
+        const hostname = String(req.body?.hostname || '').toLowerCase().slice(0, 120);
+        const allowed = {
+            youtube: /(^|\.)youtube\.com$/.test(hostname),
+            tiktok: /(^|\.)tiktok\.com$/.test(hostname),
+            instagram: /(^|\.)instagram\.com$/.test(hostname),
+            facebook: /(^|\.)facebook\.com$/.test(hostname),
+            x: /(^|\.)(x\.com|twitter\.com)$/.test(hostname),
+        }[task.platform];
+        if (!allowed) return res.status(403).json({ error: 'Nur Beobachtungen offizieller Plattform-Domains sind zulässig.' });
+        const steps = JSON.parse(task.steps_json || '[]');
+        const current = steps.find(item => item.key === task.current_step);
+        if (current) current.observation = { hostname, visible: req.body?.visible === true, observedAt: Date.now() };
+        await run(`UPDATE portal_user_browser_tasks SET steps_json = ?, updated_at = ? WHERE id = ?`, JSON.stringify(steps), Date.now(), task.id);
+        res.json({ status: task.status, currentStep: task.current_step, observation: current?.observation || null });
+    } catch (error) { next(error); }
+});
+
 app.post('/api/workspace/browser/tasks/:taskId/advance', requireUser, async (req, res, next) => {
     try {
         const task = await get(`SELECT * FROM portal_user_browser_tasks WHERE id = ? AND user_id = ?`, req.params.taskId, req.portalUser.id); if (!task) return res.status(404).json({ error: 'Aufgabe nicht gefunden.' });
@@ -9235,6 +9367,11 @@ app.post('/api/support', rateLimit('support-ip', 5, 60 * 60 * 1000, clientIp), a
 app.get('/status', (_req, res) => res.send(legalPage('Systemstatus', `<p>Aktueller Portalstatus: <strong id="system-status">wird geprüft …</strong></p><ul id="system-capabilities"></ul><p>Die Anzeige prüft technische Konfigurationen. Sie ersetzt keine externe Leistungs- oder Rechtsprüfung.</p><script>fetch('/api/public-status').then(r=>r.json()).then(data=>{document.querySelector('#system-status').textContent=data.status==='operational'?'Betriebsbereit':'Eingeschränkt';document.querySelector('#system-capabilities').innerHTML=Object.entries(data.capabilities||{}).map(([key,value])=>'<li>'+key+': '+(value?'konfiguriert':'nicht vollständig konfiguriert')+'</li>').join('')}).catch(()=>document.querySelector('#system-status').textContent='nicht erreichbar')</script>`)));
 app.get('/opportunities', (_req, res) => {
     res.send(`<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Opportunity Genesis · NaturVitale</title><meta name="description" content="Melde anonym ein ungelöstes Problem. NaturVitale bündelt ähnliche Signale zu überprüfbaren Marktchancen."><style>body{margin:0;background:#07120d;color:#eef5ef;font:16px system-ui}.wrap{max-width:1050px;margin:auto;padding:32px 20px}.hero{display:grid;grid-template-columns:1.1fr .9fr;gap:24px;align-items:start}.card{padding:20px;border:1px solid #294336;border-radius:14px;background:#0d1d15}input,textarea,select,button{box-sizing:border-box;width:100%;margin:7px 0 14px;padding:11px;border:1px solid #395644;border-radius:8px;background:#102319;color:#eef5ef;font:inherit}button{background:#a7efbd;color:#102017;font-weight:700;cursor:pointer}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}.muted{color:#aac0b2}.score{color:#a7efbd;font-weight:800}.notice{padding:10px;border-left:4px solid #a7efbd}.consent{display:flex;gap:8px;align-items:flex-start}.consent input{width:auto}.small{font-size:13px}.honeypot{position:absolute;left:-9999px}@media(max-width:800px){.hero{grid-template-columns:1fr}}</style></head><body><main class="wrap"><p><a style="color:#a7efbd" href="/">← NaturVitale</a></p><div class="hero"><section><p>DEMAND COMPILER · OPPORTUNITY GENESIS</p><h1>Welches Problem braucht einen Markt?</h1><p>Beschreibe ein echtes, ungelöstes Problem. NaturVitale bündelt ähnliche Signale anonym zu Chancen-Clustern. Erst verifizierte Nachfrage kann eine Venture-Entscheidung begründen.</p><p class="muted">Keine Namen, Kontaktdaten oder Kundendaten eingeben. Dieses Formular erzeugt weder Vertrag noch Zahlung.</p></section><form id="form" class="card"><input class="honeypot" name="website" tabindex="-1" autocomplete="off"><label>Unerfülltes Problem<input id="title" minlength="5" maxlength="160" required></label><label>Konkreter Kontext<textarea id="description" minlength="20" maxlength="2000" required rows="4"></textarea></label><label>Kategorie<input id="category" minlength="2" maxlength="80" required placeholder="z. B. finance, health, education"></label><label>Land / Markt<input id="market" value="Deutschland" required maxlength="120"></label><label>Monatliche Zahlungsbereitschaft in EUR<input id="willingness" type="number" min="0" step="0.01" required value="49"></label><label>Dringlichkeit<select id="urgency"><option value="1">1 gering</option><option value="2">2</option><option value="3" selected>3 mittel</option><option value="4">4</option><option value="5">5 akut</option></select></label><label class="consent"><input id="consent" type="checkbox" required><span>Ich stimme der anonymen, öffentlichen Auswertung und Bündelung dieses Problems zu. Keine personenbezogenen Daten.</span></label><button>Problem anonym melden</button><div id="notice" class="notice" role="status"></div></form></div><section><h2>Aktuell gebündelte Chancen</h2><div id="clusters" class="grid"></div><p class="small muted">Signale sind Hypothesen. Verifizierte Kaufabsicht, Wirtschaftlichkeit, Kosten, Risiken und menschliche Freigaben sind erforderlich, bevor daraus ein Venture oder eine Investition werden kann.</p></section></main><script>const e=s=>document.querySelector(s);async function load(){const r=await fetch('/api/public/demand/opportunities');const d=await r.json();e('#clusters').innerHTML=d.opportunities.map(x=>'<article class="card"><div class="score">'+x.opportunityScore+'/100 · '+x.status+'</div><h3></h3><p class="muted"></p><p></p><label>E-Mail für Reservierungsbestätigung<input type="email" data-reservation-email="'+x.id+'"></label><label class="consent"><input type="checkbox" data-reservation-terms="'+x.id+'"><span class="small">Ich zahle 1 € zur verifizierten Nachfrageprüfung. Nichtanlage oder Nichtstart wird binnen 90 Tagen erstattet; dies ist kein Investmentvertrag.</span></label><button type="button" data-reserve="'+x.id+'">1 € Nachfrage verifizieren</button></article>').join('')||'<p>Noch keine aggregierten Chancen.</p>';[...e('#clusters').querySelectorAll('article')].forEach((a,i)=>{const x=d.opportunities[i];a.querySelector('h3').textContent=x.title;a.querySelectorAll('p')[0].textContent=x.category+' · '+x.targetMarket+' · '+x.signalCount+' Signale';a.querySelectorAll('p')[1].textContent=x.description}) ; document.querySelectorAll('[data-reserve]').forEach(b=>b.onclick=async()=>{const id=Number(b.dataset.reserve),email=document.querySelector('[data-reservation-email="'+id+'"]').value,accepted=document.querySelector('[data-reservation-terms="'+id+'"]').checked;try{const r=await fetch('/api/public/demand/reservations',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({clusterId:id,email,consent:true,refundPolicyAccepted:accepted})});const x=await r.json();if(!r.ok)throw new Error(x.error);location.assign(x.checkoutUrl)}catch(err){alert(err.message)}})}e('#form').onsubmit=async ev=>{ev.preventDefault();e('#notice').textContent='Wird anonym erfasst …';try{const r=await fetch('/api/public/demand/signals',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({title:e('#title').value,description:e('#description').value,category:e('#category').value,targetMarket:e('#market').value,willingnessToPayMinor:Math.round(Number(e('#willingness').value)*100),urgency:Number(e('#urgency').value),consent:e('#consent').checked,website:e('input[name=website]').value})});const d=await r.json();if(!r.ok)throw new Error(d.error);e('#notice').textContent='Signal anonym erfasst. Danke – es wird mit ähnlichen Problemen verglichen.';ev.currentTarget.reset();await load()}catch(x){e('#notice').textContent=x.message}};load()</script></body></html>`);
+});
+
+app.get('/owner', (_req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.sendFile(path.join(__dirname, 'owner-entry.html'));
 });
 
 app.get(['/login', '/register', '/verify-email', '/reset-password', '/'], (_req, res) => {
