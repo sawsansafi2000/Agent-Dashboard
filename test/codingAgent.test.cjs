@@ -1,7 +1,7 @@
 'use strict';
 const assert=require('node:assert/strict');
 const test=require('node:test');
-const {normalizeTask}=require('../src/codingAgent.cjs');
+const {normalizeTask,inferFiles}=require('../src/codingAgent.cjs');
 const {runSandboxed}=require('../src/codingSandbox.cjs');
 const {createWorktree,remove}=require('../src/gitCodingWorkspace.cjs');
 const {validateUnifiedDiff}=require('../src/patchEngine.cjs');
@@ -13,6 +13,11 @@ test('coding task is bounded and explicitly reports mode',()=>{
  const task=normalizeTask({title:'Patch prüfen',prompt:'Bitte aktualisiere src/example.ts kontrolliert.',mode:'deterministic'});
  assert.equal(task.mode,'deterministic');
  assert.throws(()=>normalizeTask({title:'x',prompt:'kurz'}),/Titel/);
+});
+
+test('coding agent infers long TypeScript extensions and owner UI context',()=>{
+ assert.ok(inferFiles('Bitte ändere src/Example.tsx und prüfe es.').includes('src/Example.tsx'));
+ assert.ok(inferFiles('Verbessere den privaten Admin- und Copilot-Bereich.').includes('public/admin-dev.html'));
 });
 
 test('isolated worktree fallback can operate without a Git metadata directory',async()=>{
