@@ -81,6 +81,9 @@ test('admin development APIs require a separate authenticated session', async ()
             const search = await fetch(`${baseUrl}/api/admin-dev/search?query=value`, { headers: { cookie } });
             assert.equal(search.status, 200);
             assert.equal((await search.json()).matches[0].path, 'src/sample.ts');
+            const adminPage = await fetch(`${baseUrl}/admin-dev`);
+            assert.equal(adminPage.status, 200);
+            assert.match(await adminPage.text(), /__NV_GATEWAY_AUTH__/);
             const readiness = await fetch(`${baseUrl}/api/admin-dev/readiness`, { headers: { cookie } });
             assert.equal(readiness.status, 200);
             assert.ok((await readiness.json()).checks.some(check => check.id === 'admin-dev'));
