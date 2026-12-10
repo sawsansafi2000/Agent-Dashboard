@@ -21,6 +21,9 @@ test('production Compose and Caddy routes match the documented topology', async 
     assert.match(caddy, /handle_path \/agenten-intern\/\*/);
     assert.match(caddy, /handle \/agenten-intern\/ \{\s*redir \/agenten-intern\/admin-dev 308/);
     assert.match(entrypoint, /caddy reload --config \/etc\/caddy\/Caddyfile/);
+    const server = await read('src/server.cjs');
+    assert.match(server, /async function reloadCaddyGateway/);
+    assert.match(server, /process\.env\.NODE_ENV !== 'production'/);
     assert.match(caddy, /@stripe_webhook path \/api\/stripe-webhook/);
     assert.match(caddy, /handle \/api\/\*/);
     assert.match(dockerfile, /\/app\/portal \.\/portal/);

@@ -5243,9 +5243,36 @@ function startRunnerProcess() {
     });
 }
 
+function runHostCommand(command, args, timeoutMs = 15_000) {
+    return new Promise((resolve, reject) => {
+        const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+        let stdout = '';
+        let stderr = '';
+        const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
+        child.stdout.on('data', chunk => { stdout += chunk; });
+        child.stderr.on('data', chunk => { stderr += chunk; });
+        child.once('error', error => { clearTimeout(timer); reject(error); });
+        child.once('close', code => { clearTimeout(timer); code === 0 ? resolve({ stdout, stderr }) : reject(new Error(stderr || `Befehl endete mit ${code}`)); });
+    });
+}
+
+async function reloadCaddyGateway() {
+    if (process.env.NODE_ENV !== 'production' || !fs.existsSync('/var/run/docker.sock')) return;
+    try {
+        const found = await runHostCommand('docker', ['ps', '-q', '--filter', 'label=com.docker.compose.service=caddy']);
+        const containerId = found.stdout.trim().split(/\s+/).find(Boolean);
+        if (!containerId) return;
+        await runHostCommand('docker', ['exec', containerId, 'caddy', 'reload', '--config', '/etc/caddy/Caddyfile', '--adapter', 'caddyfile']);
+        kernel.logAudit('GATEWAY_CONFIG_RELOADED', 'Caddy-Konfiguration nach App-Deployment erneut geladen.');
+    } catch (error) {
+        console.warn('[GATEWAY] Caddy-Konfiguration konnte nicht automatisch neu geladen werden:', error.message.slice(0, 300));
+    }
+}
+
 const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`[SERVER] Enterprise Agent OS läuft auf http://localhost:${PORT}`);
     void retryPendingMissions();
+    void reloadCaddyGateway();
     startRunnerProcess();
 });
 
