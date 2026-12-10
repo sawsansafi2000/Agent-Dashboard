@@ -23,7 +23,7 @@
 </main>
 <script>
 'use strict';
-const $=id=>document.getElementById(id);
+const $=selector=>document.getElementById(selector.startsWith('#')?selector.slice(1):selector);
 $('#owner-login').onsubmit=async event=>{
   event.preventDefault(); const button=event.currentTarget.querySelector('button'); button.disabled=true; $('#notice').textContent='Zugang wird geprüft …';
   try {
