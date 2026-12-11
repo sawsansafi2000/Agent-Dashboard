@@ -10,9 +10,11 @@ test('production Compose and Caddy routes match the documented topology', async 
     const [compose, caddy, dockerfile, example, entrypoint] = await Promise.all([
         read('compose.yaml'), read('deploy/Caddyfile'), read('Dockerfile'), read('.env.example'), read('deploy/docker-entrypoint.sh'),
     ]);
-    for (const service of ['portal:', 'portal-egress-proxy:', 'portal-backup:', 'portal-offsite-backup:', 'app:', 'caddy:']) {
+    for (const service of ['portal:', 'portal-egress-proxy:', 'portal-backup:', 'portal-offsite-backup:', 'ollama:', 'ollama-model:', 'app:', 'caddy:']) {
         assert.match(compose, new RegExp(`^  ${service.replace(':', '\\:')}`, 'm'));
     }
+    assert.match(compose, /OLLAMA_BASE_URL: \$\{OLLAMA_BASE_URL:-http:\/\/ollama:11434\}/);
+    assert.match(compose, /ollama-model:\s*\n\s*condition: service_completed_successfully/);
     assert.match(compose, /CODING_SANDBOX_ENGINE: \$\{CODING_SANDBOX_ENGINE:-docker\}/);
     assert.match(compose, /docker.sock:\/var\/run\/docker.sock/);
     assert.match(compose, /PORTAL_EGRESS_PROXY_URL: http:\/\/portal-egress-proxy:3128/);
