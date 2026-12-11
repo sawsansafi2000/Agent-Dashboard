@@ -240,52 +240,44 @@ services:
         max-size: 5m
         max-file: "3"
 
-  ollama:
-    image: ollama/ollama:latest
+  llama-coder:
+    image: ghcr.io/ggml-org/llama.cpp:server
     restart: unless-stopped
     init: true
     security_opt: ["no-new-privileges:true"]
-    environment:
-      OLLAMA_HOST: 0.0.0.0:11434
-      OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-5m}
-      OLLAMA_NUM_PARALLEL: "1"
+    command:
+      - --hf-repo
+      - ${LLAMA_CODER_REPOSITORY:-Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF:Q4_K_M}
+      - --host
+      - 0.0.0.0
+      - --port
+      - "11434"
+      - --ctx-size
+      - "4096"
+      - --threads
+      - "1"
+      - --n-gpu-layers
+      - "0"
     volumes:
-      - ollama_data:/root/.ollama
+      - llama_models:/root/.cache/llama.cpp
     expose:
       - "11434"
     networks:
       - default
     healthcheck:
-      test: ["CMD", "ollama", "list"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:11434/health"]
       interval: 15s
       timeout: 5s
-      retries: 20
-      start_period: 30s
+      retries: 40
+      start_period: 120s
     mem_limit: 1536m
+    cpus: 1
     pids_limit: 200
     logging:
       driver: json-file
       options:
         max-size: 5m
         max-file: "3"
-
-  ollama-model:
-    image: ollama/ollama:latest
-    restart: "no"
-    entrypoint: ["/bin/sh", "-lc"]
-    command:
-      - >-
-        ollama list >/dev/null 2>&1 || exit 1;
-        ollama show "$${OLLAMA_CODER_MODEL}" >/dev/null 2>&1 ||
-        ollama pull "$${OLLAMA_CODER_MODEL}"
-    environment:
-      OLLAMA_HOST: http://ollama:11434
-      OLLAMA_CODER_MODEL: ${OLLAMA_CODER_MODEL:-qwen2.5-coder:0.5b}
-    depends_on:
-      ollama:
-        condition: service_healthy
-    networks:
-      - default
 
   app:
     build:
@@ -314,8 +306,9 @@ services:
       AGENT_API_BUDGET_CENTS: ${AGENT_API_BUDGET_CENTS:-0}
       AGENT_EXECUTION_MODE: ${AGENT_EXECUTION_MODE:-local}
       AGENT_LOCAL_AUTOSTART: ${AGENT_LOCAL_AUTOSTART:-true}
-      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
-      OLLAMA_CODER_MODEL: ${OLLAMA_CODER_MODEL:-qwen2.5-coder:0.5b}
+      LOCAL_CODER_PROVIDER: ${LOCAL_CODER_PROVIDER:-llama-cpp}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://llama-coder:11434}
+      OLLAMA_CODER_MODEL: ${OLLAMA_CODER_MODEL:-qwen2.5-coder-0.5b-instruct}
       ADMIN_CODING_MODEL_MODE: ${ADMIN_CODING_MODEL_MODE:-local}
       CODING_SANDBOX_ENGINE: ${CODING_SANDBOX_ENGINE:-docker}
       GITHUB_REPOSITORY: ${GITHUB_REPOSITORY:-sawsansafi2000/Agent-Dashboard}
@@ -328,8 +321,8 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
-      ollama-model:
-        condition: service_completed_successfully
+      llama-coder:
+        condition: service_healthy
     expose:
       - "3000"
     volumes:
@@ -386,7 +379,7 @@ services:
 
 volumes:
   agent_data:
-  ollama_data:
+  llama_models:
   portal_data:
   portal_backups:
   caddy_data:

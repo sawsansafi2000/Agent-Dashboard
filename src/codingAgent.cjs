@@ -38,14 +38,19 @@ function inferFiles(prompt) {
 async function runLocalModel(prompt) {
     const baseUrl = (process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434').replace(/\/$/, '');
     const model = process.env.OLLAMA_CODER_MODEL || 'qwen2.5-coder:0.5b';
-    const response = await fetch(`${baseUrl}/api/generate`, {
+    const provider = process.env.LOCAL_CODER_PROVIDER || 'ollama';
+    const isLlamaCpp = provider === 'llama-cpp';
+    const response = await fetch(`${baseUrl}${isLlamaCpp ? '/completion' : '/api/generate'}`, {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ model, prompt, stream: false, options: { temperature: 0 } }),
+        body: JSON.stringify(isLlamaCpp
+            ? { prompt, n_predict: 2048, temperature: 0, stream: false }
+            : { model, prompt, stream: false, options: { temperature: 0 } }),
         signal: AbortSignal.timeout(120_000),
     });
     const body = await response.json().catch(() => ({}));
-    if (!response.ok) throw requestError(503, body.error || `Lokales Modell nicht verfügbar (HTTP ${response.status}).`);
-    return { response: typeof body.response === 'string' ? body.response : '', model, costCents: 0 };
+    if (!response.ok) throw requestError(503, body.error || body.message || `Lokales Modell nicht verfügbar (HTTP ${response.status}).`);
+    const output = isLlamaCpp ? body.content : body.response;
+    return { response: typeof output === 'string' ? output : '', model, costCents: 0 };
 }
 
 async function verifySourceRevisions(contexts) {

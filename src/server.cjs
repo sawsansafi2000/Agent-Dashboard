@@ -4823,11 +4823,16 @@ app.get('/api/admin-dev/readiness', requireAdminDev, (_req, res) => {
 app.get('/api/admin-dev/copilot/status', requireAdminDev, async (_req, res) => {
     const baseUrl = (process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434').replace(/\/$/, '');
     const configuredModel = process.env.OLLAMA_CODER_MODEL || 'qwen2.5-coder:0.5b';
+    const provider = process.env.LOCAL_CODER_PROVIDER || 'ollama';
     let localModel = { ready: false, reason: 'Lokaler Modellserver wurde nicht erreicht.' };
     try {
-        const response = await fetch(`${baseUrl}/api/tags`, { signal: AbortSignal.timeout(4000) });
+        const endpoint = provider === 'llama-cpp' ? '/health' : '/api/tags';
+        const response = await fetch(`${baseUrl}${endpoint}`, { signal: AbortSignal.timeout(4000) });
         const body = await response.json().catch(() => ({}));
-        if (response.ok) {
+        if (response.ok && provider === 'llama-cpp') {
+            const ready = body.status === 'ok' || body.status === 'ready';
+            localModel = { ready, reason: ready ? `${configuredModel} ist verfügbar.` : 'Lokales Modell wird noch geladen.' };
+        } else if (response.ok) {
             const models = Array.isArray(body.models) ? body.models.map(model => model.name).filter(Boolean) : [];
             const configuredAvailable = models.includes(configuredModel);
             localModel = { ready: configuredAvailable, reason: configuredAvailable ? `${configuredModel} ist verfügbar.` : models.length ? `${configuredModel} ist nicht installiert; verfügbar: ${models.join(', ').slice(0, 240)}.` : 'Kein lokales Modell installiert.', models };
