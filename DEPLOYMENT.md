@@ -168,7 +168,7 @@ Portalfehler sind im internen Dashboard unter „Portal-Fehler“ sichtbar. Daf�
 
 ### Verschlüsselte Portal-Backups
 
-Compose startet `portal-backup` als Sidecar. Es erzeugt sofort beim Start und anschließend standardmäßig täglich ein konsistentes SQLite-Backup und verschlüsselt es mit AES-256-GCM. Vor Veröffentlichung und Rotation auf 30 Dateien wird jedes neue Backup entschlüsselt und mit `PRAGMA integrity_check` überprüft; bei einem Fehler bleibt das letzte vorhandene Backup erhalten. Der Healthcheck erwartet eine gültig benannte, nicht leere Datei, deren Alter höchstens das konfigurierte Intervall plus 10 % (mindestens zehn Minuten) beträgt. Er prüft nicht bei jedem Aufruf die Entschlüsselbarkeit; das geschieht beim Erstellen. Das Portal-Datenvolume wird im Backup-Container nur lesend gemountet; verschlüsselte Dateien liegen im persistenten Volume `portal_backups`. Der verschlüsselte Snapshot und seine temporäre Klartextkopie zur Integritätsprüfung benötigen ausreichend Platz im temporären Verzeichnis des Containers.
+Compose startet `portal-backup` und `platform-backup` als Sidecars. `portal-backup` erzeugt sofort und anschließend standardmäßig täglich ein konsistentes, AES-256-GCM-verschlüsseltes Portal-SQLite-Backup. `platform-backup` sichert zusätzlich das Agenten-SQLite und den Caddy-Zustand als verschlüsseltes, authentifiziertes Tar-Archiv. Vor Veröffentlichung und Rotation auf 30 Dateien wird jedes neue Backup entschlüsselt und geprüft; bei einem Fehler bleibt das letzte vorhandene Backup erhalten. Die Healthchecks erwarten gültig benannte, nicht leere Dateien im konfigurierten Altersfenster. Datenvolumes werden nur lesend gemountet; verschlüsselte Portal- und Plattform-Dateien liegen gemeinsam im persistenten Volume `portal_backups` und benötigen ausreichend temporären Speicher zur Integritätsprüfung.
 
 Generiere vor dem Start zwei voneinander unabhängige Werte und bewahre insbesondere den Backup-Schlüssel in einem Passwortmanager/Secret-Store außerhalb des Servers auf:
 
@@ -181,7 +181,7 @@ Setze den ersten Wert als `PORTAL_BACKUP_KEY` (64 Hex-Zeichen, zwingend) und den
 
 #### Offsite-Kopie nach Hetzner Object Storage
 
-Das optionale Compose-Profil `offsite` verwendet das auf `rclone` 1.76.0 festgelegte Image und lädt ausschließlich bereits AES-256-GCM-verschlüsselte `portal-*.sqlite.enc`-Dateien hoch. Es mountet das lokale Backup-Volume nur lesend, verwendet private Objekte und `--immutable`; es löscht oder überschreibt keine Remote-Backups. Ohne aktiviertes Profil läuft kein Upload-Dienst.
+Das optionale Compose-Profil `offsite` verwendet das auf `rclone` 1.76.0 festgelegte Image und lädt ausschließlich bereits AES-256-GCM-verschlüsselte `portal-*.sqlite.enc`- sowie `platform-*.tgz.enc`-Dateien hoch. Portal-Sicherungen landen unter `portal/`, Agenten- und Caddy-Sicherungen unter `platform/`. Der Dienst mountet das lokale Backup-Volume nur lesend, verwendet private Objekte und `--immutable`; er löscht oder überschreibt keine Remote-Backups. Ohne aktiviertes Profil läuft kein Upload-Dienst.
 
 1. Erstelle im Hetzner Object-Storage-Projekt einen privaten Bucket, vorzugsweise in einer anderen Region als der Cloud-Server. Erzeuge separate S3-Zugangsdaten nur für diesen Zweck und sichere sie unmittelbar in einem Passwortmanager; Hetzner zeigt den Secret Key nach der Erstellung nicht erneut an. Verwende den zum Bucket passenden Endpunkt, z. B. `https://nbg1.your-objectstorage.com` oder `https://fsn1.your-objectstorage.com`.
 2. Setze in der nur für root lesbaren Serverdatei `/opt/agent-dashboard/.env` `PORTAL_OFFSITE_BUCKET`, `PORTAL_OFFSITE_ENDPOINT`, `PORTAL_OFFSITE_REGION`, `PORTAL_OFFSITE_ACCESS_KEY_ID` und `PORTAL_OFFSITE_SECRET_ACCESS_KEY`. Die S3-Zugangsdaten nicht committen, in Chatnachrichten senden oder in Shell-Ausgaben protokollieren. Für den gewählten Schlüssel-Notfallplan zusätzlich eine manuell zugängliche, zugriffsbeschränkte 1Password-Secure-Note mit dem bestehenden `PORTAL_BACKUP_KEY` als Recovery-Eintrag pflegen. Den aktiven Schlüssel nicht austauschen, solange nicht alle existierenden Backups mit einem neuen Schlüssel migriert und Wiederherstellungen erfolgreich geprüft wurden.
@@ -197,7 +197,7 @@ Das optionale Compose-Profil `offsite` verwendet das auf `rclone` 1.76.0 festgel
 
 Die Offsite-Kopie schützt vor dem Verlust des Cloud-Servers, aber nicht vor dem Verlust des Hetzner-Projekts oder vor kompromittierten S3-Zugangsdaten. Für eine unabhängige Fehlerdomäne und echte Restore-Unabhängigkeit zusätzlich einen zweiten Anbieter bzw. ein getrenntes Konto sowie regelmäßige Restore-Proben verwenden. Secret-Manager-Zugriff ist in dieser Konfiguration nicht automatisiert: 1Password dient als manuell gepflegter Notfall-Schlüsselbestand; der Schlüssel bleibt für die planmäßige Verschlüsselung zusätzlich in der geschützten Serverkonfiguration.
 
-Für eine Wiederherstellung müssen Portal und Backup-Sidecar gestoppt sein. Nutze das mit Compose gesetzte Backup-Volume und Portal-Datenvolume; der Restore-Befehl erstellt eine neue Zieldatei, prüft AES-GCM-Authentizität und `PRAGMA integrity_check`, und überschreibt keine vorhandene Datei:
+Für eine Portal-Wiederherstellung müssen Portal und Backup-Sidecar gestoppt sein. Nutze das mit Compose gesetzte Backup-Volume und Portal-Datenvolume; der Restore-Befehl erstellt eine neue Zieldatei, prüft AES-GCM-Authentizität und `PRAGMA integrity_check`, und überschreibt keine vorhandene Datei. Plattform-Sicherungen werden isoliert mit `node scripts/restore-platform-backup.cjs <backup.enc> <neuer-zielordner>` entschlüsselt und automatisch auf Agenten-SQLite-Integrität sowie vorhandenen Caddy-Zustand geprüft. Das Zielverzeichnis muss neu sein; nichts wird in den Produktivstand zurückgeschrieben:
 
 ```bash
 docker compose stop portal portal-backup
@@ -569,19 +569,44 @@ Anschließend Status und Health Check prüfen. Den Zustand nicht gleichzeitig lo
 
 ## 7. Produktions-Checkliste
 
-- DNS zeigt auf den Cloud-Host.
-- HTTPS-Zertifikat ist gültig.
-- `.env` ist nicht im Git-Repository oder Image enthalten.
-- Es läuft genau eine App-Instanz.
-- `/health`, `/api/products`, `/api/dashboard-stats` und `/api/missions` liefern authentifiziert HTTP 200; `/health` bestätigt zusätzlich `runnerAvailable=true`.
-- Das Root-Dashboard `/` ist nach Browser-Anmeldung erreichbar.
-- Persistenter Datenträger ist gemountet.
-- Neustartverhalten wurde einmal getestet.
-- Backup wurde erstellt und Wiederherstellung dokumentiert.
-- System ist bis zur bewussten Budgetfreigabe pausiert.
-- Stripe verwendet ausschließlich die öffentliche HTTPS-URL.
-- Das mobile Dashboard ist mit eigenem Benutzernamen und starkem Passwort geschützt.
-- Cloud-Kosten- und API-Budgetalarme sind beim Anbieter aktiviert.
+**Hinweis zum Konfigurationsstand:** Es gibt im Repository keine `compose/.env`; die geladene, ignorierte Datei ist `./.env`. Ein vorhandener Wert dort belegt nicht, dass `/opt/agent-dashboard/.env` auf dem Server identisch ist. Die folgenden Punkte sind daher auf dem aktiven Server zu bestätigen, nicht aus dem Git-Stand abzuleiten.
+
+### Nur durch Menschen mit Zugang/Freigabe abschließbar (Launch-Gate)
+
+#### E-Mail-Zustellung
+
+- [ ] **Brevo/Sender:** In Brevo `BREVO_API_KEY` mit Minimalberechtigung erzeugen oder rotieren, die in `SENDER_EMAIL`/`EMAIL_FROM` verwendete Domain verifizieren und SPF, DKIM und DMARC beim DNS-Anbieter freigeben. Schlüssel und Sender nur in `/opt/agent-dashboard/.env` setzen; im Repository sind API-Key und Sender bereits konfiguriert, aber weder Domain-Authentifizierung noch Zustellung damit bewiesen.
+- [ ] **Zustellprobe:** Mit einer freigegebenen realen Mailbox Registrierung/Verifizierung, Ablauf des Verifizierungslinks, erneuten Versand und Passwort-Reset prüfen. Für alle Prüfmails Inbox, Spam, Absenderanzeige, Klicklinks und Ablauf protokollieren. Codepfad: `portal/server.cjs`; Anbieter: Brevo; Empfängerkonto: vom Betreiber freigegeben.
+
+#### Stripe, Live-Zahlung und Refund
+
+- [ ] **Modus konsistent machen:** In Stripe Dashboard und `/opt/agent-dashboard/.env` bestätigen, dass Secret-, Publishable-, Portal-Webhook- und Root-Webhook-Werte zum selben Stripe-Account und Modus gehören. Im geprüften `./.env` ist der Secret Key vom Live-/Restricted-Typ, während der Publishable Key vom Test-Typ ist; für Live einen passenden `pk_live_…`-Wert setzen oder bewusst bestätigen, dass keine Browser-Komponente ihn benötigt.
+- [ ] **Endpunkte registrieren:** Im Stripe-Dashboard für die Portal-Domain `https://<domain>/api/portal/stripe-webhook` mit Checkout-, Subscription-, Invoice-, Payment-Failure- und `charge.refunded`-Events sowie separat `https://<domain>/api/stripe-webhook` für den Root-Checkout einrichten. `STRIPE_PORTAL_WEBHOOK_SECRET` bzw. `STRIPE_WEBHOOK_SECRET` müssen die Secrets genau dieser Endpunkte sein.
+- [ ] **Live-Abnahme:** Einen kleinen echten Kauf nur mit ausdrücklich freigegebenem Zahlungsmittel und Konto durchführen. Betrag, Währung, Rechnung, genau einmalige Freischaltung, Webhook-Wiederholung, Kündigung, Zahlungsausfall und echten Refund einschließlich Entzug der Portal-Berechtigung prüfen. Die Integrationssuite ersetzt diese Anbieterprüfung nicht.
+- [ ] **Angebot und Connect freigeben:** Preis/Leistung des aktuellen Katalogs (`enterprise_os`: 99 EUR einmalig; `starter_monthly`: 4,99 EUR/Monat), Support, Kündigung, Widerruf, Refund und Rechnungslogik schriftlich genehmigen. Das geprüfte `./.env` setzt `PORTAL_STRIPE_CONNECT_ENABLED=true` und `PORTAL_STRIPE_CONNECT_MODE=live`; Marketplace-/Auszahlungsfunktionen nicht öffnen, bevor KYC, Verkäufermodell, 30/70-Settlement, Steuern und `CONNECT_SETTLEMENT_ADMIN_APPROVAL` fachlich freigegeben sind; andernfalls `PORTAL_STRIPE_CONNECT_ENABLED=false` in `/opt/agent-dashboard/.env` setzen.
+
+#### Recht, Datenschutz, Steuer und Rechnungen
+
+- [ ] **Rechtsprüfung:** Impressum, Datenschutz und Nutzungsbedingungen in `portal/server.cjs` (`/imprint`, `/privacy`, `/terms`) sowie Checkout-Hinweise in `portal/index.html` durch qualifizierte Rechtsberatung für die tatsächlich angebotenen Länder abnehmen. Dabei AV-Verträge/LIA bzw. SCC, Subprozessoren, Hosting, Brevo, Stripe und Social-Plattformen, Drittlandtransfers, Aufbewahrung, Löschung, Support-, Beschwerde-, B2B/B2C- und Widerrufsprozess dokumentieren.
+- [ ] **Steuer/Fakturierung:** Steuerberater/Finanzamt müssen Status aus `COMPANY_VAT_NOTICE` (`.env`) sowie Umsatzsteuer, Kleinunternehmerregelung, Steuerlandschaft, Reverse-Charge, Rechnungsinhalt und Nummerierung, Archivierung und steuerliche Behandlung von Subscription, Refund und ggf. Connect-Settlement bestätigen. Eine Fachabnahme ist durch die vorhandenen Referenzprofile nicht ersetzt.
+
+#### Accessibility und Usability
+
+- [ ] **Formale Abnahme:** Namhaften Prüfer festlegen und Kernflows (Start, Registrierung, Verifizierung, Login, Kauf, Kündigung, Refund-Hilfe, Export/Löschung, Social-/OAuth-Verknüpfung, Support) mit Tastatur, Screenreader, 200-%-Zoom, Mobile/Tablet, hohem Kontrast und Fehlermeldungen prüfen; WCAG-Ziel/Abweichungen schriftlich dokumentieren. Ort: öffentliche `portal/index.html`-UI und Rechts-/Supportseiten in `portal/server.cjs`.
+- [ ] **Nutzerabnahme:** Mindestens drei repräsentative, nicht am Projekt beteiligte Nutzer lassen Registrierung, Erstnutzen, Kauf/Abbruch, Konto-Selbsthilfe und Support ohne Entwickler-/SSH-Hilfe durchführen; Blocker und Freigabevermerk festhalten.
+
+#### Disaster Recovery und Offsite-Backup
+
+- [ ] **Bucket aktivieren:** Im Hetzner- oder separat freigegebenen S3-Providerkonto privaten Bucket, Endpoint/Region, dedizierte Credentials, Zugriffsrechte und Lifecycle bestätigen. Entsprechende `PORTAL_OFFSITE_*`-Werte nur in `/opt/agent-dashboard/.env` pflegen; im Repository sind Werte vorhanden, aber sie beweisen weder Server-Synchronisation noch Upload. Den `offsite`-Profil-Sidecar auf dem aktiven Server bewusst starten und Logs sowie ein Remote-Objekt prüfen.
+- [ ] **Schlüssel und Restore:** `PORTAL_BACKUP_KEY` in einem vom Server unabhängigen Secret-Manager mit Vier-Augen-Zugriff hinterlegen. Ein Remote-Backup herunterladen, entschlüsseln, mit `PRAGMA integrity_check` prüfen und in einer isolierten Instanz starten. Danach Login, Rechnungen, Entitlements und Datenvollständigkeit abnehmen; RPO, RTO, Ansprechpartner und Eskalation schriftlich genehmigen.
+- [ ] **Gesamtplattform testen:** Recovery von `portal_data`, `agent_data`, Caddy-/TLS-/DNS-Konfiguration und kompletter Hostverlust üben; für eine unabhängige Fehlerdomäne zweiten Anbieter oder getrenntes Cloud-Konto verwenden und regelmäßige Restore-Termine festlegen.
+
+#### Provider-OAuth und Veröffentlichung
+
+- [ ] **Provider-Konsole:** Für Meta/Facebook/Instagram, TikTok, Google/YouTube und X die Apps, Kontoinhaber, genehmigten Scopes, Datenschutz-/Home-URLs und exakte Callback-URLs `https://<domain>/api/social/oauth/<facebook|instagram|tiktok|youtube|x>/callback` im jeweiligen Entwickler-Dashboard bestätigen. Client-Credentials gehören in `/opt/agent-dashboard/.env`; `SOCIAL_PUBLISHING_ENABLED` bleibt `false`, bis die Freigabe vorliegt. LinkedIn wird im Portal derzeit nur als Entwurfsformat unterstützt und hat keinen OAuth-Anbieter.
+- [ ] **Menschliche End-to-End-Freigabe:** Je Anbieter mit einem freigegebenen Testkonto verbinden, Zustimmung widerrufen, Tokenablauf/Refresh und Trenennung prüfen, dann genau einen ausdrücklich genehmigten Testbeitrag einschließlich Medienberechtigung veröffentlichen und löschen. Provider-App-Review, Plattform-Policies, DPA/Rechtsgrundlage und Veröffentlichungslimit vor realen Nutzerkonten schriftlich abnehmen.
+
+Abschließend einen verantwortlichen Betreiber, Rechts-/Steuerfreigabe, Stripe-Accountinhaber, Datenschutzverantwortlichen und OAuth-Kontoinhaber als Genehmiger mit Datum in einem internen Release-Nachweis erfassen; Zugangsdaten niemals in diesen Nachweis aufnehmen.
 
 ## 8. Was beim ausgeschalteten Laptop gilt
 

@@ -1,14 +1,15 @@
 {
-  "name": "naturvitale-internal-app",
+  "name": "@agent-dashboard/quarantined-naturvitale-prototype",
   "version": "1.0.0",
-  "description": "Internal application for Naturvitale with backend and frontend components.",
-  "main": "backend/src/server.ts",
+  "private": true,
+  "description": "QUARANTINED prototype; excluded from Agent Dashboard production launch paths.",
+  "agentDashboardStatus": "quarantined",
   "scripts": {
-    "start": "ts-node backend/src/server.ts",
-    "build": "tsc",
-    "dev": "ts-node-dev backend/src/server.ts",
-    "lint": "eslint . --ext .ts,.tsx",
-    "test": "jest"
+    "start": "node scripts/quarantine.cjs --block",
+    "build": "node scripts/quarantine.cjs",
+    "dev": "node scripts/quarantine.cjs --block",
+    "lint": "node scripts/quarantine.cjs",
+    "test": "node scripts/quarantine.cjs"
   },
   "dependencies": {
     "express": "^4.17.1",

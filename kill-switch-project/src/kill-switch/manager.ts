@@ -1,33 +1,44 @@
-class KillSwitchManager {
-    private status: string;
-    private readonly statusFilePath: string;
+import { readFileSync, writeFileSync } from 'fs';
+import path from 'path';
+import { KillSwitchStatus } from './types';
 
-    constructor(statusFilePath: string) {
-        this.statusFilePath = statusFilePath;
+export class KillSwitchManager {
+    private status: KillSwitchStatus;
+
+    constructor(private readonly statusFilePath = path.resolve(process.cwd(), 'STOP.txt')) {
         this.status = this.readStatus();
     }
 
-    private readStatus(): string {
-        try {
-            const data = Deno.readTextFileSync(this.statusFilePath);
-            return data.trim();
-        } catch (error) {
-            console.error("Error reading status file:", error);
-            return "Status: INACTIVE"; // Default status if file read fails
-        }
+    public getStatus(): KillSwitchStatus { return this.status; }
+
+    public isActive(): boolean {
+        this.status = this.readStatus();
+        return this.status === 'ACTIVE';
     }
 
     public checkStatus(): boolean {
-        this.status = this.readStatus();
-        return this.status === "Status: ACTIVE";
+        const active = this.isActive();
+        if (active) this.executeStopProcedures();
+        return active;
+    }
+
+    public updateStatus(status: KillSwitchStatus): void { this.setStatus(status); }
+
+    public setStatus(status: KillSwitchStatus): void {
+        this.status = status;
+        writeFileSync(this.statusFilePath, `Status: ${status}\n`, 'utf8');
     }
 
     public executeStopProcedures(): void {
-        if (this.checkStatus()) {
-            console.log("Kill-Switch activated. Executing stop procedures...");
-            // Implement stop procedures here, e.g., shutting down services
-        } else {
-            console.log("Kill-Switch is inactive. No action taken.");
+        console.warn('Kill-Switch is active; new work must be stopped safely.');
+    }
+
+    private readStatus(): KillSwitchStatus {
+        try {
+            const value = readFileSync(this.statusFilePath, 'utf8').trim().toUpperCase();
+            return value === 'ACTIVE' || value === 'STATUS: ACTIVE' ? 'ACTIVE' : 'INACTIVE';
+        } catch {
+            return 'INACTIVE';
         }
     }
 }

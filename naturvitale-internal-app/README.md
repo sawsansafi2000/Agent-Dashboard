@@ -1,4 +1,10 @@
-# NaturVitale Internal Application
+# NaturVitale Internal Application (Quarantined Prototype)
+
+> **Launch status: quarantined.** This secondary prototype is private, not launchable,
+> and excluded from the Agent Dashboard production build. Its backend and frontend
+> currently contain incompatible schema/service assumptions and must be redesigned
+> before it can be promoted. Package scripts intentionally block runtime entrypoints
+> and report the quarantine state for build/test discovery.
 
 ## Overview
 The NaturVitale Internal Application is designed to provide a secure and efficient platform for managing user authentication, admin functionalities, and real-time updates across various social media platforms. This application is built using TypeScript, Express for the backend, and React for the frontend.

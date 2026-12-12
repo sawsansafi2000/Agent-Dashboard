@@ -1,13 +1,16 @@
 {
-  "name": "naturvitale-internal-app",
+  "name": "@agent-dashboard/quarantined-naturvitale-backend-prototype",
   "version": "1.0.0",
-  "description": "Backend for the Naturvitale internal application.",
+  "private": true,
+  "description": "QUARANTINED NaturVitale backend prototype.",
+  "agentDashboardStatus": "quarantined",
   "main": "src/server.ts",
   "scripts": {
-    "start": "ts-node src/server.ts",
-    "build": "tsc",
-    "migrate": "node src/db/migrations/001_init.sql",
-    "seed": "ts-node src/db/seeds/seed-admin.ts"
+    "start": "node ../scripts/quarantine.cjs --block",
+    "build": "node ../scripts/quarantine.cjs",
+    "test": "node ../scripts/quarantine.cjs",
+    "migrate": "node ../scripts/quarantine.cjs --block",
+    "seed": "node ../scripts/quarantine.cjs --block"
   },
   "dependencies": {
     "express": "^4.17.1",

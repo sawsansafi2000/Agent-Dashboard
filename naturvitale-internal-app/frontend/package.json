@@ -1,11 +1,13 @@
 {
-  "name": "naturvitale-internal-app",
+  "name": "@agent-dashboard/quarantined-naturvitale-frontend-prototype",
   "version": "1.0.0",
   "private": true,
+  "description": "QUARANTINED NaturVitale frontend prototype.",
+  "agentDashboardStatus": "quarantined",
   "scripts": {
-    "start": "webpack serve --mode development --host 0.0.0.0",
-    "build": "webpack --mode production",
-    "test": "jest"
+    "start": "node ../scripts/quarantine.cjs --block",
+    "build": "node ../scripts/quarantine.cjs",
+    "test": "node ../scripts/quarantine.cjs"
   },
   "dependencies": {
     "react": "^17.0.2",

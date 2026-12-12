@@ -10,7 +10,7 @@ test('production Compose and Caddy routes match the documented topology', async 
     const [compose, caddy, dockerfile, example, entrypoint] = await Promise.all([
         read('compose.yaml'), read('deploy/Caddyfile'), read('Dockerfile'), read('.env.example'), read('deploy/docker-entrypoint.sh'),
     ]);
-    for (const service of ['portal:', 'portal-egress-proxy:', 'portal-backup:', 'portal-offsite-backup:', 'llama-coder:', 'app:', 'caddy:']) {
+    for (const service of ['portal:', 'portal-egress-proxy:', 'portal-backup:', 'platform-backup:', 'portal-offsite-backup:', 'llama-coder:', 'app:', 'caddy:']) {
         assert.match(compose, new RegExp(`^  ${service.replace(':', '\\:')}`, 'm'));
     }
     assert.match(compose, /LOCAL_CODER_PROVIDER: \$\{LOCAL_CODER_PROVIDER:-llama-cpp\}/);
@@ -19,6 +19,11 @@ test('production Compose and Caddy routes match the documented topology', async 
     assert.match(compose, /CODING_SANDBOX_ENGINE: \$\{CODING_SANDBOX_ENGINE:-docker\}/);
     assert.match(compose, /docker.sock:\/var\/run\/docker.sock/);
     assert.match(compose, /PORTAL_EGRESS_PROXY_URL: http:\/\/portal-egress-proxy:3128/);
+    assert.match(compose, /AGENT_DATABASE_PATH: \/agent-data\/dashboard\.sqlite/);
+    assert.match(compose, /- \.\/scripts:\/app\/scripts:ro/);
+    assert.match(compose, /CADDY_DATA_DIRECTORY: \/caddy-data\/caddy/);
+    assert.match(compose, /platform-backup:[\s\S]*?cap_add: \["DAC_OVERRIDE", "DAC_READ_SEARCH"\]/);
+    assert.match(compose, /\/backups\/portal-\*\.sqlite\.enc \/backups\/platform-\*\.tgz\.enc/);
     assert.match(compose, /RCLONE_CONFIG_HETZNER_ENDPOINT: \$\{PORTAL_OFFSITE_ENDPOINT:-https:\/\/hel1\.your-objectstorage\.com\}/);
     assert.match(compose, /RCLONE_CONFIG_HETZNER_REGION: \$\{PORTAL_OFFSITE_REGION:-hel1\}/);
     assert.match(caddy, /handle_path \/agenten-intern\/\*/);

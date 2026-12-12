@@ -1,21 +1,21 @@
 {
   "name": "kill-switch-project",
   "version": "1.0.0",
-  "description": "A project implementing a Kill-Switch mechanism to manage emergency stops.",
-  "main": "src/index.ts",
+  "description": "A self-contained prototype implementing a file-backed kill switch.",
+  "private": true,
+  "main": "dist/index.js",
   "scripts": {
-    "start": "ts-node src/index.ts",
-    "test": "jest"
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "test": "npm run build && node --test test/runtime.test.cjs"
   },
   "dependencies": {
-    "express": "^4.17.1",
-    "fs-extra": "^10.0.0"
+    "express": "^4.17.1"
   },
   "devDependencies": {
     "typescript": "^4.5.4",
     "ts-node": "^10.4.0",
-    "jest": "^27.0.6",
-    "@types/jest": "^27.0.2",
+    "@types/express": "^4.17.13",
     "@types/node": "^16.11.7"
   },
   "repository": {
