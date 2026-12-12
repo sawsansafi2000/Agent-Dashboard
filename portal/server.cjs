@@ -93,7 +93,8 @@ const PORTAL_DEMAND_COMPILER_MIGRATION_VERSION = 30;
 const PORTAL_GLOBAL_DEMAND_MIGRATION_VERSION = 31;
 const PORTAL_DEMAND_RESERVATION_MIGRATION_VERSION = 32;
 const PORTAL_STRIPE_CONNECT_MIGRATION_VERSION = 33;
-const PORTAL_BUSINESS_SCHEMA_VERSION = PORTAL_STRIPE_CONNECT_MIGRATION_VERSION;
+const PORTAL_FUNNEL_EVENTS_MIGRATION_VERSION = 34;
+const PORTAL_BUSINESS_SCHEMA_VERSION = PORTAL_FUNNEL_EVENTS_MIGRATION_VERSION;
 const PORTAL_CONNECT_PLATFORM_SHARE_BPS = 3000;
 const PORTAL_PLAYBOOK_MAX_OPERATIONS_PER_RUN = 12;
 const PORTAL_PLAYBOOK_OPERATION_TYPES = new Set([
@@ -4031,6 +4032,19 @@ async function processStripeEvent(event) {
                     recurring ? 'subscription' : 'fulfilled',
                     stripeObjectId(object.payment_intent), subscriptionId, stripeObjectId(object.customer), now,
                 );
+                if (orderResult.changes) {
+                    const attribution = await tx.get(
+                        `SELECT source, medium, campaign, variant FROM portal_funnel_events
+                         WHERE user_id = ? AND event_type = 'checkout_started'
+                         ORDER BY created_at DESC LIMIT 1`, userId,
+                    );
+                    await tx.run(
+                        `INSERT INTO portal_funnel_events(event_type, source, medium, campaign, variant, visitor_hash, is_bot, user_id, created_at)
+                         VALUES ('checkout_completed', ?, ?, ?, ?, ?, 0, ?, ?)`,
+                        attribution?.source || 'direct', attribution?.medium || 'organic', attribution?.campaign || 'naturvitale-starter',
+                        attribution?.variant || 'proof', hashValue(`${userId}:${sessionId}:conversion`), userId, now,
+                    );
+                }
                 if (!recurring && orderResult.changes) {
                     await setAccessGrant(tx, userId, product.id, 'purchase', sessionId, now);
                 }
@@ -4405,27 +4419,61 @@ app.use(express.json({ limit: '16kb' }));
 
 app.get('/live', (_req, res) => res.status(200).json({ status: 'ok' }));
 app.get('/health', (_req, res) => res.status(200).json({ status: 'ok' }));
+function campaignContext(req) {
+    const safe = value => String(value || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 40);
+    return {
+        source: safe(req.query.source) || 'direct',
+        medium: safe(req.query.medium) || 'organic',
+        campaign: safe(req.query.campaign) || 'naturvitale-starter',
+        variant: safe(req.query.variant || req.query.content) || 'proof',
+    };
+}
+
+function requestIsBot(req) {
+    return /bot|crawler|spider|facebookexternalhit|facebookcatalog|preview|slurp|bingpreview|embedly/i.test(String(req.get('user-agent') || '')) ? 1 : 0;
+}
+
+async function recordFunnelEvent(req, eventType, context = campaignContext(req)) {
+    await run(
+        `INSERT INTO portal_funnel_events(event_type, source, medium, campaign, variant, visitor_hash, is_bot, user_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        eventType, context.source, context.medium, context.campaign, context.variant,
+        hashValue(`${clientIp(req)}:${context.campaign}:${context.variant}:visitor`), requestIsBot(req), req.portalUser?.id || null, Date.now(),
+    );
+}
+
 app.get('/go/starter', async (req, res, next) => {
     try {
-        const safe = value => String(value || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 40);
-        const source = safe(req.query.source) || 'direct';
-        const medium = safe(req.query.medium) || 'organic';
-        const campaign = safe(req.query.campaign) || 'naturvitale-starter';
+        const context = campaignContext(req);
         let referrerHost = '';
         try { referrerHost = req.get('referer') ? new URL(req.get('referer')).hostname.slice(0, 120) : ''; } catch {}
-        const userAgent = String(req.get('user-agent') || '');
-        const isBot = /bot|crawler|spider|facebookexternalhit|facebookcatalog|preview|slurp|bingpreview|embedly/i.test(userAgent) ? 1 : 0;
         await run(
             `INSERT INTO portal_campaign_clicks(source, medium, campaign, referrer_host, ip_hash, user_agent_hash, is_bot, created_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-            source, medium, campaign, referrerHost,
-            hashValue(`${clientIp(req)}:${campaign}:click`),
-            hashValue(userAgent), isBot, Date.now(),
+            context.source, context.medium, context.campaign, referrerHost,
+            hashValue(`${clientIp(req)}:${context.campaign}:${context.variant}:click`),
+            hashValue(String(req.get('user-agent') || '')), requestIsBot(req), Date.now(),
         );
-        const target = new URL('https://buy.stripe.com/28EcMY3nTfBvdXU1Kh8IU00');
-        target.searchParams.set('utm_source', source);
-        target.searchParams.set('utm_medium', medium);
-        target.searchParams.set('utm_campaign', campaign);
+        await recordFunnelEvent(req, 'landing_view', context);
+        const target = new URL('/starter', getPublicBaseUrl());
+        for (const [key, value] of Object.entries(context)) target.searchParams.set(key, value);
+        res.set('Cache-Control', 'no-store').redirect(302, target.toString());
+    } catch (error) { next(error); }
+});
+
+app.get('/starter', async (req, res, next) => {
+    try {
+        res.set('Cache-Control', 'no-store');
+        res.sendFile(path.join(__dirname, 'starter.html'));
+    } catch (error) { next(error); }
+});
+
+app.get('/go/starter/cta', async (req, res, next) => {
+    try {
+        const context = campaignContext(req);
+        await recordFunnelEvent(req, 'cta_click', context);
+        const target = new URL('/register', getPublicBaseUrl());
+        for (const [key, value] of Object.entries({ offer: 'starter', ...context })) target.searchParams.set(key, value);
         res.set('Cache-Control', 'no-store').redirect(302, target.toString());
     } catch (error) { next(error); }
 });
@@ -6502,6 +6550,17 @@ app.post('/api/auth/register', rateLimit('register-ip', 8, 60 * 60 * 1000, clien
             if (!orderResult.changes) throw new Error('Stripe-Zahlung konnte nicht gespeichert werden.');
             return userResult;
         });
+        const registrationContext = campaignContext({
+            query: {
+                source: req.body?.source,
+                medium: req.body?.medium,
+                campaign: req.body?.campaign,
+                variant: req.body?.variant,
+            },
+            get: name => req.get(name),
+        });
+        req.portalUser = { id: Number(result.lastID) };
+        await recordFunnelEvent(req, 'registration_started', registrationContext);
         try {
             await createEmailToken(result.lastID, 'email_verification', email);
         } catch (emailError) {
@@ -7876,6 +7935,13 @@ app.post('/api/create-checkout-session', requireUser, async (req, res, next) => 
             res.status(502).json({ error: 'Stripe hat keine Checkout-URL zurückgegeben.' });
             return;
         }
+        const attribution = await get(
+            `SELECT source, medium, campaign, variant FROM portal_funnel_events
+             WHERE user_id = ? AND event_type = 'registration_started'
+             ORDER BY created_at DESC LIMIT 1`,
+            req.portalUser.id,
+        );
+        await recordFunnelEvent(req, 'checkout_started', attribution || campaignContext(req));
         res.json({ url: session.url });
     } catch (error) {
         logPortalError(error, req, req.portalUser.id);
@@ -8854,15 +8920,19 @@ function publicBase(req) {
 app.get('/api/marketing/campaign-summary', requireUser, async (_req, res, next) => {
     try {
         const now = Date.now();
-        const [last7d, last30d, bot30d, sources] = await Promise.all([
+        const [last7d, last30d, bot30d, sources, funnel] = await Promise.all([
             get('SELECT COUNT(*) AS count FROM portal_campaign_clicks WHERE is_bot = 0 AND created_at >= ?', now - 7 * 86400000),
             get('SELECT COUNT(*) AS count FROM portal_campaign_clicks WHERE is_bot = 0 AND created_at >= ?', now - 30 * 86400000),
             get('SELECT COUNT(*) AS count FROM portal_campaign_clicks WHERE is_bot = 1 AND created_at >= ?', now - 30 * 86400000),
             all(`SELECT source, medium, COUNT(*) AS count
                  FROM portal_campaign_clicks WHERE is_bot = 0 AND created_at >= ?
                  GROUP BY source, medium ORDER BY count DESC LIMIT 20`, now - 30 * 86400000),
+            all(`SELECT variant, event_type AS eventType, COUNT(*) AS count,
+                        COUNT(DISTINCT visitor_hash) AS uniqueVisitors
+                 FROM portal_funnel_events WHERE is_bot = 0 AND created_at >= ?
+                 GROUP BY variant, event_type ORDER BY variant, event_type`, now - 30 * 86400000),
         ]);
-        res.json({ last7d: Number(last7d?.count || 0), last30d: Number(last30d?.count || 0), bot30d: Number(bot30d?.count || 0), sources });
+        res.json({ last7d: Number(last7d?.count || 0), last30d: Number(last30d?.count || 0), bot30d: Number(bot30d?.count || 0), sources, funnel });
     } catch (error) { next(error); }
 });
 
@@ -10878,6 +10948,23 @@ db.exec(schema, error => {
                     created_at INTEGER NOT NULL
                 )`);
                 await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', PORTAL_STRIPE_CONNECT_MIGRATION_VERSION, Date.now());
+            }
+            if (!versions.has(PORTAL_FUNNEL_EVENTS_MIGRATION_VERSION)) {
+                await tx.run(`CREATE TABLE IF NOT EXISTS portal_funnel_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    event_type TEXT NOT NULL CHECK(event_type IN ('landing_view','cta_click','registration_started','checkout_started','checkout_completed')),
+                    source TEXT NOT NULL,
+                    medium TEXT NOT NULL,
+                    campaign TEXT NOT NULL,
+                    variant TEXT NOT NULL,
+                    visitor_hash TEXT NOT NULL,
+                    is_bot INTEGER NOT NULL DEFAULT 0 CHECK(is_bot IN (0,1)),
+                    user_id INTEGER REFERENCES portal_users(id) ON DELETE SET NULL,
+                    created_at INTEGER NOT NULL
+                )`);
+                await tx.run('CREATE INDEX IF NOT EXISTS portal_funnel_events_time ON portal_funnel_events(event_type, created_at DESC)');
+                await tx.run('CREATE INDEX IF NOT EXISTS portal_funnel_events_campaign ON portal_funnel_events(campaign, variant, event_type, created_at DESC)');
+                await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', PORTAL_FUNNEL_EVENTS_MIGRATION_VERSION, Date.now());
             }
         });
         await cleanupExpiredData();

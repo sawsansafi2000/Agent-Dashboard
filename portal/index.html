@@ -874,7 +874,7 @@
                     }
                     const result = await api(`/api/auth/${isRegister ? 'register' : 'login'}`, {
                         method: 'POST',
-                        body: JSON.stringify({ email: $('#email').value, password: $('#password').value, checkoutSessionId: checkoutSessionId || undefined })
+                        body: JSON.stringify({ email: $('#email').value, password: $('#password').value, checkoutSessionId: checkoutSessionId || undefined, source: new URLSearchParams(location.search).get('source') || undefined, medium: new URLSearchParams(location.search).get('medium') || undefined, campaign: new URLSearchParams(location.search).get('campaign') || undefined, variant: new URLSearchParams(location.search).get('variant') || undefined })
                     });
                     if (isRegister) {
                         $('#auth-notice').textContent = result.checkoutClaimed
@@ -2142,7 +2142,8 @@
                 api('/api/social/overview'),
                 api('/api/marketing/campaign-summary'),
             ]);
-            $('#campaign-click-summary').textContent = `Starter-Kampagne: ${campaign.last7d} echte Klicks in 7 Tagen · ${campaign.last30d} in 30 Tagen${campaign.bot30d ? ` · ${campaign.bot30d} Crawler-/Vorschauabrufe gefiltert` : ''}${campaign.sources.length ? ` · Top: ${campaign.sources.map(item => `${item.source}/${item.medium} (${item.count})`).join(', ')}` : ''}.`;
+            const funnelSummary = (campaign.funnel || []).map(item => `${item.variant}: ${item.eventType} ${item.uniqueVisitors}/${item.count}`).join(' · ');
+            $('#campaign-click-summary').textContent = `Starter-Kampagne: ${campaign.last7d} echte Klicks in 7 Tagen · ${campaign.last30d} in 30 Tagen${campaign.bot30d ? ` · ${campaign.bot30d} Crawler-/Vorschauabrufe gefiltert` : ''}${campaign.sources.length ? ` · Top: ${campaign.sources.map(item => `${item.source}/${item.medium} (${item.count})`).join(', ')}` : ''}${funnelSummary ? ` · Funnel: ${funnelSummary}` : ''}.`;
             socialWorkspace = data;
             $('#social-provider-list').innerHTML = data.providers.map(provider => `<article><span class="eyebrow">${provider.configured ? 'OAuth verfügbar' : 'Betreiberkonfiguration fehlt'}</span><h3>${escapeHtml(provider.label || provider.platform)}</h3>${provider.configured ? `<a class="button secondary" href="/api/social/oauth/${provider.platform}/start">Konto verbinden</a>` : '<p>Plattform-App und offizielle Zulassung müssen vom Betreiber eingerichtet werden.</p>'}</article>`).join('');
             $('#social-account-list').innerHTML = data.accounts.length ? data.accounts.map(account => { const checked = data.accountHealth?.find(item => item.accountId === account.id); return `<article><span class="eyebrow">${escapeHtml(account.platform)} · ${checked?.healthy ? 'API erreichbar' : 'erneute Verbindung nötig'}</span><h3>${escapeHtml(account.label)}</h3><p>${escapeHtml(account.status)}${account.expiresAt ? ` · bis ${new Date(account.expiresAt).toLocaleString('de-DE')}` : ''}</p>${checked && !checked.healthy ? `<p>${escapeHtml(checked.error)}</p>` : ''}${account.status === 'active' ? `<button class="secondary" type="button" data-social-disconnect="${account.id}">Trennen</button>` : ''}</article>`; }).join('') : '<p>Noch kein Social-Media-Konto verbunden.</p>';

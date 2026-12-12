@@ -216,7 +216,7 @@ test('public portal generates local templates and fulfills paid workflow access 
     try {
         await waitForHealth();
         const migration = await getDatabaseRow(databasePath, 'SELECT MAX(version) AS version FROM portal_schema_migrations');
-        assert.equal(migration.version, 33);
+        assert.equal(migration.version, 34);
         const home = await fetch(baseUrl);
         assert.equal(home.status, 200);
         const homeText = await home.text();
@@ -247,7 +247,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(publicStatus.status, 200);
         const publicStatusData = await publicStatus.json();
         assert.equal(publicStatusData.status, 'operational');
-        assert.equal(publicStatusData.schemaVersion, 33);
+        assert.equal(publicStatusData.schemaVersion, 34);
         assert.equal(publicStatusData.capabilities.portal, true);
         const support = await fetch(`${baseUrl}/api/support`, {
             method: 'POST',
@@ -279,10 +279,23 @@ test('public portal generates local templates and fulfills paid workflow access 
         const sitemap = await fetch(`${baseUrl}/sitemap.xml`);
         assert.equal(sitemap.status, 200);
         assert.match(await sitemap.text(), /<loc>http:\/\/127\.0\.0\.1:\d+\/<\/loc>/);
-        const starterClick = await fetch(`${baseUrl}/go/starter?source=test&medium=organic&campaign=launch`, { redirect: 'manual' });
+        const starterClick = await fetch(`${baseUrl}/go/starter?source=test&medium=organic&campaign=launch&variant=outcome`, { redirect: 'manual' });
         assert.equal(starterClick.status, 302);
-        assert.match(starterClick.headers.get('location'), /^https:\/\/buy\.stripe\.com\//);
-        assert.match(starterClick.headers.get('location'), /utm_source=test/);
+        assert.ok(starterClick.headers.get('location').startsWith(`${baseUrl}/starter`));
+        assert.match(starterClick.headers.get('location'), /source=test/);
+        const starterPage = await fetch(starterClick.headers.get('location'));
+        assert.equal(starterPage.status, 200);
+        const starterHtml = await starterPage.text();
+        assert.match(starterHtml, /14-Tage-Validierung/);
+        assert.match(starterHtml, /belegbaren nächsten Schritten/);
+        assert.match(starterHtml, /\/go\/starter\/cta/);
+        const starterCta = await fetch(`${baseUrl}/go/starter/cta?source=test&medium=organic&campaign=launch&variant=outcome`, { redirect: 'manual' });
+        assert.equal(starterCta.status, 302);
+        assert.match(starterCta.headers.get('location'), /\/register\?/);
+        const landingEvent = await getDatabaseRow(databasePath, `SELECT COUNT(*) AS count FROM portal_funnel_events WHERE event_type = 'landing_view' AND variant = 'outcome' AND is_bot = 0`);
+        const ctaEvent = await getDatabaseRow(databasePath, `SELECT COUNT(*) AS count FROM portal_funnel_events WHERE event_type = 'cta_click' AND variant = 'outcome' AND is_bot = 0`);
+        assert.ok(landingEvent.count >= 1);
+        assert.ok(ctaEvent.count >= 1);
 
         const unauthenticatedIdeas = await fetch(`${baseUrl}/api/ideas`);
         assert.equal(unauthenticatedIdeas.status, 401);
@@ -1064,7 +1077,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         );
         assert.equal(integrationHealth.status, 200);
         const integrationHealthPayload = await integrationHealth.json();
-        assert.equal(integrationHealthPayload.schemaMigrationVersion, 33);
+        assert.equal(integrationHealthPayload.schemaMigrationVersion, 34);
         assert.equal(integrationHealthPayload.conversions.verifiedOutcomeCount >= 1, true);
         assert.equal(integrationHealthPayload.events7d.some(item => item.status === 'duplicate'), true);
         const outboundWithoutConsent = await fetch(
@@ -1222,7 +1235,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         );
         assert.equal(playbookAnalytics.status, 200);
         const playbookAnalyticsPayload = await playbookAnalytics.json();
-        assert.equal(playbookAnalyticsPayload.schemaMigrationVersion, 33);
+        assert.equal(playbookAnalyticsPayload.schemaMigrationVersion, 34);
         assert.equal(playbookAnalyticsPayload.summary.totalRuns >= 2, true);
         const inboundOutcomePayload = {
             tenantId: businessTenantId,
