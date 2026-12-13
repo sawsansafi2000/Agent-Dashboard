@@ -33,12 +33,66 @@ function decryptTokens(value) {
     return JSON.parse(Buffer.concat([decipher.update(Buffer.from(data, 'base64url')), decipher.final()]).toString('utf8'));
 }
 
+class SocialProviderError extends Error {
+    constructor(message, metadata = {}) {
+        super(message);
+        this.name = 'SocialProviderError';
+        this.status = metadata.status ?? null;
+        this.code = metadata.code || null;
+        this.retryable = Boolean(metadata.retryable);
+        this.retryAfterMs = metadata.retryAfterMs ?? null;
+    }
+}
+
+function isTransientProviderStatus(status) {
+    return status === 408 || status === 409 || status === 425 || status === 429 || status >= 500;
+}
+
+function providerFailureMetadata(error, attempt = 1, maxAttempts = 4, baseDelayMs = 30_000, maxDelayMs = 15 * 60_000) {
+    const status = Number(error?.status || 0);
+    const explicitRetryable = error?.retryable;
+    const retryable = explicitRetryable ?? (status === 0 && (error?.name === 'AbortError' || error?.name === 'TimeoutError' || /network|fetch|timeout|timed out|socket|econn/i.test(error?.message || '')));
+    const canRetry = Boolean(retryable) && attempt < maxAttempts;
+    const providerDelay = Number(error?.retryAfterMs);
+    const delayMs = canRetry
+        ? Math.min(maxDelayMs, Math.max(Number.isFinite(providerDelay) && providerDelay > 0 ? providerDelay : 0, Math.min(maxDelayMs, baseDelayMs * (2 ** Math.max(0, attempt - 1)))))
+        : null;
+    return {
+        retryable: Boolean(retryable),
+        canRetry,
+        delayMs,
+        nextAttemptAt: canRetry ? Date.now() + delayMs : null,
+        errorKind: retryable ? 'transient' : 'permanent',
+        errorCode: String(error?.code || (status ? `HTTP_${status}` : canRetry || retryable ? 'PROVIDER_TRANSIENT' : 'PROVIDER_PERMANENT')).slice(0, 100),
+        httpStatus: status || null,
+    };
+}
+
 async function requestJson(url, options = {}) {
-    const response = await fetch(url, { ...options, signal: options.signal || AbortSignal.timeout(30_000) });
+    let response;
+    try {
+        response = await fetch(url, { ...options, signal: options.signal || AbortSignal.timeout(30_000) });
+    } catch (error) {
+        const transient = error?.name === 'AbortError' || error?.name === 'TimeoutError' || /network|fetch|socket|econn/i.test(error?.message || '');
+        throw new SocialProviderError(String(error?.message || 'Provider-Anfrage fehlgeschlagen.').slice(0, 500), {
+            code: transient ? 'PROVIDER_NETWORK' : 'PROVIDER_REQUEST',
+            retryable: transient,
+        });
+    }
     const text = await response.text();
     let body = {};
     try { body = text ? JSON.parse(text) : {}; } catch { body = { raw: text }; }
-    if (!response.ok) throw new Error(`${body.error?.message || body.message || body.error || `HTTP ${response.status}`}`.slice(0, 500));
+    if (!response.ok) {
+        const retryAfterHeader = response.headers.get('retry-after');
+        const retryAfterSeconds = Number(retryAfterHeader);
+        const retryAfterDate = retryAfterHeader ? Date.parse(retryAfterHeader) : NaN;
+        throw new SocialProviderError(`${body.error?.message || body.message || body.error || `HTTP ${response.status}`}`.slice(0, 500), {
+            status: response.status,
+            code: body.error?.code || body.code || `HTTP_${response.status}`,
+            retryable: isTransientProviderStatus(response.status),
+            retryAfterMs: Number.isFinite(retryAfterSeconds) ? retryAfterSeconds * 1000 : Number.isFinite(retryAfterDate) ? Math.max(0, retryAfterDate - Date.now()) : null,
+        });
+    }
     return body;
 }
 
@@ -191,8 +245,13 @@ async function publishPost(account, post, mediaUrl, mediaBuffer) {
     }
     if (account.platform === 'youtube') {
         if (!mediaBuffer) throw new Error('YouTube benötigt eine lokale Mediendatei.');
-        const session = await fetch('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status', { method: 'POST', headers: { ...headers, 'content-type': 'application/json; charset=UTF-8', 'x-upload-content-length': String(mediaBuffer.length), 'x-upload-content-type': 'video/mp4' }, body: JSON.stringify({ snippet: { title: post.title || post.content.slice(0, 100), description: post.content }, status: { privacyStatus: 'private' } }), signal: AbortSignal.timeout(20_000) });
-        if (!session.ok) throw new Error(`YouTube-Upload konnte nicht initialisiert werden: HTTP ${session.status}`);
+        let session;
+        try {
+            session = await fetch('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status', { method: 'POST', headers: { ...headers, 'content-type': 'application/json; charset=UTF-8', 'x-upload-content-length': String(mediaBuffer.length), 'x-upload-content-type': 'video/mp4' }, body: JSON.stringify({ snippet: { title: post.title || post.content.slice(0, 100), description: post.content }, status: { privacyStatus: 'private' } }), signal: AbortSignal.timeout(20_000) });
+        } catch (error) {
+            throw new SocialProviderError(error?.message || 'YouTube-Upload konnte nicht initialisiert werden.', { code: 'PROVIDER_NETWORK', retryable: true });
+        }
+        if (!session.ok) throw new SocialProviderError(`YouTube-Upload konnte nicht initialisiert werden: HTTP ${session.status}`, { status: session.status, code: `HTTP_${session.status}`, retryable: isTransientProviderStatus(session.status) });
         const uploadUrl = session.headers.get('location');
         if (!uploadUrl) throw new Error('YouTube lieferte keine Upload-URL.');
         const upload = await requestJson(uploadUrl, { method: 'PUT', headers: { authorization: `Bearer ${tokens.accessToken}`, 'content-type': 'video/mp4' }, body: mediaBuffer });
@@ -252,4 +311,4 @@ async function renderClip(sourcePath, outputPath, segment, format = '9:16') {
     await runFfmpeg(['-y', '-ss', String(segment.start), '-i', sourcePath, '-t', String(segment.duration), '-vf', `${crop},setsar=1`, '-af', 'loudnorm=I=-14:TP=-1.5:LRA=11', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', outputPath]);
 }
 
-module.exports = { platforms, providerConfiguration, oauthStart, exchangeCode, encryptTokens, decryptTokens, refreshTokens, checkAccount, getPostMetrics, publishPost, clipSegments, analyzeClipSegments, renderClip };
+module.exports = { platforms, providerConfiguration, oauthStart, exchangeCode, encryptTokens, decryptTokens, refreshTokens, checkAccount, getPostMetrics, publishPost, providerFailureMetadata, SocialProviderError, isTransientProviderStatus, clipSegments, analyzeClipSegments, renderClip };

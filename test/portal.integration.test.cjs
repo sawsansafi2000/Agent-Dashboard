@@ -216,7 +216,7 @@ test('public portal generates local templates and fulfills paid workflow access 
     try {
         await waitForHealth();
         const migration = await getDatabaseRow(databasePath, 'SELECT MAX(version) AS version FROM portal_schema_migrations');
-        assert.equal(migration.version, 34);
+        assert.equal(migration.version, 35);
         const home = await fetch(baseUrl);
         assert.equal(home.status, 200);
         const homeText = await home.text();
@@ -247,7 +247,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(publicStatus.status, 200);
         const publicStatusData = await publicStatus.json();
         assert.equal(publicStatusData.status, 'operational');
-        assert.equal(publicStatusData.schemaVersion, 34);
+        assert.equal(publicStatusData.schemaVersion, 35);
         assert.equal(publicStatusData.capabilities.portal, true);
         const support = await fetch(`${baseUrl}/api/support`, {
             method: 'POST',
@@ -360,6 +360,13 @@ test('public portal generates local templates and fulfills paid workflow access 
         });
         assert.equal(invalidVideoSeries.status, 400);
         assert.match((await invalidVideoSeries.json()).error, /mindestens 3/);
+        const invalidVideoQuality = await fetch(`${baseUrl}/api/social/series`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({ topic: 'Kindgerechte Sternenfreunde', count: 1, qualityPreset: 'unbounded-8k' }),
+        });
+        assert.equal(invalidVideoQuality.status, 400);
+        assert.match((await invalidVideoQuality.json()).error, /Videoqualität/);
         const firstIncome = await fetch(`${baseUrl}/api/first-income/blueprint`, {
             method: 'POST',
             headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
@@ -1077,7 +1084,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         );
         assert.equal(integrationHealth.status, 200);
         const integrationHealthPayload = await integrationHealth.json();
-        assert.equal(integrationHealthPayload.schemaMigrationVersion, 34);
+        assert.equal(integrationHealthPayload.schemaMigrationVersion, 35);
         assert.equal(integrationHealthPayload.conversions.verifiedOutcomeCount >= 1, true);
         assert.equal(integrationHealthPayload.events7d.some(item => item.status === 'duplicate'), true);
         const outboundWithoutConsent = await fetch(
@@ -1235,7 +1242,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         );
         assert.equal(playbookAnalytics.status, 200);
         const playbookAnalyticsPayload = await playbookAnalytics.json();
-        assert.equal(playbookAnalyticsPayload.schemaMigrationVersion, 34);
+        assert.equal(playbookAnalyticsPayload.schemaMigrationVersion, 35);
         assert.equal(playbookAnalyticsPayload.summary.totalRuns >= 2, true);
         const inboundOutcomePayload = {
             tenantId: businessTenantId,

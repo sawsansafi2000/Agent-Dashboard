@@ -62,3 +62,31 @@ test('provider tokens are encrypted and round-trip with an explicit key', () => 
     assert.doesNotMatch(encrypted, /secret/);
     assert.deepEqual(social.decryptTokens(encrypted), { accessToken: 'secret', refreshToken: 'refresh', expiresAt: 123 });
 });
+
+test('classifies transient provider failures for bounded backoff and permanent failures without retry', () => {
+    const transient = social.providerFailureMetadata({ status: 429, code: 'RATE_LIMIT', retryable: true }, 1, 4, 10_000, 60_000);
+    assert.equal(transient.canRetry, true);
+    assert.equal(transient.errorKind, 'transient');
+    assert.equal(transient.delayMs, 10_000);
+
+    const lastAttempt = social.providerFailureMetadata({ status: 503, retryable: true }, 4, 4, 10_000, 60_000);
+    assert.equal(lastAttempt.canRetry, false);
+    assert.equal(lastAttempt.nextAttemptAt, null);
+
+    const permanent = social.providerFailureMetadata({ status: 401, retryable: false }, 1, 4, 10_000, 60_000);
+    assert.equal(permanent.canRetry, false);
+    assert.equal(permanent.errorKind, 'permanent');
+});
+
+test('publish errors retain provider HTTP metadata for retry decisions', async () => {
+    const oldFetch = global.fetch;
+    process.env.SOCIAL_TOKEN_ENCRYPTION_KEY = 'bc'.repeat(32);
+    global.fetch = async () => new Response(JSON.stringify({ error: { message: 'Rate limit exceeded', code: 'RATE_LIMIT' } }), { status: 429, headers: { 'retry-after': '2' } });
+    try {
+        const tokens = { accessToken: 'token', refreshToken: null, expiresAt: Date.now() + 60_000, providerAccountId: 'owner' };
+        await assert.rejects(
+            () => social.publishPost({ platform: 'x', expires_at: tokens.expiresAt, token_ciphertext: social.encryptTokens(tokens) }, { content: 'Deduplizierter Beitrag' }),
+            error => error.status === 429 && error.retryable === true && error.retryAfterMs === 2_000 && error.code === 'RATE_LIMIT',
+        );
+    } finally { global.fetch = oldFetch; }
+});

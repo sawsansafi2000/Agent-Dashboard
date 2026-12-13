@@ -41,6 +41,30 @@ function scaffoldFor(language, title) {
     return `// ${safeTitle}\nexport function run(input) {\n  if (input == null) throw new Error('Eingabe fehlt.');\n  return {};\n}\n`;
 }
 
+function analyzeSource(source, language) {
+    const diagnostics = [];
+    const lines = String(source || '').split(/\r?\n/);
+    const secretPatterns = [
+        ['private-key', /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/i, 'Privater Schlüssel im Quelltext.'],
+        ['aws-key', /AKIA[0-9A-Z]{16}/, 'Möglicher AWS-Zugriffsschlüssel im Quelltext.'],
+        ['stripe-live-key', /sk_live_[A-Za-z0-9]+/, 'Stripe-Live-Schlüssel im Quelltext.'],
+        ['generic-secret', /(?:api[_-]?key|secret|token)\s*[:=]\s*['"][^'"]{8,}['"]/i, 'Mögliches Secret als Klartext.'],
+    ];
+    for (const [lineIndex, line] of lines.entries()) {
+        for (const [id, pattern, message] of secretPatterns) if (pattern.test(line)) diagnostics.push({ severity: 'error', id, line: lineIndex + 1, message });
+        if (/\b(TODO|FIXME|HACK)\b/.test(line)) diagnostics.push({ severity: 'warning', id: 'unfinished-work', line: lineIndex + 1, message: 'Unfertiger Hinweis im Quelltext.' });
+        if (/\bconsole\.log\s*\(/.test(line) && language === 'javascript') diagnostics.push({ severity: 'warning', id: 'console-log', line: lineIndex + 1, message: 'Konsolenausgabe vor Freigabe prüfen.' });
+        if (/\b(debugger|pdb\.set_trace\(\))/.test(line)) diagnostics.push({ severity: 'warning', id: 'debugger-left', line: lineIndex + 1, message: 'Debugger-Anweisung vor Freigabe entfernen.' });
+        if (/\bexec\s*\(|child_process|\beval\s*\(/.test(line)) diagnostics.push({ severity: 'warning', id: 'dangerous-execution', line: lineIndex + 1, message: 'Dynamische Ausführung/Befehlskette benötigt Sicherheitsreview.' });
+    }
+    const summary = {
+        lines: lines.length,
+        errors: diagnostics.filter(item => item.severity === 'error').length,
+        warnings: diagnostics.filter(item => item.severity === 'warning').length,
+    };
+    return { diagnostics: diagnostics.slice(0, 100), summary };
+}
+
 function executeCodeTask(input) {
     const task = normalizeCodeTask(input);
     const checks = [
@@ -50,6 +74,7 @@ function executeCodeTask(input) {
         'Secrets niemals in Quelltext, Ausgabe oder Tests aufnehmen.',
     ];
     const sourceLines = task.source ? task.source.split(/\r?\n/).length : 0;
+    const analysis = analyzeSource(task.source, task.language);
     let summary;
     let result;
     if (task.taskType === 'scaffold') {
@@ -64,6 +89,9 @@ function executeCodeTask(input) {
             '',
             `Sprache: ${task.language}`,
             `Anforderung: ${task.instructions}`,
+            `Befund: ${analysis.summary.errors} Fehler, ${analysis.summary.warnings} Warnungen.`,
+            '',
+            ...analysis.diagnostics.map(item => `- Zeile ${item.line} [${item.severity}] ${item.message}`),
             '',
             'Prüfpunkte:',
             ...checks.map((item, index) => `${index + 1}. ${item}`),
@@ -97,7 +125,7 @@ function executeCodeTask(input) {
             '5. Build und Tests ausführen, anschließend nur den geprüften Patch übernehmen.',
         ].join('\n');
     }
-    return { ...task, status: 'completed', summary, result, externalModelCalls: 0, costCents: 0 };
+    return { ...task, status: 'completed', summary, result, analysis, externalModelCalls: 0, costCents: 0 };
 }
 
-module.exports = { executeCodeTask, normalizeCodeTask, MAX_SOURCE_LENGTH, MAX_PROMPT_LENGTH };
+module.exports = { executeCodeTask, normalizeCodeTask, analyzeSource, MAX_SOURCE_LENGTH, MAX_PROMPT_LENGTH };

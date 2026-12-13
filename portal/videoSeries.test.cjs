@@ -2,7 +2,9 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { planSeries, wrapText } = require('./videoSeries.cjs');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { planSeries, wrapText, resolveQualityPreset, QUALITY_PRESETS, parseFfmpegProbe, normalizeFfprobeResult, validateProbe, renderEpisode } = require('./videoSeries.cjs');
 
 test('video series plan creates bounded one-minute episodes', () => {
     const episodes = planSeries('KI-Automatisierung für kleine Teams', 3);
@@ -22,6 +24,63 @@ test('video series plan validates topic and limits count', () => {
     const wrapped = wrapText('Dies ist ein langer kindgerechter Untertitel mit vielen Wörtern und ohne abgeschnittenen rechten Rand.', 18, 4);
     assert.ok(wrapped.split('\n').length <= 4);
     assert.ok(wrapped.split('\n').every(line => line.length <= 21));
+});
+
+test('video quality presets, FFmpeg probe normalization and QA are explicit', () => {
+    assert.equal(resolveQualityPreset('draft'), QUALITY_PRESETS.draft);
+    assert.equal(resolveQualityPreset('high').crf, 20);
+    assert.throws(() => resolveQualityPreset('cinema-8k'), /Videoqualität/);
+    const parsed = parseFfmpegProbe('Duration: 00:01:02.50, start: 0.0\nStream #0:0: Video: h264, yuv420p, 720x1280\nStream #0:1: Audio: aac, 44100 Hz');
+    assert.equal(parsed.durationSeconds, 62.5);
+    assert.equal(parsed.width, 720);
+    assert.equal(parsed.hasAudio, true);
+    const normalized = normalizeFfprobeResult({ format: { duration: '60.04' }, streams: [{ codec_type: 'video', codec_name: 'h264', width: 720, height: 1280 }, { codec_type: 'audio', codec_name: 'aac' }] });
+    assert.equal(validateProbe(normalized, 60, QUALITY_PRESETS.standard), true);
+    assert.throws(() => validateProbe({ ...normalized, hasAudio: false }, 60, QUALITY_PRESETS.standard), /Audiospur/);
+});
+
+test('render pipeline emits normalized audio, FFmpeg QA, thumbnail and manifest', async () => {
+    const directory = await fs.mkdtemp(path.join(__dirname, '.video-series-render-test-'));
+    const outputPath = path.join(directory, 'clip.mp4');
+    const statuses = [];
+    try {
+        const rendered = await renderEpisode({
+            episode: 1,
+            title: 'Pipeline-Test',
+            hook: 'Hallo',
+            seriesBible: null,
+            scenes: [{ duration: 2, action: 'establishing', narration: 'Hallo zusammen. Dies ist ein Test.', visual: 'business', subtitle: 'Hallo zusammen.' }],
+        }, outputPath, { qualityPreset: 'draft', maxRetries: 1, onStatus: status => statuses.push(status.status) });
+        assert.equal(rendered.qualityPreset, 'draft');
+        assert.equal(rendered.qa.videoCodec, 'h264');
+        assert.equal(rendered.qa.hasAudio, true);
+        assert.ok(rendered.bytes > 1000);
+        assert.equal(rendered.manifest.status, 'completed');
+        assert.ok((await fs.stat(rendered.thumbnailPath)).size > 0);
+        const persistedManifest = JSON.parse(await fs.readFile(rendered.manifestPath, 'utf8'));
+        assert.equal(persistedManifest.qa.width, 720);
+        assert.ok(statuses.includes('probing'));
+        assert.ok(statuses.includes('completed'));
+    } finally {
+        await fs.rm(directory, { recursive: true, force: true });
+    }
+});
+
+test('failed renders retry and remove incomplete media while preserving failure manifest', async () => {
+    const directory = await fs.mkdtemp(path.join(__dirname, '.video-series-test-'));
+    const outputPath = path.join(directory, 'failed.mp4');
+    try {
+        const episode = { episode: 1, title: 'Test', hook: 'Hallo', scenes: [{ duration: 1, action: 'establishing', narration: 'Hallo.', visual: 'business', subtitle: 'Hallo.' }] };
+        await assert.rejects(() => renderEpisode(episode, outputPath, { ffmpegPath: path.join(directory, 'missing-ffmpeg'), maxRetries: 2 }), /ENOENT/);
+        await assert.rejects(() => fs.stat(outputPath), /ENOENT/);
+        await assert.rejects(() => fs.stat(outputPath.replace(/\.mp4$/, '.jpg')), /ENOENT/);
+        const manifest = JSON.parse(await fs.readFile(`${outputPath}.manifest.json`, 'utf8'));
+        assert.equal(manifest.status, 'failed');
+        assert.equal(manifest.attempts.length, 2);
+        assert.deepEqual(manifest.attempts.map(attempt => attempt.status), ['failed', 'failed']);
+    } finally {
+        await fs.rm(directory, { recursive: true, force: true });
+    }
 });
 
 test('video series plan creates original child-safe stories for children topics', () => {

@@ -2,7 +2,6 @@
 
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const os = require('node:os');
 const { spawn } = require('node:child_process');
 const meSpeak = require('./vendor/mespeak/src/index.js');
 let pureImage = null;
@@ -21,6 +20,18 @@ meSpeak.loadVoice(require('./vendor/mespeak/voices/de.json'));
 const MAX_EPISODES = 5;
 const SCENE_SECONDS = 7.5;
 const CHILD_SCENES_PER_EPISODE = 8;
+const QUALITY_PRESETS = Object.freeze({
+    draft: Object.freeze({ id: 'draft', width: 720, height: 1280, fps: 24, preset: 'veryfast', crf: 29, videoBitrate: '1200k', audioBitrate: '80k' }),
+    standard: Object.freeze({ id: 'standard', width: 720, height: 1280, fps: 30, preset: 'veryfast', crf: 25, videoBitrate: '1800k', audioBitrate: '96k' }),
+    high: Object.freeze({ id: 'high', width: 720, height: 1280, fps: 30, preset: 'slow', crf: 20, videoBitrate: '3500k', audioBitrate: '128k' }),
+});
+
+function resolveQualityPreset(value = process.env.VIDEO_QUALITY_PRESET || 'standard') {
+    const id = String(value || 'standard').toLowerCase();
+    const preset = QUALITY_PRESETS[id];
+    if (!preset) throw new Error(`Unbekannte Videoqualität: ${value}. Erlaubt sind ${Object.keys(QUALITY_PRESETS).join(', ')}.`);
+    return preset;
+}
 
 function cleanText(value, maxLength = 800) {
     return String(value || '').replace(/\s+/g, ' ').trim().slice(0, maxLength);
@@ -196,14 +207,92 @@ function wrapText(value, width = 34, maxLines = 4) {
     return visible.join('\n');
 }
 
-function runFfmpeg(args) {
+function runProcess(command, args, allowedExitCodes = [0]) {
     return new Promise((resolve, reject) => {
-        const child = spawn(ffmpegPath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
-        let error = '';
-        child.stderr.on('data', chunk => { error = (error + chunk.toString()).slice(-6000); });
+        const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on('data', chunk => { stdout = (stdout + chunk.toString()).slice(-200000); });
+        child.stderr.on('data', chunk => { stderr = (stderr + chunk.toString()).slice(-20000); });
         child.once('error', reject);
-        child.once('close', code => code === 0 ? resolve() : reject(new Error(`Video-Rendering fehlgeschlagen: ${error.slice(-1400)}`)));
+        child.once('close', code => allowedExitCodes.includes(code)
+            ? resolve({ stdout, stderr, code })
+            : reject(new Error(`Video-Rendering fehlgeschlagen: ${stderr.slice(-1800) || `Exit-Code ${code}`}`)));
     });
+}
+
+function runFfmpeg(args, commandPath = ffmpegPath) {
+    return runProcess(commandPath, args);
+}
+
+function parseFfmpegProbe(stderr) {
+    const durationMatch = stderr.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
+    const durationSeconds = durationMatch
+        ? Number(durationMatch[1]) * 3600 + Number(durationMatch[2]) * 60 + Number(durationMatch[3])
+        : null;
+    const videoMatch = stderr.match(/Video:\s*([^,\s]+)/);
+    const resolutionMatch = stderr.match(/(?:Video:.*?)(\d{2,5})x(\d{2,5})/);
+    const audioMatch = stderr.match(/Audio:\s*([^,\s]+)/);
+    return {
+        probeMethod: 'ffmpeg',
+        valid: Boolean(durationSeconds || videoMatch),
+        formatName: null,
+        durationSeconds,
+        width: resolutionMatch ? Number(resolutionMatch[1]) : null,
+        height: resolutionMatch ? Number(resolutionMatch[2]) : null,
+        videoCodec: videoMatch?.[1] || null,
+        audioCodec: audioMatch?.[1] || null,
+        hasAudio: Boolean(audioMatch),
+    };
+}
+
+function normalizeFfprobeResult(raw) {
+    const video = raw.streams?.find(stream => stream.codec_type === 'video') || {};
+    const audio = raw.streams?.find(stream => stream.codec_type === 'audio') || {};
+    return {
+        probeMethod: 'ffprobe',
+        valid: Boolean(video.codec_name),
+        formatName: raw.format?.format_name || null,
+        durationSeconds: Number(raw.format?.duration || video.duration) || null,
+        width: Number(video.width) || null,
+        height: Number(video.height) || null,
+        videoCodec: video.codec_name || null,
+        audioCodec: audio.codec_name || null,
+        hasAudio: Boolean(audio.codec_name),
+        bitrate: Number(raw.format?.bit_rate) || null,
+        frameRate: video.avg_frame_rate || null,
+    };
+}
+
+async function probeMedia(filePath, options = {}) {
+    const ffprobeCandidates = [...new Set([
+        options.ffprobePath,
+        process.env.FFPROBE_PATH,
+        path.join(path.dirname(options.ffmpegPath || ffmpegPath), 'ffprobe'),
+        'ffprobe',
+    ].filter(Boolean))];
+    for (const command of ffprobeCandidates) {
+        try {
+            const result = await runProcess(command, ['-v', 'error', '-show_format', '-show_streams', '-of', 'json', filePath]);
+            const parsed = JSON.parse(result.stdout);
+            const metadata = normalizeFfprobeResult(parsed);
+            if (metadata.valid) return metadata;
+        } catch (_) {}
+    }
+    const decoded = await runFfmpeg(['-hide_banner', '-i', filePath, '-map', '0:v:0', '-map', '0:a:0?', '-f', 'null', '-'], options.ffmpegPath || ffmpegPath);
+    const metadata = parseFfmpegProbe(decoded.stderr);
+    if (!metadata.valid) throw new Error('FFmpeg-QA konnte das gerenderte Video nicht prüfen.');
+    return metadata;
+}
+
+function validateProbe(metadata, expectedDuration, preset) {
+    const errors = [];
+    if (metadata.width !== preset.width || metadata.height !== preset.height) errors.push(`Auflösung ${metadata.width}x${metadata.height}`);
+    if (!metadata.hasAudio) errors.push('keine Audiospur');
+    if (metadata.videoCodec && !['h264', 'avc1'].includes(metadata.videoCodec.toLowerCase())) errors.push(`Video-Codec ${metadata.videoCodec}`);
+    if (metadata.durationSeconds == null || Math.abs(metadata.durationSeconds - expectedDuration) > 1.5) errors.push(`Dauer ${metadata.durationSeconds}s statt ${expectedDuration}s`);
+    if (errors.length) throw new Error(`FFmpeg-QA fehlgeschlagen: ${errors.join(', ')}`);
+    return true;
 }
 
 function visualPalette(visual, palette) {
@@ -336,7 +425,7 @@ async function writeNarration(text, directory, index, speaker = '') {
     return { path: wavPath, duration: wavDuration(data) };
 }
 
-async function renderScene(scene, episode, sceneIndex, directory, sprites) {
+async function renderScene(scene, episode, sceneIndex, directory, sprites, preset, ffmpegCommand) {
     const palette = visualPalette(scene.visual, episode.seriesBible?.palette);
     const overlayPath = await createSceneOverlay(scene, episode, sceneIndex, directory);
     const narration = await writeNarration(scene.narration, directory, sceneIndex, scene.speaker);
@@ -344,8 +433,8 @@ async function renderScene(scene, episode, sceneIndex, directory, sprites) {
     const duration = Number(scene.duration || SCENE_SECONDS);
     const audioTempo = Math.max(1, narration.duration ? narration.duration / Math.max(1, duration - 0.45) : 1);
     const movement = (sceneIndex % 2 ? 1 : -1) * (5 + sceneIndex % 3);
-    const usePngLayers = Boolean(overlayPath && sprites.length);
-    const args = ['-y', '-f', 'lavfi', '-i', `color=c=${palette[0].replace('#', '0x')}:s=720x1280:r=30:d=${duration}`, '-i', narration.path];
+    const usePngLayers = Boolean(overlayPath);
+    const args = ['-y', '-f', 'lavfi', '-i', `color=c=${palette[0].replace('#', '0x')}:s=720x1280:r=${preset.fps}:d=${duration}`, '-i', narration.path];
     if (usePngLayers) {
         args.push('-loop', '1', '-i', overlayPath);
         for (const sprite of sprites) args.push('-loop', '1', '-i', sprite.path);
@@ -378,37 +467,136 @@ async function renderScene(scene, episode, sceneIndex, directory, sprites) {
         last = 'vout';
     }
     args.push('-filter_complex', filters.join(';'), '-map', `[${last}]`, '-map', '1:a:0');
-    args.push('-af', `atempo=${Math.min(2, audioTempo).toFixed(4)},apad,volume=0.82,afade=t=in:st=0:d=0.15,afade=t=out:st=${Math.max(0, duration - 0.35)}:d=0.3`, '-t', String(duration), '-shortest', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '25', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '96k', '-ar', '44100', '-ac', '2', '-movflags', '+faststart', outputPath);
-    await runFfmpeg(args);
+    args.push('-af', `atempo=${Math.min(2, audioTempo).toFixed(4)},apad,loudnorm=I=-16:TP=-1.5:LRA=11,afade=t=in:st=0:d=0.15,afade=t=out:st=${Math.max(0, duration - 0.35)}:d=0.3`, '-t', String(duration), '-shortest', '-c:v', 'libx264', '-preset', preset.preset, '-crf', String(preset.crf), '-maxrate', preset.videoBitrate, '-bufsize', '3600k', '-pix_fmt', 'yuv420p', '-r', String(preset.fps), '-c:a', 'aac', '-b:a', preset.audioBitrate, '-ar', '44100', '-ac', '2', '-movflags', '+faststart', outputPath);
+    await runFfmpeg(args, ffmpegCommand);
     return outputPath;
 }
 
-async function renderEpisode(episode, outputPath) {
-    await fs.mkdir(path.dirname(outputPath), { recursive: true });
-    const directory = await fs.mkdtemp(path.join(os.tmpdir(), `nv-series-${episode.episode}-`));
-    try {
-        const scenes = Array.isArray(episode.scenes) && episode.scenes.length ? episode.scenes : [{ ...scene('establishing', episode.hook, 'business', episode.hook), duration: 60 }];
-        const sprites = await createCharacterSprites(episode.seriesBible?.characters, directory);
-        const scenePaths = [];
-        for (let index = 0; index < scenes.length; index += 1) {
-            scenePaths.push(await renderScene(scenes[index], episode, index, directory, sprites));
-        }
-        const concatPath = path.join(directory, 'concat.txt');
-        await fs.writeFile(concatPath, scenePaths.map(scenePath => `file '${scenePath.replace(/'/g, "'\\''")}'`).join('\n'));
-        await runFfmpeg(['-y', '-f', 'concat', '-safe', '0', '-i', concatPath, '-c', 'copy', '-movflags', '+faststart', outputPath]);
-        const stat = await fs.stat(outputPath);
-        return {
-            outputPath,
-            bytes: stat.size,
-            sceneCount: scenes.length,
-            durationSeconds: scenes.reduce((sum, scene) => sum + Number(scene.duration || SCENE_SECONDS), 0),
-            hasNarration: true,
-            renderingMode: 'animated-scene-pipeline',
-            characterRegistry: episode.seriesBible?.characters || [],
-        };
-    } finally {
-        await fs.rm(directory, { recursive: true, force: true }).catch(() => {});
-    }
+function manifestPathFor(outputPath) {
+    return `${outputPath}.manifest.json`;
 }
 
-module.exports = { planSeries, renderEpisode, createSeriesBible, wrapText, drawMultilineText };
+function thumbnailPathFor(outputPath) {
+    return outputPath.replace(/\.[^.]+$/, '') + '.jpg';
+}
+
+async function writeJsonAtomic(filePath, value) {
+    const temporaryPath = `${filePath}.pending`;
+    await fs.writeFile(temporaryPath, `${JSON.stringify(value, null, 2)}\n`);
+    await fs.rename(temporaryPath, filePath);
+}
+
+async function cleanupRenderArtifacts(outputPath) {
+    await Promise.all([
+        outputPath,
+        thumbnailPathFor(outputPath),
+        `${outputPath}.part.mp4`,
+        `${thumbnailPathFor(outputPath)}.part`,
+        manifestPathFor(outputPath),
+    ].map(filePath => fs.rm(filePath, { force: true }).catch(() => {})));
+}
+
+async function createThumbnail(videoPath, thumbnailPath, durationSeconds, ffmpegCommand) {
+    const temporaryPath = `${thumbnailPath}.part`;
+    const seek = Math.max(0, Math.min(1, durationSeconds / 3));
+    await runFfmpeg(['-y', '-ss', seek.toFixed(3), '-i', videoPath, '-frames:v', '1', '-q:v', '2', '-f', 'image2', '-update', '1', temporaryPath], ffmpegCommand);
+    await fs.rename(temporaryPath, thumbnailPath);
+}
+
+async function renderEpisode(episode, outputPath, options = {}) {
+    const preset = resolveQualityPreset(options.qualityPreset ?? options.quality);
+    const maxRetries = Math.max(1, Math.min(4, Number.parseInt(options.maxRetries ?? process.env.VIDEO_RENDER_RETRIES, 10) || 2));
+    const ffmpegCommand = options.ffmpegPath || ffmpegPath;
+    const expectedDuration = (Array.isArray(episode.scenes) && episode.scenes.length ? episode.scenes : [{ ...scene('establishing', episode.hook, 'business', episode.hook), duration: 60 }])
+        .reduce((sum, item) => sum + Number(item.duration || SCENE_SECONDS), 0);
+    const manifestPath = manifestPathFor(outputPath);
+    const thumbnailPath = thumbnailPathFor(outputPath);
+    const manifest = {
+        schemaVersion: 1,
+        status: 'queued',
+        outputPath,
+        manifestPath,
+        thumbnailPath,
+        qualityPreset: preset.id,
+        preset,
+        expectedDurationSeconds: expectedDuration,
+        attempt: 0,
+        maxAttempts: maxRetries,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        attempts: [],
+    };
+    const updateManifest = async (status, extra = {}) => {
+        Object.assign(manifest, extra, { status, updatedAt: new Date().toISOString() });
+        await writeJsonAtomic(manifestPath, manifest);
+        if (typeof options.onStatus === 'function') await options.onStatus({ ...manifest });
+    };
+
+    await fs.mkdir(path.dirname(outputPath), { recursive: true });
+    await cleanupRenderArtifacts(outputPath);
+    let lastError;
+    for (let attempt = 1; attempt <= maxRetries; attempt += 1) {
+        const directory = await fs.mkdtemp(path.join(path.dirname(outputPath), `.nv-series-${episode.episode}-${attempt}-`));
+        const attemptRecord = { attempt, status: 'rendering', startedAt: new Date().toISOString() };
+        manifest.attempt = attempt;
+        manifest.attempts.push(attemptRecord);
+        try {
+            await updateManifest('rendering', { attempt, error: null });
+            const scenes = Array.isArray(episode.scenes) && episode.scenes.length ? episode.scenes : [{ ...scene('establishing', episode.hook, 'business', episode.hook), duration: 60 }];
+            const sprites = await createCharacterSprites(episode.seriesBible?.characters, directory);
+            const scenePaths = [];
+            for (let index = 0; index < scenes.length; index += 1) {
+                await updateManifest('rendering', { completedScenes: index, sceneCount: scenes.length });
+                scenePaths.push(await renderScene(scenes[index], episode, index, directory, sprites, preset, ffmpegCommand));
+            }
+            const concatPath = path.join(directory, 'concat.txt');
+            await fs.writeFile(concatPath, scenePaths.map(scenePath => `file '${scenePath.replace(/'/g, "'\\''")}'`).join('\n'));
+            const partPath = `${outputPath}.part.mp4`;
+            await runFfmpeg(['-y', '-f', 'concat', '-safe', '0', '-i', concatPath, '-c', 'copy', '-movflags', '+faststart', partPath], ffmpegCommand);
+            await fs.rename(partPath, outputPath);
+            await updateManifest('probing', { completedScenes: scenes.length, sceneCount: scenes.length });
+            const qa = await probeMedia(outputPath, { ffmpegPath: ffmpegCommand, ffprobePath: options.ffprobePath });
+            validateProbe(qa, expectedDuration, preset);
+            await createThumbnail(outputPath, thumbnailPath, expectedDuration, ffmpegCommand);
+            const stat = await fs.stat(outputPath);
+            Object.assign(attemptRecord, { status: 'completed', finishedAt: new Date().toISOString() });
+            await updateManifest('completed', {
+                bytes: stat.size,
+                sceneCount: scenes.length,
+                durationSeconds: qa.durationSeconds || expectedDuration,
+                completedScenes: scenes.length,
+                qa,
+                finishedAt: new Date().toISOString(),
+            });
+            return {
+                outputPath,
+                bytes: stat.size,
+                sceneCount: scenes.length,
+                durationSeconds: qa.durationSeconds || expectedDuration,
+                hasNarration: true,
+                renderingMode: 'animated-scene-pipeline',
+                characterRegistry: episode.seriesBible?.characters || [],
+                qualityPreset: preset.id,
+                thumbnailPath,
+                manifestPath,
+                qa,
+                manifest: { ...manifest },
+            };
+        } catch (error) {
+            lastError = error;
+            Object.assign(attemptRecord, { status: 'failed', error: error.message, finishedAt: new Date().toISOString() });
+            await Promise.all([outputPath, thumbnailPath, `${outputPath}.part.mp4`, `${thumbnailPath}.part`]
+                .map(filePath => fs.rm(filePath, { force: true }).catch(() => {})));
+            if (attempt === maxRetries) {
+                await updateManifest('failed', { error: error.message, finishedAt: new Date().toISOString() });
+                break;
+            }
+            await updateManifest('retrying', { error: error.message });
+        } finally {
+            await fs.rm(directory, { recursive: true, force: true }).catch(() => {});
+        }
+    }
+    throw lastError;
+}
+
+module.exports = { planSeries, renderEpisode, createSeriesBible, wrapText, drawMultilineText, resolveQualityPreset, QUALITY_PRESETS, probeMedia, parseFfmpegProbe, normalizeFfprobeResult, validateProbe, cleanupRenderArtifacts };

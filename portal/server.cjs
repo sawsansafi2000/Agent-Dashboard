@@ -94,7 +94,11 @@ const PORTAL_GLOBAL_DEMAND_MIGRATION_VERSION = 31;
 const PORTAL_DEMAND_RESERVATION_MIGRATION_VERSION = 32;
 const PORTAL_STRIPE_CONNECT_MIGRATION_VERSION = 33;
 const PORTAL_FUNNEL_EVENTS_MIGRATION_VERSION = 34;
-const PORTAL_BUSINESS_SCHEMA_VERSION = PORTAL_FUNNEL_EVENTS_MIGRATION_VERSION;
+const PORTAL_SOCIAL_RELIABILITY_MIGRATION_VERSION = 35;
+const PORTAL_BUSINESS_SCHEMA_VERSION = PORTAL_SOCIAL_RELIABILITY_MIGRATION_VERSION;
+const SOCIAL_PUBLISH_MAX_ATTEMPTS = Math.max(1, Number(process.env.SOCIAL_PUBLISH_MAX_ATTEMPTS || 4));
+const SOCIAL_PUBLISH_RETRY_BASE_MS = Math.max(1_000, Number(process.env.SOCIAL_PUBLISH_RETRY_BASE_MS || 30_000));
+const SOCIAL_PUBLISH_RETRY_MAX_MS = Math.max(SOCIAL_PUBLISH_RETRY_BASE_MS, Number(process.env.SOCIAL_PUBLISH_RETRY_MAX_MS || 15 * 60_000));
 const PORTAL_CONNECT_PLATFORM_SHARE_BPS = 3000;
 const PORTAL_PLAYBOOK_MAX_OPERATIONS_PER_RUN = 12;
 const PORTAL_PLAYBOOK_OPERATION_TYPES = new Set([
@@ -4297,25 +4301,50 @@ async function renderVideoSeriesProduction(productionId) {
         const account = job.accountId ? await get(`SELECT id, platform FROM portal_social_accounts WHERE id = ? AND user_id = ? AND status = 'active'`, job.accountId, userId) : null;
         const userDirectory = path.join(socialMediaRoot, String(userId), 'series');
         const created = Array.isArray(job.episodes) ? job.episodes.slice(0, plan.length) : [];
+        const qualityPreset = videoSeries.resolveQualityPreset(job.qualityPreset).id;
         for (const episode of plan.slice(created.length)) {
             const mediaId = crypto.randomUUID();
             const clipId = crypto.randomUUID();
             const filename = `${String(job.topic).replace(/[^a-zA-Z0-9äöüÄÖÜß-]+/g, '-').slice(0, 40) || 'naturvitale-serie'}-folge-${episode.episode}.mp4`;
             const filePath = path.join(userDirectory, `${clipId}.mp4`);
-            const rendered = await videoSeries.renderEpisode(episode, filePath);
-            const now = Date.now();
-            await transaction(async tx => {
-                await tx.run(`INSERT INTO portal_social_media(id, user_id, file_path, filename, media_type, bytes, rights_confirmed_at, created_at)
-                    VALUES (?, ?, ?, ?, 'video/mp4', ?, ?, ?)`, mediaId, userId, filePath, filename, rendered.bytes, now, now);
-                await tx.run(`INSERT INTO portal_social_clips(id, media_id, user_id, file_path, format, start_seconds, duration_seconds, status, progress, bytes, public_token, public_token_expires_at, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, '9:16', 0, 60, 'ready', 100, ?, ?, ?, ?, ?)`, clipId, mediaId, userId, filePath, rendered.bytes,
-                    crypto.randomBytes(24).toString('base64url'), now + socialMediaRetentionDays * 86400000, now, now);
-                if (account) {
-                    await tx.run(`INSERT INTO portal_social_posts(user_id, account_id, clip_id, title, content, status, approved_at, created_at, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, userId, account.id, clipId, episode.title, episode.caption,
-                        job.autoPublish ? 'approved' : 'draft', job.autoPublish ? now : null, now, now);
-                }
-            });
+            let rendered;
+            try {
+                rendered = await videoSeries.renderEpisode(episode, filePath, {
+                    qualityPreset,
+                    maxRetries: job.maxRenderRetries,
+                    onStatus: async render => {
+                        await run(`UPDATE portal_studio_productions SET output_json = ?, updated_at = ? WHERE id = ?`, JSON.stringify({
+                            ...job, qualityPreset, completed: created.length, episodes: created,
+                            render: {
+                                episode: episode.episode,
+                                status: render.status,
+                                qualityPreset: render.qualityPreset,
+                                attempt: render.attempt,
+                                completedScenes: render.completedScenes || 0,
+                                sceneCount: render.sceneCount || plan[episode.episode - 1]?.scenes?.length || 0,
+                                error: render.error || null,
+                            },
+                            status: render.status,
+                        }), Date.now(), productionId);
+                    },
+                });
+                const now = Date.now();
+                await transaction(async tx => {
+                    await tx.run(`INSERT INTO portal_social_media(id, user_id, file_path, filename, media_type, bytes, rights_confirmed_at, created_at)
+                        VALUES (?, ?, ?, ?, 'video/mp4', ?, ?, ?)`, mediaId, userId, filePath, filename, rendered.bytes, now, now);
+                    await tx.run(`INSERT INTO portal_social_clips(id, media_id, user_id, file_path, format, start_seconds, duration_seconds, status, progress, bytes, public_token, public_token_expires_at, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, '9:16', 0, ?, 'ready', 100, ?, ?, ?, ?, ?)`, clipId, mediaId, userId, filePath, rendered.durationSeconds, rendered.bytes,
+                        crypto.randomBytes(24).toString('base64url'), now + socialMediaRetentionDays * 86400000, now, now);
+                    if (account) {
+                        await tx.run(`INSERT INTO portal_social_posts(user_id, account_id, clip_id, title, content, status, approved_at, created_at, updated_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, userId, account.id, clipId, episode.title, episode.caption,
+                            job.autoPublish ? 'approved' : 'draft', job.autoPublish ? now : null, now, now);
+                    }
+                });
+            } catch (error) {
+                await videoSeries.cleanupRenderArtifacts(filePath).catch(() => {});
+                throw error;
+            }
             created.push({
                 ...episode,
                 clipId,
@@ -4329,14 +4358,31 @@ async function renderVideoSeriesProduction(productionId) {
                 hasNarration: rendered.hasNarration,
                 renderingMode: rendered.renderingMode,
                 characterRegistry: rendered.characterRegistry,
+                qualityPreset: rendered.qualityPreset,
+                thumbnailUrl: `/api/social/clips/${clipId}/thumbnail`,
+                manifestUrl: `/api/social/clips/${clipId}/manifest`,
+                qa: rendered.qa,
+                renderManifest: {
+                    ...rendered.manifest,
+                    outputPath: undefined,
+                    manifestPath: undefined,
+                    thumbnailPath: undefined,
+                },
             });
-            await run(`UPDATE portal_studio_productions SET output_json = ?, updated_at = ? WHERE id = ?`, JSON.stringify({ ...job, completed: created.length, episodes: created }), Date.now(), productionId);
+            await run(`UPDATE portal_studio_productions SET output_json = ?, updated_at = ? WHERE id = ?`, JSON.stringify({ ...job, qualityPreset, completed: created.length, episodes: created, render: { episode: episode.episode, status: 'completed' }, status: 'producing' }), Date.now(), productionId);
         }
-        await run(`UPDATE portal_studio_productions SET status = 'completed', output_json = ?, updated_at = ? WHERE id = ?`, JSON.stringify({ ...job, completed: created.length, episodes: created }), Date.now(), productionId);
-        await auditAccountEvent(userId, 'social_video_series.created', { productionId, topic: job.topic, episodes: created.length, accountId: account?.id || null, autoPublish: Boolean(job.autoPublish) });
+        await run(`UPDATE portal_studio_productions SET status = 'completed', output_json = ?, updated_at = ? WHERE id = ?`, JSON.stringify({ ...job, qualityPreset, completed: created.length, episodes: created, render: { status: 'completed' }, status: 'completed' }), Date.now(), productionId);
+        await auditAccountEvent(userId, 'social_video_series.created', { productionId, topic: job.topic, episodes: created.length, accountId: account?.id || null, autoPublish: Boolean(job.autoPublish), qualityPreset });
         if (job.autoPublish && account) setImmediate(publishDueSocialPosts);
     } catch (error) {
-        await run(`UPDATE portal_studio_productions SET status = 'failed', output_json = ?, updated_at = ? WHERE id = ?`, JSON.stringify({ error: error.message?.slice(0, 1000) || 'Video-Rendering fehlgeschlagen.' }), Date.now(), productionId);
+        const production = await get(`SELECT output_json FROM portal_studio_productions WHERE id = ? AND kind = 'series'`, productionId);
+        const output = JSON.parse(production?.output_json || '{}');
+        await run(`UPDATE portal_studio_productions SET status = 'failed', output_json = ?, updated_at = ? WHERE id = ?`, JSON.stringify({
+            ...output,
+            status: 'failed',
+            error: error.message?.slice(0, 1000) || 'Video-Rendering fehlgeschlagen.',
+            render: { ...(output.render || {}), status: 'failed', error: error.message?.slice(0, 1000) || 'Video-Rendering fehlgeschlagen.' },
+        }), Date.now(), productionId);
         console.error('[Video Series]', error.message);
     } finally {
         activeVideoSeriesJobs.delete(productionId);
@@ -4367,6 +4413,7 @@ app.post('/api/social/series', requireUser, express.json({ limit: '16kb' }), rat
     try {
         const topic = String(req.body?.topic || '').trim();
         const count = Math.max(1, Math.min(3, Number.parseInt(req.body?.count, 10) || 3));
+        const qualityPreset = videoSeries.resolveQualityPreset(req.body?.qualityPreset || req.body?.quality).id;
         const accountId = Number(req.body?.accountId) || null;
         const account = accountId ? await get(`SELECT id, platform FROM portal_social_accounts WHERE id = ? AND user_id = ? AND status = 'active'`, accountId, req.portalUser.id) : null;
         if (accountId && !account) return res.status(400).json({ error: 'Das gewählte aktive Social-Konto wurde nicht gefunden.' });
@@ -4375,13 +4422,13 @@ app.post('/api/social/series', requireUser, express.json({ limit: '16kb' }), rat
             && process.env.SOCIAL_PUBLISHING_ENABLED === 'true'
             && String(req.portalUser.email || '').toLowerCase() === String(process.env.SUPPORT_EMAIL || '').toLowerCase();
         const now = Date.now();
-        const output = { topic, count, accountId: account?.id || null, autoPublish, completed: 0, seriesBible: plan[0]?.seriesBible || null, plan };
+        const output = { topic, count, accountId: account?.id || null, autoPublish, qualityPreset, maxRenderRetries: 2, completed: 0, status: 'producing', render: { status: 'queued' }, seriesBible: plan[0]?.seriesBible || null, plan };
         const result = await run(`INSERT INTO portal_studio_productions(user_id, kind, title, status, brief, output_json, created_at, updated_at)
             VALUES (?, 'series', ?, 'producing', ?, ?, ?, ?)`, req.portalUser.id, `1-Minuten-Serie: ${topic}`.slice(0, 160), topic, JSON.stringify(output), now, now);
         setImmediate(() => { void renderVideoSeriesProduction(Number(result.lastID)); });
-        res.status(202).json({ jobId: Number(result.lastID), status: 'producing', episodeCount: plan.length, autoPublish });
+        res.status(202).json({ jobId: Number(result.lastID), status: 'producing', episodeCount: plan.length, autoPublish, qualityPreset });
     } catch (error) {
-        if (error.message?.includes('Serienthema')) return res.status(400).json({ error: error.message });
+        if (error.message?.includes('Serienthema') || error.message?.includes('Videoqualität')) return res.status(400).json({ error: error.message });
         next(error);
     }
 });
@@ -4394,6 +4441,25 @@ app.get('/api/social/series/:jobId', requireUser, async (req, res, next) => {
         if (!row) return res.status(404).json({ error: 'Serienauftrag wurde nicht gefunden.' });
         res.json({ ...row, output: JSON.parse(row.outputJson || '{}') });
     } catch (error) { next(error); }
+});
+
+app.post('/api/social/series/:jobId/retry', requireUser, express.json({ limit: '2kb' }), async (req, res, next) => {
+    try {
+        const jobId = Number(req.params.jobId);
+        const row = await get(`SELECT id, status, output_json AS outputJson FROM portal_studio_productions WHERE id = ? AND user_id = ? AND kind = 'series'`, jobId, req.portalUser.id);
+        if (!row) return res.status(404).json({ error: 'Serienauftrag wurde nicht gefunden.' });
+        if (row.status !== 'failed') return res.status(409).json({ error: 'Nur fehlgeschlagene Serienaufträge können erneut gestartet werden.' });
+        const output = JSON.parse(row.outputJson || '{}');
+        const qualityPreset = videoSeries.resolveQualityPreset(req.body?.qualityPreset || output.qualityPreset).id;
+        const retries = Number(output.retryCount || 0) + 1;
+        const retryOutput = { ...output, qualityPreset, retryCount: retries, status: 'producing', error: null, render: { status: 'queued', retryCount: retries } };
+        await run(`UPDATE portal_studio_productions SET status = 'producing', output_json = ?, updated_at = ? WHERE id = ?`, JSON.stringify(retryOutput), Date.now(), jobId);
+        setImmediate(() => { void renderVideoSeriesProduction(jobId); });
+        res.status(202).json({ jobId, status: 'producing', retryCount: retries, qualityPreset });
+    } catch (error) {
+        if (error.message?.includes('Videoqualität')) return res.status(400).json({ error: error.message });
+        next(error);
+    }
 });
 
 app.post('/api/social/media/upload', requireUser, express.raw({ type: ['video/mp4', 'video/webm', 'video/quicktime'], limit: '150mb' }), async (req, res, next) => {
@@ -8942,7 +9008,7 @@ app.get('/api/social/overview', requireUser, async (req, res, next) => {
         const media = await all(`SELECT id, filename, media_type AS mediaType, bytes, created_at AS createdAt FROM portal_social_media WHERE user_id = ? ORDER BY created_at DESC LIMIT 50`, req.portalUser.id);
         const mediaUsage = await get(`SELECT COALESCE(SUM(bytes), 0) AS bytes FROM portal_social_media WHERE user_id = ?`, req.portalUser.id);
         const clips = await all(`SELECT id, media_id AS mediaId, format, start_seconds AS startSeconds, duration_seconds AS durationSeconds, status, progress, error, bytes, created_at AS createdAt FROM portal_social_clips WHERE user_id = ? ORDER BY created_at DESC LIMIT 50`, req.portalUser.id);
-        const posts = await all(`SELECT p.id, p.account_id AS accountId, p.provider_post_id AS providerPostId, a.platform, a.label AS accountLabel, p.clip_id AS clipId, p.title, p.content, p.status, p.scheduled_at AS scheduledAt, p.provider_url AS providerUrl, p.error, p.created_at AS createdAt FROM portal_social_posts p JOIN portal_social_accounts a ON a.id = p.account_id WHERE p.user_id = ? ORDER BY p.created_at DESC LIMIT 100`, req.portalUser.id);
+        const posts = await all(`SELECT p.id, p.account_id AS accountId, p.provider_post_id AS providerPostId, a.platform, a.label AS accountLabel, p.clip_id AS clipId, p.title, p.content, p.status, p.scheduled_at AS scheduledAt, p.provider_url AS providerUrl, p.error, p.error_code AS errorCode, p.error_kind AS errorKind, p.publish_attempts AS publishAttempts, p.next_attempt_at AS nextAttemptAt, p.last_attempt_at AS lastAttemptAt, p.idempotency_key AS idempotencyKey, p.created_at AS createdAt FROM portal_social_posts p JOIN portal_social_accounts a ON a.id = p.account_id WHERE p.user_id = ? ORDER BY p.created_at DESC LIMIT 100`, req.portalUser.id);
         const health = [];
         for (const account of accounts) {
             try {
@@ -9086,7 +9152,28 @@ app.get('/api/social/clips/:id/download', requireUser, async (req, res, next) =>
         res.download(clip.file_path, `clip-${clip.id}.mp4`);
     } catch (error) { next(error); }
 });
-
+app.get('/api/social/clips/:id/thumbnail', requireUser, async (req, res, next) => {
+    try {
+        const clip = await get(`SELECT file_path AS filePath FROM portal_social_clips WHERE id = ? AND user_id = ? AND status = 'ready'`, req.params.id, req.portalUser.id);
+        if (!clip) return res.status(404).json({ error: 'Fertiger Clip nicht gefunden.' });
+        const thumbnailPath = clip.filePath.replace(/\.[^.]+$/, '') + '.jpg';
+        if (!fs.existsSync(thumbnailPath)) return res.status(404).json({ error: 'Vorschaubild ist nicht verfügbar.' });
+        res.type('image/jpeg').sendFile(thumbnailPath);
+    } catch (error) { next(error); }
+});
+app.get('/api/social/clips/:id/manifest', requireUser, async (req, res, next) => {
+    try {
+        const clip = await get(`SELECT file_path AS filePath FROM portal_social_clips WHERE id = ? AND user_id = ? AND status = 'ready'`, req.params.id, req.portalUser.id);
+        if (!clip) return res.status(404).json({ error: 'Fertiger Clip nicht gefunden.' });
+        const manifestPath = `${clip.filePath}.manifest.json`;
+        if (!fs.existsSync(manifestPath)) return res.status(404).json({ error: 'Render-Manifest ist nicht verfügbar.' });
+        const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+        delete manifest.outputPath;
+        delete manifest.manifestPath;
+        delete manifest.thumbnailPath;
+        res.json(manifest);
+    } catch (error) { next(error); }
+});
 app.get('/social-media/clips/:id/:token', async (req, res, next) => {
     try {
         const clip = await get(`SELECT * FROM portal_social_clips WHERE id = ? AND public_token = ? AND public_token_expires_at > ? AND status = 'ready'`, req.params.id, req.params.token, Date.now());
@@ -9159,37 +9246,81 @@ app.post('/internal/social/owner-publish', async (req, res, next) => {
         const scheduledAt = req.body?.scheduledAt ? Date.parse(req.body.scheduledAt) : Date.now();
         if (!Number.isFinite(scheduledAt)) return res.status(400).json({ error: 'Ungültiger Veröffentlichungszeitpunkt.' });
         const now = Date.now();
-        const result = await run(
-            `INSERT INTO portal_social_posts(user_id, account_id, clip_id, title, content, status, scheduled_at, approved_at, created_at, updated_at)
-             VALUES (?, ?, NULL, ?, ?, 'approved', ?, ?, ?, ?)`,
-            account.owner_user_id, account.id, String(req.body?.title || content).slice(0, 120), content, scheduledAt, now, now, now,
-        );
-        await auditAccountEvent(account.owner_user_id, 'social_post.owner_automation_approved', { postId: Number(result.lastID), platform });
+        const suppliedIdempotencyKey = String(req.body?.idempotencyKey || '').trim();
+        if (suppliedIdempotencyKey.length > 200) return res.status(400).json({ error: 'Idempotency-Key ist zu lang.' });
+        const idempotencyKey = suppliedIdempotencyKey || `owner-social:${crypto.createHash('sha256').update(`${account.owner_user_id}\0${platform}\0${content}\0${scheduledAt}`).digest('hex')}`;
+        const existing = await get(`SELECT id, status, scheduled_at, provider_post_id, provider_url, publish_attempts, next_attempt_at, error_code, error_kind, error FROM portal_social_posts WHERE user_id = ? AND idempotency_key = ?`, account.owner_user_id, idempotencyKey);
+        if (existing) {
+            return res.status(200).json({
+                postId: Number(existing.id),
+                status: existing.status,
+                idempotencyKey,
+                idempotentReplay: true,
+                scheduledAt: existing.scheduled_at,
+                providerPostId: existing.provider_post_id,
+                providerUrl: existing.provider_url,
+                publishAttempts: Number(existing.publish_attempts || 0),
+                nextAttemptAt: existing.next_attempt_at,
+                error: existing.error,
+                errorCode: existing.error_code,
+                errorKind: existing.error_kind,
+            });
+        }
+        let result;
+        try {
+            result = await run(
+                `INSERT INTO portal_social_posts(user_id, account_id, clip_id, title, content, status, scheduled_at, approved_at, idempotency_key, created_at, updated_at)
+                 VALUES (?, ?, NULL, ?, ?, 'approved', ?, ?, ?, ?, ?)`,
+                account.owner_user_id, account.id, String(req.body?.title || content).slice(0, 120), content, scheduledAt, now, idempotencyKey, now, now,
+            );
+        } catch (error) {
+            if (error.code !== 'SQLITE_CONSTRAINT') throw error;
+            const duplicate = await get(`SELECT * FROM portal_social_posts WHERE user_id = ? AND idempotency_key = ?`, account.owner_user_id, idempotencyKey);
+            if (!duplicate) throw error;
+            return res.status(200).json({ postId: Number(duplicate.id), status: duplicate.status, idempotencyKey, idempotentReplay: true, publishAttempts: Number(duplicate.publish_attempts || 0), errorCode: duplicate.error_code, errorKind: duplicate.error_kind });
+        }
+        await auditAccountEvent(account.owner_user_id, 'social_post.owner_automation_approved', { postId: Number(result.lastID), platform, idempotencyKey });
         if (scheduledAt <= now) setImmediate(publishDueSocialPosts);
-        res.status(201).json({ postId: Number(result.lastID), status: scheduledAt <= now ? 'queued_for_publishing' : 'scheduled' });
+        res.status(201).json({ postId: Number(result.lastID), status: scheduledAt <= now ? 'queued_for_publishing' : 'scheduled', idempotencyKey, idempotentReplay: false, publishAttempts: 0 });
     } catch (error) { next(error); }
 });
 
+let socialPublishQueueRunning = false;
+
 async function publishDueSocialPosts() {
-    if (process.env.SOCIAL_PUBLISHING_ENABLED !== 'true') return;
-    await run(`UPDATE portal_social_posts SET status = 'failed', error = ?, updated_at = ?
-        WHERE status = 'publishing' AND updated_at <= ?`, 'Veröffentlichung wurde nach einem Neustart oder Timeout sicher abgebrochen.', Date.now(), Date.now() - 5 * 60 * 1000);
-    const posts = await all(`SELECT p.*,  a.platform, a.provider_account_id, a.token_ciphertext, a.expires_at, a.status AS account_status, c.file_path AS clip_path, c.public_token FROM portal_social_posts p JOIN portal_social_accounts a ON a.id = p.account_id LEFT JOIN portal_social_clips c ON c.id = p.clip_id WHERE p.status = 'approved' AND (p.scheduled_at IS NULL OR p.scheduled_at <= ?) AND a.status = 'active' LIMIT 10`, Date.now());
-    for (const post of posts) {
-        await run(`UPDATE portal_social_posts SET status = 'publishing', updated_at = ? WHERE id = ? AND status = 'approved'`, Date.now(), post.id);
-        try {
-            const mediaUrl = post.public_token ? `${publicBase({ protocol: 'https', get: () => '' })}/social-media/clips/${post.clip_id}/${post.public_token}` : null;
-            const mediaBuffer = post.clip_path ? await fs.promises.readFile(post.clip_path) : null;
-            const account = { ...post, token_ciphertext: post.token_ciphertext, expires_at: post.expires_at };
-            const published = await socialAutomation.publishPost(account, post, mediaUrl, mediaBuffer);
-            if (published.tokens) {
-                await run(`UPDATE portal_social_accounts SET token_ciphertext = ?, expires_at = ?, updated_at = ? WHERE id = ?`, socialAutomation.encryptTokens(published.tokens), published.tokens.expiresAt, Date.now(), post.account_id);
-            }
-            await run(`UPDATE portal_social_posts SET status = 'published', provider_post_id = ?, provider_url = ?, published_at = ?, error = NULL, updated_at = ? WHERE id = ?`, published.providerPostId, published.url, Date.now(), Date.now(), post.id);
-            await auditAccountEvent(post.user_id, 'social_post.published', { postId: post.id, platform: post.platform });
-        } catch (error) {
-            await run(`UPDATE portal_social_posts SET status = 'failed', error = ?, updated_at = ? WHERE id = ?`, error.message.slice(0, 1000), Date.now(), post.id);
+    if (process.env.SOCIAL_PUBLISHING_ENABLED !== 'true' || socialPublishQueueRunning) return;
+    socialPublishQueueRunning = true;
+    const now = Date.now();
+    try {
+        const stale = await all(`SELECT id, publish_attempts FROM portal_social_posts WHERE status = 'publishing' AND updated_at <= ?`, now - 5 * 60 * 1000);
+        for (const post of stale) {
+            const attempt = Number(post.publish_attempts || 0) + 1;
+            const failure = socialAutomation.providerFailureMetadata({ name: 'TimeoutError', message: 'Veröffentlichung wurde nach einem Neustart oder Timeout sicher abgebrochen.' }, attempt, SOCIAL_PUBLISH_MAX_ATTEMPTS, SOCIAL_PUBLISH_RETRY_BASE_MS, SOCIAL_PUBLISH_RETRY_MAX_MS);
+            await run(`UPDATE portal_social_posts SET status = ?, error = ?, error_code = ?, error_kind = ?, error_metadata_json = ?, publish_attempts = ?, last_attempt_at = ?, next_attempt_at = ?, updated_at = ? WHERE id = ?`, failure.canRetry ? 'approved' : 'failed', 'Veröffentlichung wurde nach einem Neustart oder Timeout sicher abgebrochen.', failure.errorCode, failure.errorKind, JSON.stringify({ ...failure, recoveredAfterRestart: true }), attempt, now, failure.nextAttemptAt, now, post.id);
         }
+        const posts = await all(`SELECT p.*, a.platform, a.provider_account_id, a.token_ciphertext, a.expires_at, a.status AS account_status, c.file_path AS clip_path, c.public_token FROM portal_social_posts p JOIN portal_social_accounts a ON a.id = p.account_id LEFT JOIN portal_social_clips c ON c.id = p.clip_id WHERE p.status = 'approved' AND (p.scheduled_at IS NULL OR p.scheduled_at <= ?) AND COALESCE(p.next_attempt_at, 0) <= ? AND a.status = 'active' ORDER BY p.created_at LIMIT 10`, now, now);
+        for (const post of posts) {
+            const claimed = await run(`UPDATE portal_social_posts SET status = 'publishing', last_attempt_at = ?, error = NULL, error_code = NULL, error_kind = NULL, error_metadata_json = NULL, next_attempt_at = NULL, updated_at = ? WHERE id = ? AND status = 'approved'`, Date.now(), Date.now(), post.id);
+            if (!claimed.changes) continue;
+            try {
+                const mediaUrl = post.public_token ? `${publicBase({ protocol: 'https', get: () => '' })}/social-media/clips/${post.clip_id}/${post.public_token}` : null;
+                const mediaBuffer = post.clip_path ? await fs.promises.readFile(post.clip_path) : null;
+                const account = { ...post, token_ciphertext: post.token_ciphertext, expires_at: post.expires_at };
+                const published = await socialAutomation.publishPost(account, post, mediaUrl, mediaBuffer);
+                if (published.tokens) {
+                    await run(`UPDATE portal_social_accounts SET token_ciphertext = ?, expires_at = ?, updated_at = ? WHERE id = ?`, socialAutomation.encryptTokens(published.tokens), published.tokens.expiresAt, Date.now(), post.account_id);
+                }
+                await run(`UPDATE portal_social_posts SET status = 'published', provider_post_id = ?, provider_url = ?, published_at = ?, error = NULL, error_code = NULL, error_kind = NULL, error_metadata_json = NULL, next_attempt_at = NULL, publish_attempts = publish_attempts + 1, updated_at = ? WHERE id = ?`, published.providerPostId, published.url, Date.now(), Date.now(), post.id);
+                await auditAccountEvent(post.user_id, 'social_post.published', { postId: post.id, platform: post.platform, publishAttempts: Number(post.publish_attempts || 0) + 1, idempotencyKey: post.idempotency_key || null });
+            } catch (error) {
+                const attempt = Number(post.publish_attempts || 0) + 1;
+                const failure = socialAutomation.providerFailureMetadata(error, attempt, SOCIAL_PUBLISH_MAX_ATTEMPTS, SOCIAL_PUBLISH_RETRY_BASE_MS, SOCIAL_PUBLISH_RETRY_MAX_MS);
+                await run(`UPDATE portal_social_posts SET status = ?, error = ?, error_code = ?, error_kind = ?, error_metadata_json = ?, publish_attempts = ?, last_attempt_at = ?, next_attempt_at = ?, updated_at = ? WHERE id = ?`, failure.canRetry ? 'approved' : 'failed', String(error?.message || 'Provider-Veröffentlichung fehlgeschlagen.').slice(0, 1000), failure.errorCode, failure.errorKind, JSON.stringify(failure), attempt, Date.now(), failure.nextAttemptAt, Date.now(), post.id);
+                await auditAccountEvent(post.user_id, failure.canRetry ? 'social_post.retry_scheduled' : 'social_post.failed', { postId: post.id, platform: post.platform, errorCode: failure.errorCode, errorKind: failure.errorKind, publishAttempts: attempt, nextAttemptAt: failure.nextAttemptAt });
+            }
+        }
+    } finally {
+        socialPublishQueueRunning = false;
     }
 }
 
@@ -9275,7 +9406,7 @@ app.post('/api/universal-agent/tasks/:taskId/execute', requireUser, rateLimit('u
                 WHERE user_id = ? AND kind = 'series' AND created_at > ?`, req.portalUser.id, now - 24 * 60 * 60 * 1000);
             if (Number(recentSeries?.count || 0) >= 6) return res.status(429).json({ error: 'Das kostenlose Tageslimit von sechs Serienproduktionen ist erreicht.' });
             const plan = videoSeries.planSeries(action.topic, action.count);
-            const seriesOutput = { topic: action.topic, count: action.count, accountId: null, autoPublish: false, completed: 0, seriesBible: plan[0]?.seriesBible || null, plan, universalAgentTaskId: taskId };
+            const seriesOutput = { topic: action.topic, count: action.count, accountId: null, autoPublish: false, qualityPreset: videoSeries.resolveQualityPreset().id, maxRenderRetries: 2, completed: 0, status: 'producing', seriesBible: plan[0]?.seriesBible || null, plan, universalAgentTaskId: taskId };
             const inserted = await run(`INSERT INTO portal_studio_productions(user_id, kind, title, status, brief, output_json, created_at, updated_at)
                 VALUES (?, 'series', ?, 'producing', ?, ?, ?, ?)`, req.portalUser.id, `Universal-Agent-Serie: ${action.topic}`.slice(0, 160), action.topic, JSON.stringify(seriesOutput), now, now);
             setImmediate(() => { void renderVideoSeriesProduction(Number(inserted.lastID)); });
@@ -9846,6 +9977,13 @@ const schema = `
         provider_post_id TEXT,
         provider_url TEXT,
         error TEXT,
+        error_code TEXT,
+        error_kind TEXT,
+        error_metadata_json TEXT,
+        idempotency_key TEXT,
+        publish_attempts INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at INTEGER,
+        last_attempt_at INTEGER,
         approved_at INTEGER,
         published_at INTEGER,
         created_at INTEGER NOT NULL,
@@ -10308,6 +10446,13 @@ db.exec(schema, error => {
                 ['portal_social_drafts', 'scheduled_at', 'TEXT'],
                 ['portal_social_drafts', 'approved_at', 'INTEGER'],
                 ['portal_social_drafts', 'approved_by_user_id', 'INTEGER'],
+                ['portal_social_posts', 'error_code', 'TEXT'],
+                ['portal_social_posts', 'error_kind', 'TEXT'],
+                ['portal_social_posts', 'error_metadata_json', 'TEXT'],
+                ['portal_social_posts', 'idempotency_key', 'TEXT'],
+                ['portal_social_posts', 'publish_attempts', 'INTEGER NOT NULL DEFAULT 0'],
+                ['portal_social_posts', 'next_attempt_at', 'INTEGER'],
+                ['portal_social_posts', 'last_attempt_at', 'INTEGER'],
                 ['portal_orders', 'stripe_payment_intent_id', 'TEXT'],
                 ['portal_orders', 'stripe_subscription_id', 'TEXT'],
                 ['portal_orders', 'stripe_customer_id', 'TEXT'],
@@ -10965,6 +11110,10 @@ db.exec(schema, error => {
                 await tx.run('CREATE INDEX IF NOT EXISTS portal_funnel_events_time ON portal_funnel_events(event_type, created_at DESC)');
                 await tx.run('CREATE INDEX IF NOT EXISTS portal_funnel_events_campaign ON portal_funnel_events(campaign, variant, event_type, created_at DESC)');
                 await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', PORTAL_FUNNEL_EVENTS_MIGRATION_VERSION, Date.now());
+            }
+            if (!versions.has(PORTAL_SOCIAL_RELIABILITY_MIGRATION_VERSION)) {
+                await tx.run(`CREATE UNIQUE INDEX IF NOT EXISTS portal_social_posts_idempotency ON portal_social_posts(user_id, idempotency_key) WHERE idempotency_key IS NOT NULL`);
+                await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', PORTAL_SOCIAL_RELIABILITY_MIGRATION_VERSION, Date.now());
             }
         });
         await cleanupExpiredData();

@@ -536,6 +536,12 @@ db.serialize(() => {
         scheduled_for DATETIME,
         publish_status TEXT NOT NULL DEFAULT 'awaiting_approval' CHECK (publish_status IN ('awaiting_approval', 'ready_for_dispatch', 'dispatched', 'cancelled')),
         publish_note TEXT,
+        dispatch_attempts INTEGER NOT NULL DEFAULT 0,
+        dispatch_retry_after TEXT,
+        dispatch_last_error_code TEXT,
+        dispatch_last_error_kind TEXT,
+        dispatch_last_attempt_at TEXT,
+        portal_post_id INTEGER,
         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
         updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
     )`);
@@ -717,11 +723,34 @@ db.serialize(() => {
                 ['dispatch_attempts', 'INTEGER NOT NULL DEFAULT 0']
             ].filter(([name]) => !existing.has(name));
             const addNextMissionColumn = (index) => {
-                if (index >= additions.length) return migratePaidOrders();
+                if (index >= additions.length) return migrateMarketingSchedule();
                 const [name, type] = additions[index];
                 db.run(`ALTER TABLE pending_missions ADD COLUMN ${name} ${type}`, (alterError) => {
                     if (alterError) return reject(alterError);
                     addNextMissionColumn(index + 1);
+                });
+            };
+            const migrateMarketingSchedule = () => {
+                db.all('PRAGMA table_info(marketing_publication_schedule)', [], (scheduleError, scheduleColumns) => {
+                    if (scheduleError) return reject(scheduleError);
+                    const existingSchedule = new Set(scheduleColumns.map(column => column.name));
+                    const scheduleAdditions = [
+                        ['dispatch_attempts', 'INTEGER NOT NULL DEFAULT 0'],
+                        ['dispatch_retry_after', 'TEXT'],
+                        ['dispatch_last_error_code', 'TEXT'],
+                        ['dispatch_last_error_kind', 'TEXT'],
+                        ['dispatch_last_attempt_at', 'TEXT'],
+                        ['portal_post_id', 'INTEGER'],
+                    ].filter(([name]) => !existingSchedule.has(name));
+                    const addNextScheduleColumn = (index) => {
+                        if (index >= scheduleAdditions.length) return migratePaidOrders();
+                        const [name, type] = scheduleAdditions[index];
+                        db.run(`ALTER TABLE marketing_publication_schedule ADD COLUMN ${name} ${type}`, (alterError) => {
+                            if (alterError) return reject(alterError);
+                            addNextScheduleColumn(index + 1);
+                        });
+                    };
+                    addNextScheduleColumn(0);
                 });
             };
             const migratePaidOrders = () => {
@@ -3283,7 +3312,7 @@ app.post('/api/marketing/schedule/:queueId/dispatch', async (req, res) => {
                     const response = await fetch('http://portal:3200/internal/social/owner-publish', {
                         method: 'POST',
                         headers: { 'content-type': 'application/json', 'x-internal-agent-token': internalToken },
-                        body: JSON.stringify({ platform: item.platform, content: item.content, scheduledAt: item.scheduled_for }),
+                        body: JSON.stringify({ platform: item.platform, content: item.content, scheduledAt: item.scheduled_for, idempotencyKey: `owner-marketing:${item.queue_id}` }),
                         signal: AbortSignal.timeout(30_000),
                     });
                     const result = await response.json().catch(() => ({}));
@@ -5281,6 +5310,44 @@ const server = app.listen(PORT, '0.0.0.0', () => {
     startRunnerProcess();
 });
 
+const OWNER_MARKETING_DISPATCH_MAX_ATTEMPTS = Math.max(1, Number(process.env.OWNER_MARKETING_DISPATCH_MAX_ATTEMPTS || 4));
+const OWNER_MARKETING_RETRY_BASE_MS = Math.max(1_000, Number(process.env.OWNER_MARKETING_RETRY_BASE_MS || 30_000));
+const OWNER_MARKETING_RETRY_MAX_MS = Math.max(OWNER_MARKETING_RETRY_BASE_MS, Number(process.env.OWNER_MARKETING_RETRY_MAX_MS || 5 * 60_000));
+
+function ownerDispatchFailureMetadata(error, attempt) {
+    const status = Number(error?.status || 0);
+    const retryable = error?.retryable === true || status === 408 || status === 425 || status === 429 || status >= 500 || (!status && /fetch|network|socket|timeout|timed out|econn/i.test(error?.message || ''));
+    const delayMs = retryable && attempt < OWNER_MARKETING_DISPATCH_MAX_ATTEMPTS
+        ? Math.min(OWNER_MARKETING_RETRY_MAX_MS, OWNER_MARKETING_RETRY_BASE_MS * (2 ** Math.max(0, attempt - 1)))
+        : null;
+    return {
+        retryable,
+        canRetry: delayMs !== null,
+        delayMs,
+        errorKind: retryable ? 'transient' : 'permanent',
+        errorCode: String(error?.code || (status ? `HTTP_${status}` : retryable ? 'CONNECTOR_NETWORK' : 'CONNECTOR_REQUEST')).slice(0, 100),
+        httpStatus: status || null,
+    };
+}
+
+async function recordOwnerDispatchFailure(item, error) {
+    const attempt = Number(item.dispatch_attempts || 0) + 1;
+    const failure = ownerDispatchFailureMetadata(error, attempt);
+    const retryAfterSeconds = failure.delayMs === null ? 0 : Math.ceil(failure.delayMs / 1000);
+    const note = JSON.stringify({ message: String(error?.message || 'Dispatch fehlgeschlagen.').slice(0, 1000), ...failure, attempt, maxAttempts: OWNER_MARKETING_DISPATCH_MAX_ATTEMPTS });
+    await new Promise((resolve, reject) => db.run(
+        `UPDATE marketing_publication_schedule
+         SET publish_status = ?, publish_note = ?, dispatch_attempts = ?, dispatch_retry_after = CASE WHEN ? > 0 THEN datetime('now', ?) ELSE NULL END,
+             dispatch_last_error_code = ?, dispatch_last_error_kind = ?, dispatch_last_attempt_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+         WHERE queue_id = ?`,
+        [failure.canRetry ? 'ready_for_dispatch' : 'cancelled', note, attempt, retryAfterSeconds, `+${retryAfterSeconds} seconds`, failure.errorCode, failure.errorKind, item.queue_id],
+        error => error ? reject(error) : resolve(),
+    ));
+    if (!failure.canRetry) {
+        await new Promise((resolve, reject) => db.run('UPDATE pending_marketing_queue SET status = ? WHERE id = ?', ['failed', item.queue_id], error => error ? reject(error) : resolve()));
+    }
+}
+
 async function dispatchAutonomousMarketing() {
     const owner = await new Promise((resolve, reject) => getOwnerAutonomyPolicy((error, row) => error ? reject(error) : resolve(effectivePolicy(row, null))));
     if (!owner || owner.mode !== 'autonomous' || owner.emergencyStop || !owner.allowExternalContact) return;
@@ -5302,38 +5369,48 @@ async function dispatchAutonomousMarketing() {
         }
     }
     const rows = await new Promise((resolve, reject) => db.all(
-        `SELECT schedule.queue_id, schedule.platform, schedule.scheduled_for, queue.content
+        `SELECT schedule.queue_id, schedule.platform, schedule.scheduled_for, schedule.dispatch_attempts, queue.content
          FROM marketing_publication_schedule AS schedule
          JOIN pending_marketing_queue AS queue ON queue.id = schedule.queue_id
          WHERE schedule.publish_status = 'ready_for_dispatch'
            AND schedule.approval_status = 'approved'
            AND schedule.approved_by = 'owner-standing-policy'
            AND (schedule.scheduled_for IS NULL OR schedule.scheduled_for <= CURRENT_TIMESTAMP)
+           AND (schedule.dispatch_retry_after IS NULL OR schedule.dispatch_retry_after <= CURRENT_TIMESTAMP)
+           AND schedule.dispatch_attempts < ?
          ORDER BY schedule.id LIMIT 10`,
-        [],
+        [OWNER_MARKETING_DISPATCH_MAX_ATTEMPTS],
         (error, items) => error ? reject(error) : resolve(items),
     ));
     for (const item of rows) {
         try {
             const response = await fetch('http://portal:3200/internal/social/owner-publish', {
                 method: 'POST', headers: { 'content-type': 'application/json', 'x-internal-agent-token': process.env.INTERNAL_AGENT_API_TOKEN || '' },
-                body: JSON.stringify({ platform: item.platform, content: item.content, scheduledAt: item.scheduled_for }),
+                body: JSON.stringify({ platform: item.platform, content: item.content, scheduledAt: item.scheduled_for, idempotencyKey: `owner-marketing:${item.queue_id}` }),
                 signal: AbortSignal.timeout(30_000),
             });
             const result = await response.json().catch(() => ({}));
-            if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
+            if (!response.ok) {
+                const dispatchError = new Error(result.error || `HTTP ${response.status}`);
+                dispatchError.status = response.status;
+                dispatchError.code = result.errorCode || `HTTP_${response.status}`;
+                dispatchError.retryable = [408, 425, 429].includes(response.status) || response.status >= 500;
+                throw dispatchError;
+            }
+            const attempt = Number(item.dispatch_attempts || 0) + 1;
+            const note = JSON.stringify({ message: `Automatisch über Betreiber-Policy an Portal-Post ${result.postId || ''} übergeben.`, idempotentReplay: result.idempotentReplay === true, portalStatus: result.status, portalErrorCode: result.errorCode || null, attempt });
             await new Promise((resolve, reject) => db.run(
-                `UPDATE marketing_publication_schedule SET publish_status = 'dispatched', publish_note = ?, updated_at = CURRENT_TIMESTAMP WHERE queue_id = ?`,
-                [`Automatisch über Betreiber-Policy an Portal-Post ${result.postId || ''} übergeben.`, item.queue_id],
+                `UPDATE marketing_publication_schedule
+                 SET publish_status = 'dispatched', publish_note = ?, dispatch_attempts = ?, dispatch_retry_after = NULL,
+                     dispatch_last_error_code = NULL, dispatch_last_error_kind = NULL, dispatch_last_attempt_at = CURRENT_TIMESTAMP,
+                     portal_post_id = ?, updated_at = CURRENT_TIMESTAMP
+                 WHERE queue_id = ?`,
+                [note, attempt, Number(result.postId) || null, item.queue_id],
                 error => error ? reject(error) : resolve(),
             ));
             await new Promise((resolve, reject) => db.run('UPDATE pending_marketing_queue SET status = ? WHERE id = ?', ['dispatched', item.queue_id], error => error ? reject(error) : resolve()));
         } catch (error) {
-            await new Promise(resolve => db.run(
-                `UPDATE marketing_publication_schedule SET publish_note = ?, updated_at = CURRENT_TIMESTAMP WHERE queue_id = ?`,
-                [String(error.message).slice(0, 1000), item.queue_id],
-                () => resolve(),
-            ));
+            await recordOwnerDispatchFailure(item, error);
         }
     }
 }
