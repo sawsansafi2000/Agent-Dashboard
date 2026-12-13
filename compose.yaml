@@ -177,6 +177,7 @@ services:
   platform-backup:
     image: nv-agenten:latest
     restart: unless-stopped
+    user: root
     depends_on:
       app:
         condition: service_healthy
