@@ -199,7 +199,6 @@ services:
       PLATFORM_BACKUP_INTERVAL_MS: ${PLATFORM_BACKUP_INTERVAL_MS:-86400000}
       PORTAL_BACKUP_KEY: ${PORTAL_BACKUP_KEY:?PORTAL_BACKUP_KEY must be set}
     volumes:
-      - ./scripts:/app/scripts:ro
       - agent_data:/agent-data:ro
       - caddy_data:/caddy-data:ro
       - portal_backups:/backups

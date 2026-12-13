@@ -20,7 +20,7 @@ test('production Compose and Caddy routes match the documented topology', async 
     assert.match(compose, /docker.sock:\/var\/run\/docker.sock/);
     assert.match(compose, /PORTAL_EGRESS_PROXY_URL: http:\/\/portal-egress-proxy:3128/);
     assert.match(compose, /AGENT_DATABASE_PATH: \/agent-data\/dashboard\.sqlite/);
-    assert.match(compose, /- \.\/scripts:\/app\/scripts:ro/);
+    assert.doesNotMatch(compose, /- \.\/scripts:\/app\/scripts:ro/);
     assert.match(compose, /CADDY_DATA_DIRECTORY: \/caddy-data\/caddy/);
     assert.match(compose, /platform-backup:[\s\S]*?user: root[\s\S]*?cap_add: \["DAC_OVERRIDE", "DAC_READ_SEARCH"\]/);
     assert.match(compose, /\/backups\/portal-\*\.sqlite\.enc \/backups\/platform-\*\.tgz\.enc/);
