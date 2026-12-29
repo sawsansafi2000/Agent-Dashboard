@@ -93,11 +93,12 @@ function systemReadiness(env = process.env) {
                 automatedChecks: checks.length,
                 configuredChecks: automatedReady,
                 externalApprovalRequired: [
-                    'Reale Stripe-Checkout- und Refund-Abnahme',
-                    'Tatsächliche E-Mail-Zustellprobe',
+                    'Reale Stripe-Zahlungs- und Refund-Abnahme',
                     'Provider-OAuth und echte Social-Veröffentlichung',
-                    'Vollständige Plattform-/Host-Recovery und unabhängige Schlüsselkopie',
-                    'Rechts-, Steuer-, Accessibility-, Last- und Usability-Abnahme',
+                    'Vollständige Plattform-/Host-Recovery auf einem unabhängigen System',
+                    'Unabhängige Verwahrung und Prüfung der Backup-Schlüsselkopie',
+                    'Rechts-, Steuer- und fachliche Accessibility-Abnahme',
+                    'Manuelle Assistive-Technology- und Usability-Abnahme',
                 ],
             },
         };

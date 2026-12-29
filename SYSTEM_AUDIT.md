@@ -10,7 +10,7 @@ Das öffentliche Portal enthält E-Mail-Verifizierung, Passwort-Reset/-wechsel, 
 
 Im Repository liegen außerdem eine separate Agent-Dashboard-App und ein internes React-/Backend-Projekt. Sie sind nicht Bestandteil der produktiven Compose-Runtime. Das Root-Admin-Dashboard wird unter `/agenten-intern/` durch Caddy Basic Auth geschützt; API-Aufrufe nutzen einen separaten, zwischen Proxy und App geteilten Token. Pause-/Fortsetzen-Aktionen werden vor Ausführung und mit ihrem Ergebnis samt Actor dauerhaft protokolliert. Freie Parameter- und Budgetänderungen sind nicht verfügbar und deshalb auch keine Admin-Funktion. Vor einer weiteren Integration sollten eine verbindliche Zielarchitektur und ein klar abgegrenztes Nutzerprodukt festgelegt werden.
 
-**Produkturteil:** Die genannten Funktionen sind lokal durch Tests abgedeckt. Eine isolierte Portal-Wiederherstellung mit einer frischen Produktionssicherung und erfolgreichem Portalstart wurde am 8. November 2026 geprobt; vollständige Plattform-/Offsite-Wiederherstellung, Alarmierungsproben, produktive Zahlungs-/E-Mail-Abnahme und Rechtsprüfung stehen weiterhin aus. Das ist kein Nachweis für 100 % Produktionsreife oder sichere Live-Schaltung. Die Prozentwerte bewerten Funktionsumfang und Betriebsreife, nicht die Anzahl geschriebener Codezeilen.
+**Produkturteil:** Die genannten Funktionen sind lokal und produktiv durch Tests abgedeckt. Am 29. Dezember 2026 wurden die aktuellen Portal- und Plattform-Backups direkt aus dem Offsite-Speicher geladen, entschlüsselt und integritätsgeprüft; das restaurierte Portal startete isoliert mit `live`/`ready` und Schema 35. Eine E-Mail wurde über Brevo bis `delivered` verfolgt, eine Live-Stripe-Checkout-Session wurde erstellt und unbezahlt wieder beendet. Eine vollständige Wiederherstellung nach Hostverlust, ein realer Zahlungsvorgang/Refund und fachliche Rechts-/Accessibility-Prüfungen stehen weiterhin aus. Das ist kein Nachweis für 100 % Produktionsreife oder sichere Live-Schaltung. Die Prozentwerte bewerten Funktionsumfang und Betriebsreife, nicht die Anzahl geschriebener Codezeilen.
 
 ### Neue Programmierarbeitsbereiche (21. November 2026)
 
@@ -161,6 +161,10 @@ Bei der Aktualisierung wurden lokal erfolgreich ausgeführt:
 
 - `npm run build` — **TypeScript-Check und Agent-Bundle erfolgreich**
 - `npm test` — **125 Tests erfolgreich** im aktuellen Stand (48 TypeScript-/Subsystemtests, 65 Portal-, Backup-, Runner-, Sandbox- und Deployment-Integrationstests, 2 Lasttests sowie 10 Firewall-Tests). Historische Testzahlen weiter unten beziehen sich auf frühere Releases.
+- Produktive Lastprobe am 29. Dezember 2026 — **500/500 Antworten erfolgreich**, 25 parallele Requests, durchschnittlich 141 ms, Maximum 634 ms.
+- Browser-/Accessibility-Smoke am 29. Dezember 2026 — sechs zentrale öffentliche Seiten bei 1280, 768, 375 und 320 CSS-Pixeln: **24/24 ohne horizontalen Überlauf**, unbenannte Controls oder fehlende Alt-Texte. Keyboard-Fokus blieb auf sichtbaren Elementen.
+- Brevo-Zustellprobe — Providerereignisse `requests` und `delivered` für dieselbe Message-ID bestätigt.
+- Stripe-Live-Checkout — Session im Live-Modus erstellt, bis Ende `unpaid` gehalten und sofort abgelaufen gesetzt; keine Karte belastet und kein PaymentIntent erzeugt.
 - `npm run test:portal` — **Portal-Integration einschließlich Validierungsplan (Erstellung, Status/Termin/Ergebnis, ungültige Eingaben, Export, Tenant-Isolation und Löschkaskade), Marktanbieter-Einwilligung/-Validierung, Steuerreferenz, deaktiviertem Connect sowie Social-Freigabe/Terminierung erfolgreich**
 - `node --test test/serverMissions.integration.test.cjs` — **Proxy-Authentifizierung sowie persistente erfolgreiche/fehlgeschlagene Runner-Audit-Einträge erfolgreich**
 - JavaScript-Syntaxprüfung der Inline-Skripte in `portal/index.html` und `public/index.html` — **erfolgreich**
@@ -170,7 +174,7 @@ Bei der Aktualisierung wurden lokal erfolgreich ausgeführt:
 
 Der lokale `.env`-Stand enthält nicht alle verpflichtenden Produktionswerte, einschließlich `DASHBOARD_PROXY_TOKEN` und `PORTAL_BACKUP_KEY`. Der lokale Docker-Daemon war nicht verfügbar; die tatsächliche Containerprüfung auf dem Produktivserver ist nachfolgend separat dokumentiert. Der separate Backend-Build von `naturvitale-internal-app/backend` bleibt wegen der in Abschnitt F genannten Modul-/Schnittstellenfehler außerhalb dieser Laufzeit fehlerhaft.
 
-Nicht als bestanden gelten Cross-Browser-/Accessibility-/Lasttests, Live-LLM-/Brevo-Aufrufe, ein realer Stripe-Kauf, vollständige Host-Recovery, Restore direkt aus dem Offsite-Ziel, Alarmierungsproben, live konfigurierte Marktvalidierung, Social-OAuth/Veröffentlichung, Stripe-Connect-Onboarding oder produktive Prüfung des internen React-Projekts. Die isolierten Portal- und Plattform-Wiederherstellungen sind in Abschnitt 8 dokumentiert. Portal-Integrationstests verwenden lokale LLM-/Brevo-/Marktdaten-Mocks und signierte Stripe-Testpayloads; sie ersetzen keine Live-Abnahme.
+Nicht als bestanden gelten Cross-Browser- und Screenreader-Tests, ein realer Stripe-Kauf/Refund, vollständige Host-Recovery auf unabhängiger Hardware, Alarmierungsproben, live konfigurierte Marktvalidierung, Social-OAuth/Veröffentlichung, Stripe-Connect-Onboarding, produktive Prüfung des internen React-Projekts sowie fachliche Rechts-, Steuer- und Accessibility-Abnahmen. Die direkten Offsite-Restores und der isolierte Portalstart sind in Abschnitt 8 dokumentiert. Portal-Integrationstests verwenden lokale LLM-/Marktdaten-Mocks und signierte Stripe-Testpayloads; sie ersetzen keine reale Zahlungs- oder Refundabnahme.
 
 ## 5. Produktiv-Deployment vom 8. November 2026
 
@@ -205,7 +209,8 @@ Nicht als bestanden gelten Cross-Browser-/Accessibility-/Lasttests, Live-LLM-/Br
 - Der Produktionsworkflow kopiert aktuelle `scripts/`-Dateien in das Runtime-Image, erzeugt `platform-backup` und aktualisiert den Offsite-Sidecar bei jedem Main-Deployment.
 - `platform-backup` erstellte am 29. Dezember 2026 ein neues verschlüsseltes Archiv über Agenten-SQLite und Caddy-Zustand; der Container meldet `healthy`.
 - Ein isolierter Restore dieses Produktionsarchivs entschlüsselte und extrahierte das Archiv, bestand `PRAGMA integrity_check` für `dashboard.sqlite` und verifizierte den Caddy-Zustandsordner. Die Live-Volumes wurden dabei nicht verändert.
-- Der Offsite-Sidecar überspringt ausschließlich nicht lesbare Altbackups, synchronisierte die lesbaren Portal-/Plattform-Backups und bestand einen schreibenden Remote-Healthcheck. Ein Restore direkt aus dem Remote-Ziel und eine Wiederherstellung des gesamten Hosts bleiben offen.
+- Der Offsite-Sidecar überspringt ausschließlich nicht lesbare Altbackups, synchronisierte die lesbaren Portal-/Plattform-Backups und bestand einen schreibenden Remote-Healthcheck. Eine Wiederherstellung des gesamten Hosts sowie die unabhängige Schlüsselkopie bleiben offen.
+- Am 29. Dezember 2026 wurden die aktuellen Portal- und Plattform-Objekte direkt aus dem Remote-Ziel geladen und entschlüsselt. Beide SQLite-Datenbanken bestanden die Integritätsprüfung; der Plattform-Restore enthielt den Caddy-Zustand. Eine isolierte Portalinstanz startete daraus ohne Netzwerk und meldete `live` sowie `ready` mit Schema 35.
 
 ## 8. Isolierte Portal-Wiederanlaufübung am 8. November 2026
 
