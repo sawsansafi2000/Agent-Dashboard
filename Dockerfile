@@ -11,6 +11,7 @@ COPY src ./src
 COPY public ./public
 COPY scripts ./scripts
 COPY portal ./portal
+COPY firewall ./firewall
 COPY test ./test
 COPY compose.yaml .env.example Dockerfile ./
 COPY deploy ./deploy
@@ -27,7 +28,7 @@ ENV NODE_ENV=production \
     AGENT_LOCAL_AUTOSTART=true \
     AGENT_AUTOSTART=false \
     AGENT_API_BUDGET_CENTS=0
-RUN apk add --no-cache dumb-init su-exec libstdc++ git ffmpeg ttf-dejavu
+RUN apk add --no-cache dumb-init su-exec libstdc++ git ffmpeg ttf-dejavu python3
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/agent-dashboard/node_modules ./agent-dashboard/node_modules
 COPY --from=build /app/package.json ./package.json
@@ -36,6 +37,7 @@ COPY --from=build --chown=node:node /app/dist ./dist
 COPY --from=build --chown=node:node /app/public ./public
 COPY --from=build --chown=node:node /app/scripts ./scripts
 COPY --from=build --chown=node:node /app/portal ./portal
+COPY --from=build --chown=node:node /app/firewall ./firewall
 COPY deploy/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh && mkdir -p /app/data /app/backups && chown -R node:node /app/data /app/backups && apk add --no-cache docker-cli
 EXPOSE 3000

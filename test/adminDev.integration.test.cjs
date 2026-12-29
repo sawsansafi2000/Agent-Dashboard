@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { spawn, execFileSync } = require('node:child_process');
 const http = require('node:http');
 const { once } = require('node:events');
 const fs = require('node:fs/promises');
@@ -28,6 +28,27 @@ test('admin development APIs require a separate authenticated session', async ()
     const port = await unusedPort();
     const modelPort = await unusedPort();
     const baseUrl = `http://127.0.0.1:${port}`;
+    const evidenceLog = path.join(root, 'firewall', 'evidence.jsonl');
+    const firewallEnv = {
+        ...process.env,
+        FIREWALL_EVIDENCE_LOG: evidenceLog,
+        FIREWALL_ENABLED: 'true',
+        KILL_SWITCH: 'false',
+        FIREWALL_ALLOWED_URLS: 'api.openai.com',
+        FIREWALL_ALLOWED_ACTIONS: 'openai.chat.completions',
+        MAX_SINGLE_ACTION_EUR: '1',
+        MAX_DAILY_BUDGET_EUR: '5',
+        FIREWALL_APPROVAL_THRESHOLD_EUR: '0.5',
+    };
+    for (const id of ['a'.repeat(64), 'b'.repeat(64)]) {
+        execFileSync('python3', ['-m', 'firewall.policy_engine', 'check'], {
+            cwd: path.join(__dirname, '..'), env: firewallEnv,
+            input: JSON.stringify({
+                action_id: id, agent_id: 'master-orchestrator', action_type: 'openai.chat.completions',
+                target_url: 'https://api.openai.com/v1', estimated_cost_eur: 0.75, resumable: true,
+            }),
+        });
+    }
     const modelServer = http.createServer((request, response) => {
         response.setHeader('content-type', 'application/json');
         if (request.url === '/api/tags') return response.end(JSON.stringify({ models: [{ name: 'qwen2.5-coder:0.5b' }] }));
@@ -39,6 +60,7 @@ test('admin development APIs require a separate authenticated session', async ()
     const child = spawn(process.execPath, [path.join(__dirname, '../src/server.cjs')], {
         env: {
             ...process.env,
+            ...firewallEnv,
             PORT: String(port),
             DATABASE_PATH: path.join(root, 'dashboard.sqlite'),
             RUN_AGENT_WORKER: 'false',
@@ -66,6 +88,8 @@ test('admin development APIs require a separate authenticated session', async ()
             }
             const unauthenticated = await fetch(`${baseUrl}/api/admin-dev/files`);
             assert.equal(unauthenticated.status, 401);
+            assert.equal((await fetch(`${baseUrl}/api/admin-dev/firewall/approvals`)).status, 401);
+            assert.equal((await fetch(`${baseUrl}/api/admin-dev/firewall/approvals/${'a'.repeat(64)}/approve`, { method: 'POST' })).status, 401);
             const wrong = await fetch(`${baseUrl}/api/admin-dev/login`, {
                 method: 'POST', headers: { 'content-type': 'application/json' },
                 body: JSON.stringify({ username: 'admin-dev-test', password: 'wrong' }),
@@ -78,6 +102,25 @@ test('admin development APIs require a separate authenticated session', async ()
             assert.equal(login.status, 200);
             assert.match(login.headers.get('set-cookie'), /HttpOnly/);
             const cookie = login.headers.get('set-cookie').split(';', 1)[0];
+            const approvalsResponse = await fetch(`${baseUrl}/api/admin-dev/firewall/approvals`, { headers: { cookie } });
+            assert.equal(approvalsResponse.status, 200);
+            assert.equal((await approvalsResponse.json()).approvals.length, 2);
+            for (const [id, decision, status] of [['a'.repeat(64), 'approve', 'APPROVED'], ['b'.repeat(64), 'reject', 'REJECTED']]) {
+                const decisionResponse = await fetch(`${baseUrl}/api/admin-dev/firewall/approvals/${id}/${decision}`, {
+                    method: 'POST', headers: { cookie },
+                });
+                assert.equal(decisionResponse.status, 200);
+                assert.equal((await decisionResponse.json()).status, status);
+                const duplicate = await fetch(`${baseUrl}/api/admin-dev/firewall/approvals/${id}/${decision}`, {
+                    method: 'POST', headers: { cookie },
+                });
+                assert.equal(duplicate.status, 409);
+            }
+            assert.deepEqual((await (await fetch(`${baseUrl}/api/admin-dev/firewall/approvals`, { headers: { cookie } })).json()).approvals, []);
+            const evidence = JSON.parse(execFileSync('python3', ['-m', 'firewall.policy_engine', 'export', 'json'], {
+                cwd: path.join(__dirname, '..'), env: firewallEnv, encoding: 'utf8',
+            }));
+            assert.deepEqual(evidence.filter(entry => entry.phase === 'approval').map(entry => entry.status), ['APPROVED', 'REJECTED']);
             const search = await fetch(`${baseUrl}/api/admin-dev/search?query=value`, { headers: { cookie } });
             assert.equal(search.status, 200);
             assert.equal((await search.json()).matches[0].path, 'src/sample.ts');

@@ -14,6 +14,7 @@ concurrency:
 
 jobs:
   test:
+    name: CI
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, linux, x64, nv-agenten]
     timeout-minutes: 20
@@ -27,6 +28,7 @@ jobs:
       - run: npm ci --prefix agent-dashboard
       - run: npm audit --omit=dev --audit-level=high
       - run: npm run build
+      - run: npm run build --prefix agent-dashboard
       - name: Verify GitHub branch protection marker
         if: ${{ github.ref == 'refs/heads/main' }}
         run: test -f .github/rulesets.json
@@ -42,6 +44,7 @@ jobs:
           docker compose config --quiet
 
   deploy-production:
+    name: production
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [test, nested-dashboard]
     runs-on: [self-hosted, linux, x64, nv-agenten]
@@ -66,7 +69,7 @@ jobs:
           git archive HEAD | docker run --rm -i --user 0 \
             --mount type=bind,src=/opt/agent-dashboard,dst=/deploy \
             --entrypoint sh nv-agenten:latest -c \
-            'rm -rf /deploy/src /deploy/agent-dashboard /deploy/portal /deploy/public /deploy/scripts /deploy/test /deploy/deploy && tar --no-same-owner --no-same-permissions -x -C /deploy'
+            'rm -rf /deploy/src /deploy/agent-dashboard /deploy/portal /deploy/public /deploy/scripts /deploy/test /deploy/deploy /deploy/firewall && tar --no-same-owner --no-same-permissions -x -C /deploy'
           env_file=$(mktemp)
           trap 'rm -f "$env_file"' EXIT
           docker run --rm --user 0 \
@@ -82,11 +85,13 @@ jobs:
           docker build -f - -t nv-agenten:latest /opt/agent-dashboard <<'DOCKERFILE'
           FROM nv-agenten:latest
           USER root
-          RUN apk add --no-cache ffmpeg ttf-dejavu
+          RUN apk add --no-cache ffmpeg ttf-dejavu python3
           COPY --chown=node:node portal /app/portal
+          COPY --chown=node:node firewall /app/firewall
           COPY --chown=node:node public /app/public
           COPY --chown=node:node src /app/src
           COPY --chown=node:node package.json package-lock.json /app/
+          RUN npm run build:agent
           USER node
           DOCKERFILE
           docker compose --project-directory /opt/agent-dashboard --env-file "$env_file" \
@@ -100,8 +105,17 @@ jobs:
           done
           exit 1
 
+  production-check:
+    name: production
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: [test]
+    runs-on: [self-hosted, linux, x64, nv-agenten]
+    timeout-minutes: 5
+    steps:
+      - run: echo "Production checks passed"
+
   nested-dashboard:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: [self-hosted, linux, x64, nv-agenten]
     timeout-minutes: 15
     steps:

@@ -48,3 +48,8 @@ test('mutating root APIs have an application CSRF gate', async () => {
     assert.match(server, /req\.path !== '\/api\/stripe-webhook'/);
     assert.match(server, /x-csrf-token/);
 });
+
+test('production CI rebuilds the runner bundle from the deployed source', async () => {
+    const workflow = await read('.github/workflows/ci.yml');
+    assert.match(workflow, /COPY --chown=node:node src \/app\/src\s+COPY --chown=node:node package\.json package-lock\.json \/app\/\s+RUN npm run build:agent\s+USER node/);
+});

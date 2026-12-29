@@ -4856,6 +4856,70 @@ app.get('/api/admin-dev/readiness', requireAdminDev, (_req, res) => {
     res.json(systemReadiness(process.env));
 });
 
+function firewallCommand(command, input) {
+    return new Promise((resolve, reject) => {
+        const root = path.resolve(__dirname, '..');
+        const child = spawn(process.env.FIREWALL_PYTHON || 'python3', [path.join(root, 'firewall', 'policy_engine.py'), command], {
+            cwd: root, env: process.env, stdio: ['pipe', 'pipe', 'pipe'],
+        });
+        let output = '';
+        let errors = '';
+        const timer = setTimeout(() => child.kill('SIGKILL'), 15_000);
+        child.stdout.setEncoding('utf8');
+        child.stderr.setEncoding('utf8');
+        child.stdout.on('data', chunk => { output += chunk; });
+        child.stderr.on('data', chunk => { errors = (errors + chunk).slice(-2000); });
+        child.once('error', error => {
+            clearTimeout(timer);
+            reject(error);
+        });
+        child.stdin.once('error', error => reject(error));
+        child.once('close', code => {
+            clearTimeout(timer);
+            let result;
+            try { result = JSON.parse(output); } catch {
+                reject(new Error(`Firewall-Prozess fehlgeschlagen: ${errors || `Exit ${code}`}`));
+                return;
+            }
+            if (code !== 0) {
+                const error = new Error(typeof result.error === 'string' ? result.error : 'Firewall-Prozess fehlgeschlagen.');
+                error.statusCode = code === 2 && /not found|no longer pending/.test(error.message) ? 409 : 500;
+                reject(error);
+                return;
+            }
+            resolve(result);
+        });
+        child.stdin.end(JSON.stringify(input));
+    });
+}
+
+app.get('/api/admin-dev/firewall/approvals', requireAdminDev, async (_req, res) => {
+    try {
+        res.json(await firewallCommand('list', {}));
+    } catch (error) {
+        console.error('[FIREWALL] Freigaben konnten nicht geladen werden:', error.message);
+        res.status(500).json({ error: 'Firewall-Freigaben konnten nicht geladen werden.' });
+    }
+});
+
+app.post('/api/admin-dev/firewall/approvals/:id/:decision', requireAdminDev, async (req, res) => {
+    const { id, decision } = req.params;
+    if (!/^[a-f0-9]{64}$/.test(id) || !['approve', 'reject'].includes(decision)) {
+        return res.status(400).json({ error: 'Ungültige Freigabe oder Entscheidung.' });
+    }
+    try {
+        const result = await firewallCommand('decide', {
+            action_id: id, decision: decision === 'approve' ? 'APPROVED' : 'REJECTED', actor: 'admin',
+        });
+        res.json(result);
+    } catch (error) {
+        console.error('[FIREWALL] Freigabeentscheidung fehlgeschlagen:', error.message);
+        res.status(error.statusCode || 500).json({
+            error: error.statusCode === 409 ? 'Freigabe nicht vorhanden oder bereits entschieden.' : 'Firewall-Entscheidung konnte nicht gespeichert werden.',
+        });
+    }
+});
+
 app.get('/api/admin-dev/copilot/status', requireAdminDev, async (_req, res) => {
     const baseUrl = (process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434').replace(/\/$/, '');
     const configuredModel = process.env.OLLAMA_CODER_MODEL || 'qwen2.5-coder:0.5b';
