@@ -240,6 +240,10 @@ services:
           found=0
           for backup in /backups/portal-*.sqlite.enc /backups/platform-*.tgz.enc; do
             [ -f "$$backup" ] || continue
+            if [ ! -r "$$backup" ]; then
+              echo "[Portal Offsite Backup] skipping unreadable legacy backup $${backup##*/}" >&2
+              continue
+            fi
             found=1
             file=$${backup##*/}
             if ! rclone copyto "$$backup" "hetzner:$${PORTAL_OFFSITE_BUCKET}/$${file%%-*}/$$file" --immutable --log-level ERROR; then
@@ -269,7 +273,11 @@ services:
     volumes:
       - portal_backups:/backups:ro
     healthcheck:
-      test: ["CMD", "rclone", "lsf", "hetzner:${PORTAL_OFFSITE_BUCKET:-}/portal", "--max-depth", "1"]
+      test:
+        - CMD-SHELL
+        - >-
+          printf 'ok\n' > /tmp/offsite-health &&
+          rclone copyto /tmp/offsite-health "hetzner:$${PORTAL_OFFSITE_BUCKET}/health/offsite-backup"
       interval: 5m
       timeout: 30s
       start_period: 2m
