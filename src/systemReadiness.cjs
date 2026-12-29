@@ -96,7 +96,7 @@ function systemReadiness(env = process.env) {
                     'Reale Stripe-Checkout- und Refund-Abnahme',
                     'Tatsächliche E-Mail-Zustellprobe',
                     'Provider-OAuth und echte Social-Veröffentlichung',
-                    'Produktive Offsite- und vollständige Plattform-Recovery',
+                    'Vollständige Plattform-/Host-Recovery und unabhängige Schlüsselkopie',
                     'Rechts-, Steuer-, Accessibility-, Last- und Usability-Abnahme',
                 ],
             },

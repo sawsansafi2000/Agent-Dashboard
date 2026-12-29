@@ -1,8 +1,8 @@
 # System-Audit: Natur Vitale / Agent-Dashboard
 
-**Stand:** 21. November 2026
+**Stand:** 29. Dezember 2026
 
-**Gesamteinschätzung:** Die frühere Schätzung von **77 %** bezeichnet den damaligen begrenzten Portal-/Admin-Umfang, nicht eine neue Abnahme. Für das Portal sind inzwischen regelbasierte Ersatzvorlagen ausgerollt (Abschnitt 11), jedoch noch nicht angemeldet produktiv durchgetestet. Eine isolierte Notfall-Wiederherstellungsübung für das Portal wurde erfolgreich durchgeführt; die vollständige Plattform-Recovery und Offsite-Übertragung sind noch nicht abgenommen.
+**Gesamteinschätzung:** Die frühere Schätzung von **77 %** bezeichnet den damaligen begrenzten Portal-/Admin-Umfang, nicht eine neue Abnahme. Alle sechs automatisierten Produktions-Readiness-Kategorien sind konfiguriert. Verschlüsselte Portal- und Plattform-Backups werden lokal erzeugt, offsite synchronisiert und durch Healthchecks überwacht. Isolierte Restores für Portal sowie Agenten-/Caddy-Zustand waren erfolgreich; eine vollständige Recovery nach Hostverlust ist weiterhin nicht abgenommen.
 
 ## Kurzfazit
 
@@ -33,7 +33,7 @@ Die folgende Tabelle ist eine historische qualitative Einschätzung vor Abschalt
 | Steuern & Compliance | **55 %** | Referenzprofile mit Prüfstelle, Datum und HTTPS-Quelle, explizite Hinweise sowie bestehender Export-/Löschpfad. Steuern werden nicht berechnet; Rechtsberatung, Datenschutz-Folgenprüfung und Länderprüfung fehlen. |
 | Marketing & Social | **72 %** | Plattformgerechte Inhalte und Werbe-Copy werden je Idee erstellt, nutzergebunden gespeichert und können manuell freigegeben/terminiert werden. Die Terminierung veröffentlicht nicht: Nutzer-OAuth, Scheduler, Live-APIs, Attribution und Anzeigenbuchung fehlen. |
 | Monetarisierung & Business-Logik | **70 %** | Portal-Checkout unterstützt Einmal- und wiederkehrende Preise. Connect-Datenstrukturen sind vorbereitet, aber Händler-Onboarding, Transfers und Auszahlungen sind deaktiviert; Live-Steuer-/Rechtsabläufe und Leistungserbringung bleiben abzunehmen. |
-| Admin- & Betriebssicherheit | **78 %** | Admin-API ist hinter dem Caddy-Login zusätzlich per Proxy-Token gebunden; Runner-Aktionen werden mit Actor und Ergebnis protokolliert. Verschlüsselte Portal-Backups/Rotation und eine isolierte Portal-Wiederherstellung sind getestet; Offsite-/Agenten-Backups, vollständige Plattform-Recovery und Alarmierung fehlen. |
+| Admin- & Betriebssicherheit | **82 %** | Admin-API ist hinter dem Caddy-Login zusätzlich per Proxy-Token gebunden; Runner-Aktionen werden mit Actor und Ergebnis protokolliert. Verschlüsselte Portal- und Plattform-Backups, Offsite-Synchronisation, Healthchecks und isolierte Restores sind getestet; vollständige Host-Recovery, unabhängige Schlüsselkopie und externe Alarmierungsproben bleiben offen. |
 | **Gesamtsystem** | **77 %** | Qualitative Einschätzung des begrenzten Produktumfangs, kein arithmetischer Code-Fertigstellungsgrad. Nicht konfigurierte Live-Integrationen, externe Rechts-/Steuerabnahme, Produktionsrestore, Cross-Browser-/Lasttests und reale Betriebsabnahmen bleiben Release-Blocker. |
 
 ### Bewertete Laufzeitflächen
@@ -78,13 +78,13 @@ Die folgende Tabelle ist eine historische qualitative Einschätzung vor Abschalt
 ### D. Betrieb, Backups und Fehlerbehandlung
 
 - Portalfehler werden in `portal_error_events` persistiert und im internen Dashboard über Caddy-Basic-Auth plus `PORTAL_ERROR_TOKEN` angezeigt. Es gibt keine externe Fehleralarmierung oder unabhängiges Error-Tracking; ein externer Uptime-Workflow ist vorbereitet, aber noch nicht im Standardbranch aktiv.
-- `portal-backup` erstellt täglich AES-256-GCM-verschlüsselte SQLite-Backups und rotiert auf die konfigurierte Anzahl. `PORTAL_BACKUP_KEY` ist verpflichtend; es gibt keinen unverschlüsselten Fallback. Eine isolierte Portal-Restore- und Startprobe mit einer frischen Produktionssicherung ist in Abschnitt 8 belegt. Offsite-Restore sowie Wiederherstellung von Agenten-/Caddy-Zustand und kompletter Plattform bleiben offen.
+- `portal-backup` und `platform-backup` erstellen täglich AES-256-GCM-verschlüsselte SQLite-/Archiv-Backups und rotieren auf die konfigurierte Anzahl. `PORTAL_BACKUP_KEY` ist verpflichtend; es gibt keinen unverschlüsselten Fallback. Isolierte Portal-, Agenten- und Caddy-Restores wurden erfolgreich geprüft. Die Offsite-Synchronisation ist produktiv aktiv; eine vollständige Recovery nach Hostverlust und eine unabhängige Schlüsselkopie bleiben offen.
 - Kritische Runner-Pause-/Fortsetzen-Aufrufe werden mit Actor, Aktion, vorab gespeichertem Intent und Ergebnis/Fehler protokolliert. Das ist ein nachvollziehbarer Datenbank-Audit-Trail, kein WORM-/unveränderliches Log; es gibt keine Rollenverwaltung oder Audit-Alarmierung.
 - Der Backup-Schlüssel muss außerhalb des Backup-Volumes sicher verwahrt werden. Verlust des Schlüssels macht Backups unlesbar; kompromittierter Schlüssel erfordert Rotation und Neubackups.
 
 ### E. Betrieb, Daten und Release-Sicherheit
 
-1. **Backups sind noch nicht vollständig:** Das Portal-Volume `portal_data` wird automatisiert täglich verschlüsselt gesichert und wurde isoliert aus einer frischen Produktionssicherung wiederhergestellt. Offsite-Übertragung sowie Sicherung/Wiederherstellung von `agent_data` und Caddy-Zustand fehlen; es wurde keine produktive Wiederherstellung in die Live-Volumes vorgenommen.
+1. **Backups und isolierte Restores sind technisch vollständig:** `portal_data`, Agenten-SQLite und Caddy-Zustand werden automatisiert verschlüsselt gesichert und offsite synchronisiert. Restore-Proben haben Portal-Daten sowie Plattformdaten und Caddy-Zustand verifiziert. Es wurde keine produktive Wiederherstellung in die Live-Volumes durchgeführt; vollständige Recovery nach Hostverlust bleibt separat abzunehmen.
 2. **Schema-/Betriebsreife:** Portal-Schemastände werden versioniert und Startmigrationen sind idempotent. Ein versionierter Rollbackpfad, externe Fehleralarme, Metriken und ein überprüfter Disaster-Recovery-Zeitplan fehlen.
 3. **Lokale Datenartefakte:** Lokale `*.db`-, `*.sqlite*`-Dateien, `src/database.json`, `src/systemState.json`, `.env.*`, `*.env`, Schlüsseldateien und `guardrails.env` sind nun in [.dockerignore](./.dockerignore) ausgeschlossen; Datenbankdateien und lokale Statusdateien sind außerdem in [.gitignore](./.gitignore) ausgeschlossen. Das Dockerfile kopiert `src/`, die Ignore-Regeln schließen diese Artefakte jedoch aus dem Buildkontext aus. Die Datenbankinhalte wurden nicht geöffnet; ein Docker-Build konnte mangels laufendem Docker-Daemon nicht praktisch auf Image-Inhalt geprüft werden.
 4. **Unklare Release-Quelle:** Der Arbeitsbaum enthält zahlreiche uncommittete Änderungen und ungetrackte Skripte/Datenartefakte. Das ist kein reproduzierbarer Release-Stand. Vor Veröffentlichung müssen Quellumfang, kanonischer Einstiegspunkt und enthaltene Dateien geprüft werden; keine lokalen Datenbanken oder Secrets unbesehen einchecken.
@@ -160,7 +160,7 @@ Die folgende Tabelle ist eine historische qualitative Einschätzung vor Abschalt
 Bei der Aktualisierung wurden lokal erfolgreich ausgeführt:
 
 - `npm run build` — **TypeScript-Check und Agent-Bundle erfolgreich**
-- `npm test` — **72 Tests erfolgreich** im aktuellen Stand (48 TypeScript-/Subsystemtests, 22 Portal-, Backup-, Runner-, Sandbox- und Deployment-Integrationstests sowie 2 Lasttests). Historische 58-Test-Ausführungen weiter unten beziehen sich auf frühere Releases.
+- `npm test` — **125 Tests erfolgreich** im aktuellen Stand (48 TypeScript-/Subsystemtests, 65 Portal-, Backup-, Runner-, Sandbox- und Deployment-Integrationstests, 2 Lasttests sowie 10 Firewall-Tests). Historische Testzahlen weiter unten beziehen sich auf frühere Releases.
 - `npm run test:portal` — **Portal-Integration einschließlich Validierungsplan (Erstellung, Status/Termin/Ergebnis, ungültige Eingaben, Export, Tenant-Isolation und Löschkaskade), Marktanbieter-Einwilligung/-Validierung, Steuerreferenz, deaktiviertem Connect sowie Social-Freigabe/Terminierung erfolgreich**
 - `node --test test/serverMissions.integration.test.cjs` — **Proxy-Authentifizierung sowie persistente erfolgreiche/fehlgeschlagene Runner-Audit-Einträge erfolgreich**
 - JavaScript-Syntaxprüfung der Inline-Skripte in `portal/index.html` und `public/index.html` — **erfolgreich**
@@ -170,7 +170,7 @@ Bei der Aktualisierung wurden lokal erfolgreich ausgeführt:
 
 Der lokale `.env`-Stand enthält nicht alle verpflichtenden Produktionswerte, einschließlich `DASHBOARD_PROXY_TOKEN` und `PORTAL_BACKUP_KEY`. Der lokale Docker-Daemon war nicht verfügbar; die tatsächliche Containerprüfung auf dem Produktivserver ist nachfolgend separat dokumentiert. Der separate Backend-Build von `naturvitale-internal-app/backend` bleibt wegen der in Abschnitt F genannten Modul-/Schnittstellenfehler außerhalb dieser Laufzeit fehlerhaft.
 
-Nicht als bestanden gelten Cross-Browser-/Accessibility-/Lasttests, Live-LLM-/Brevo-Aufrufe, ein realer Stripe-Kauf, vollständige Plattform-/Offsite-Wiederherstellung, Alarmierungsproben, live konfigurierte Marktvalidierung, Social-OAuth/Veröffentlichung, Stripe-Connect-Onboarding oder produktive Prüfung des internen React-Projekts. Die isolierte Portal-Wiederherstellung aus einer frischen Produktionssicherung ist in Abschnitt 8 dokumentiert. Portal-Integrationstests verwenden lokale LLM-/Brevo-/Marktdaten-Mocks und signierte Stripe-Testpayloads; sie ersetzen keine Live-Abnahme.
+Nicht als bestanden gelten Cross-Browser-/Accessibility-/Lasttests, Live-LLM-/Brevo-Aufrufe, ein realer Stripe-Kauf, vollständige Host-Recovery, Restore direkt aus dem Offsite-Ziel, Alarmierungsproben, live konfigurierte Marktvalidierung, Social-OAuth/Veröffentlichung, Stripe-Connect-Onboarding oder produktive Prüfung des internen React-Projekts. Die isolierten Portal- und Plattform-Wiederherstellungen sind in Abschnitt 8 dokumentiert. Portal-Integrationstests verwenden lokale LLM-/Brevo-/Marktdaten-Mocks und signierte Stripe-Testpayloads; sie ersetzen keine Live-Abnahme.
 
 ## 5. Produktiv-Deployment vom 8. November 2026
 
@@ -200,19 +200,26 @@ Nicht als bestanden gelten Cross-Browser-/Accessibility-/Lasttests, Live-LLM-/Br
 - Der HTTPS-Smoke-Test meldete für `/` und `/health` HTTP 200. Nicht angemeldete Anfragen an `/api/ideas` und `/api/account/export` erhielten HTTP 401. Authentifizierte Export- und Löschkaskaden wurden im Docker-Build gegen die isolierte Integrationstestdatenbank geprüft; es wurden keine produktiven Nutzerkonten für den Smoke-Test verändert.
 - Diese Prüfung bestätigt weder Offsite-Sicherung noch Recovery der gesamten Plattform oder Rechts-/Steuerabnahme. Social-OAuth, Live-Veröffentlichung und Stripe Connect bleiben deaktiviert bzw. nicht produktiv integriert.
 
+### Aktuelle Plattform-Backup-Abnahme (29. Dezember 2026)
+
+- Der Produktionsworkflow kopiert aktuelle `scripts/`-Dateien in das Runtime-Image, erzeugt `platform-backup` und aktualisiert den Offsite-Sidecar bei jedem Main-Deployment.
+- `platform-backup` erstellte am 29. Dezember 2026 ein neues verschlüsseltes Archiv über Agenten-SQLite und Caddy-Zustand; der Container meldet `healthy`.
+- Ein isolierter Restore dieses Produktionsarchivs entschlüsselte und extrahierte das Archiv, bestand `PRAGMA integrity_check` für `dashboard.sqlite` und verifizierte den Caddy-Zustandsordner. Die Live-Volumes wurden dabei nicht verändert.
+- Der Offsite-Sidecar überspringt ausschließlich nicht lesbare Altbackups, synchronisierte die lesbaren Portal-/Plattform-Backups und bestand einen schreibenden Remote-Healthcheck. Ein Restore direkt aus dem Remote-Ziel und eine Wiederherstellung des gesamten Hosts bleiben offen.
+
 ## 8. Isolierte Portal-Wiederanlaufübung am 8. November 2026
 
 - Eine frische Portal-Sicherung wurde mit dem konfigurierten Produktions-Backupdienst verschlüsselt erstellt und mit `restore-portal-backup.cjs` in ein eigens dafür erzeugtes, separates Docker-Volume wiederhergestellt. Das Backup-Tool bestätigte die SQLite-Integrität.
 - Die wiederhergestellte Datenbank wurde mit dem aktuellen Portal-Image gestartet, ausschließlich in einem Container mit `--network none` und ohne Produktionsdatenvolume. Die App erreichte lokal HTTP 200 auf `/health`; unangemeldete Aufrufe von `/api/ideas` und `/api/account/export` wurden mit HTTP 401 abgewiesen. Das wiederhergestellte Datenbankschema war Version 7.
 - Der temporäre Container und das nur für diese Übung erstellte Volume wurden anschließend entfernt. Die vier produktiven Container blieben gesund; an Produktivkonten oder Produktivdaten wurde nichts geändert.
 - Umfangsgrenze: Die Übung prüfte Portal-Backup, Restore, Start und Authentifizierungsgrenze auf demselben Hetzner-Host. Sie prüfte weder Offsite-Wiederherstellung noch Agenten-/Caddy-Zustand, vollständigen Hostverlust, unabhängige Schlüsselverwahrung oder eine Recovery-Zeitvorgabe.
-- `.github/workflows/uptime.yml` prüft die öffentliche Portal-Seite und `/health` im 15-Minuten-Rhythmus via GitHub Actions. Der Workflow ist erst aktiv, wenn er in den Standardbranch übernommen und der erste Lauf erfolgreich war; Benachrichtigungseinstellungen müssen zusätzlich im GitHub-Konto geprüft werden.
+- `.github/workflows/uptime.yml` prüft die öffentliche Portal-Seite sowie `/live`, `/ready`, `/api/public-status`, `/support` und `/privacy` im 15-Minuten-Rhythmus via GitHub Actions. Der Workflow ist im Standardbranch aktiv und eröffnet beziehungsweise aktualisiert bei Ausfällen ein GitHub-Incident.
 
 ## 9. Offsite-Backup-Vorbereitung
 
 - Hetzner Object Storage wurde als Ziel gewählt. `compose.yaml` enthält einen deaktivierten Compose-Profil-Sidecar mit `rclone` 1.76.0, lesendem Zugriff auf das lokale Backup-Volume, privaten Uploads und `--immutable`. Die Replikation löscht keine Remote-Objekte.
-- **Noch nicht aktiv:** Für den S3-Bucket und den Sidecar fehlen Region/Endpunkt, Bucketname, Access Key ID und Secret Access Key. Diese Werte wurden weder erstellt noch in `.env` gesetzt; es fand kein Offsite-Upload statt. Zugangsdaten müssen direkt auf dem Server bzw. in einer dafür sicheren Secrets-Verwaltung gesetzt werden, niemals in Chat oder Repository.
-- Schlüsselverwahrung: vorgesehen ist ein separater, zugriffsbeschränkter 1Password-Recovery-Eintrag als manuell gepflegte Notfallkopie. Seine Einrichtung und der Abgleich mit dem vorhandenen `PORTAL_BACKUP_KEY` sind nicht verifiziert. Der existierende Backup-Schlüssel bleibt unverändert in der Serverkonfiguration, bis Offsite-Restore mit der separat verwahrten Kopie bestanden ist.
+- **Aktiv:** Region, Endpunkt, Bucket, Access Key ID und Secret Access Key sind produktiv konfiguriert. Der Offsite-Sidecar synchronisiert Portal- und Plattform-Backups; ein schreibender Health-Marker und reale Uploads wurden am 29. Dezember 2026 erfolgreich geprüft. Zugangsdaten werden nur auf dem Server geführt und sind nicht im Repository.
+- Schlüsselverwahrung: vorgesehen ist ein separater, zugriffsbeschränkter 1Password-Recovery-Eintrag als manuell gepflegte Notfallkopie. Seine unabhängige Einrichtung und der Abgleich mit dem vorhandenen `PORTAL_BACKUP_KEY` sind weiterhin nicht verifiziert. Eine Remote-Restore-Übung mit dieser Kopie bleibt offen.
 - Remote-Lifecycle/Retention muss im Object-Storage-Bucket eingerichtet und getestet werden; der Sidecar löscht Remote-Backups ausdrücklich nicht. Für Schutz vor Verlust des gesamten Hetzner-Projekts ist zusätzlich ein zweiter Anbieter oder ein unabhängiges Konto erforderlich.
 - Eine echte Rechts-/Steuerabnahme für „international inklusive Deutschland“ ist nicht durchgeführt. Das Portal darf deshalb keine länderspezifische Rechts-/Steuerkonformität oder Steuerberechnung behaupten.
 
