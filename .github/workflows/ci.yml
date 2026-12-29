@@ -28,6 +28,7 @@ jobs:
       - run: npm ci --prefix agent-dashboard
       - run: npm audit --omit=dev --audit-level=high
       - run: npm run build
+      - run: npm run build --prefix agent-dashboard
       - name: Verify GitHub branch protection marker
         if: ${{ github.ref == 'refs/heads/main' }}
         run: test -f .github/rulesets.json
@@ -107,14 +108,14 @@ jobs:
   production-check:
     name: production
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    needs: [test, nested-dashboard]
+    needs: [test]
     runs-on: [self-hosted, linux, x64, nv-agenten]
     timeout-minutes: 5
     steps:
       - run: echo "Production checks passed"
 
   nested-dashboard:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: [self-hosted, linux, x64, nv-agenten]
     timeout-minutes: 15
     steps:
