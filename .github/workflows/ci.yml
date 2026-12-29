@@ -114,6 +114,8 @@ jobs:
           for attempt in $(seq 1 12); do
             if curl --fail --silent https://naturvitale.tech/live >/dev/null \
               && curl --fail --silent https://naturvitale.tech/ready >/dev/null; then
+              docker builder prune --all --force
+              docker image prune --all --force
               exit 0
             fi
             sleep 5

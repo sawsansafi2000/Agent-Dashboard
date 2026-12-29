@@ -57,4 +57,5 @@ test('production CI rebuilds the runner bundle from the deployed source', async 
     assert.match(workflow, /--force-recreate app portal portal-backup platform-backup/);
     assert.match(workflow, /--profile offsite up -d --no-build --force-recreate portal-offsite-backup/);
     assert.match(workflow, /node \/app\/scripts\/check-platform-backup\.cjs/);
+    assert.match(workflow, /naturvitale\.tech\/ready[\s\S]*?docker builder prune --all --force[\s\S]*?docker image prune --all --force/);
 });
