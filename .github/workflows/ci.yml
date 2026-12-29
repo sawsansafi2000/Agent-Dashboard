@@ -66,7 +66,7 @@ jobs:
           git archive HEAD | docker run --rm -i --user 0 \
             --mount type=bind,src=/opt/agent-dashboard,dst=/deploy \
             --entrypoint sh nv-agenten:latest -c \
-            'rm -rf /deploy/src /deploy/agent-dashboard /deploy/portal /deploy/public /deploy/scripts /deploy/test /deploy/deploy && tar --no-same-owner --no-same-permissions -x -C /deploy'
+            'rm -rf /deploy/src /deploy/agent-dashboard /deploy/portal /deploy/public /deploy/scripts /deploy/test /deploy/deploy /deploy/firewall && tar --no-same-owner --no-same-permissions -x -C /deploy'
           env_file=$(mktemp)
           trap 'rm -f "$env_file"' EXIT
           docker run --rm --user 0 \
@@ -82,8 +82,9 @@ jobs:
           docker build -f - -t nv-agenten:latest /opt/agent-dashboard <<'DOCKERFILE'
           FROM nv-agenten:latest
           USER root
-          RUN apk add --no-cache ffmpeg ttf-dejavu
+          RUN apk add --no-cache ffmpeg ttf-dejavu python3
           COPY --chown=node:node portal /app/portal
+          COPY --chown=node:node firewall /app/firewall
           COPY --chown=node:node public /app/public
           COPY --chown=node:node src /app/src
           COPY --chown=node:node package.json package-lock.json /app/

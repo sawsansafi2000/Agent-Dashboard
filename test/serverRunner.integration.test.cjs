@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { createServer } = require('node:http');
-const { mkdtemp, rm, mkdir, writeFile } = require('node:fs/promises');
+const { mkdtemp, rm, mkdir, readFile, writeFile } = require('node:fs/promises');
 const path = require('node:path');
 const { tmpdir } = require('node:os');
 const test = require('node:test');
@@ -136,6 +136,8 @@ test('dispatches and completes a dashboard mission through the real runner proce
             OPENAI_API_KEY: 'test-model-key',
             OPENAI_BASE_URL: `http://127.0.0.1:${modelApiPort}/v1`,
             OPENAI_MODEL: 'gpt-4o',
+            FIREWALL_ALLOWED_URLS: '127.0.0.1',
+            FIREWALL_EVIDENCE_LOG: path.join(root, 'firewall', 'evidence_log.jsonl'),
             ALLOW_GIT_PUSH: 'false',
             SLEEP_TIME_MS: '1000',
             API_STATUS_CHECK_INTERVAL_MS: '1000',
@@ -181,6 +183,10 @@ test('dispatches and completes a dashboard mission through the real runner proce
     assert.equal(mission?.status, 'completed', logs);
     assert.match(mission.result, /Mission processed by test model/);
     assert.equal(mission.error, null);
+    const evidence = (await readFile(path.join(root, 'firewall', 'evidence_log.jsonl'), 'utf8'))
+        .trim().split('\n').map(line => JSON.parse(line));
+    assert.ok(evidence.some(entry => entry.phase === 'check' && entry.status === 'ALLOWED'));
+    assert.ok(evidence.some(entry => entry.phase === 'executed' && entry.status === 'ALLOWED'));
 });
 
 test('keeps the runner API healthy and paused when no model key is configured', async t => {
