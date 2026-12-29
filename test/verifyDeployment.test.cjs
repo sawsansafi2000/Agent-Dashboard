@@ -32,8 +32,25 @@ async function startFixture(runnerAvailable) {
             response.writeHead(401).end();
             return;
         }
-        if (request.url === '/' || request.url === '/dashboard' || request.url === '/owner' || request.url === '/status') {
+        if (request.url === '/dashboard') {
+            response.writeHead(302, { location: '/login' }).end();
+            return;
+        }
+        if (request.url === '/') {
             response.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html>');
+            return;
+        }
+        if (request.url === '/owner' || request.url === '/status') {
+            response.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html>');
+            return;
+        }
+        if (request.url === '/api/auth/me') {
+            response.writeHead(401, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'Nicht authentifiziert.' }));
+            return;
+        }
+        if (request.url === '/api/products') {
+            response.writeHead(200, { 'content-type': 'application/json' });
+            response.end(JSON.stringify({ products: [], checkoutReady: true }));
             return;
         }
         const body = request.url === '/live'
@@ -69,7 +86,9 @@ test('deployment verifier authenticates and checks the live root app and runner'
         DASHBOARD_PASSWORD: 'correct horse',
     });
     assert.equal(result.code, 0, result.output);
-    assert.match(result.output, /OK \/dashboard: HTTP 200/);
+    assert.match(result.output, /OK \/dashboard: HTTP 302/);
+    assert.match(result.output, /OK \/api\/products: HTTP 200/);
+    assert.match(result.output, /OK \/api\/auth\/me: HTTP 401/);
 });
 
 test('deployment verifier fails when the runner is disconnected', async t => {

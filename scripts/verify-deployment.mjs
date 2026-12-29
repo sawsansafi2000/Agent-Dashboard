@@ -14,11 +14,11 @@ const checks = [
     { path: '/', kind: 'page' },
     { path: '/live', kind: 'liveness' },
     { path: '/ready', kind: 'readiness' },
-    { path: '/dashboard', kind: 'page' },
+    { path: '/dashboard', kind: 'auth-redirect' },
     { path: '/owner', kind: 'page' },
     { path: '/status', kind: 'page' },
-    { path: '/api/products', kind: 'api' },
-    { path: '/api/auth/me', kind: 'auth' },
+    { path: '/api/products', kind: 'products' },
+    { path: '/api/auth/me', kind: 'unauthenticated' },
 ];
 
 if (!dashboardUsername || !dashboardPassword) {
@@ -37,8 +37,15 @@ for (const check of checks) {
         });
         const contentType = response.headers.get('content-type') || '';
         let passed = response.status === 200;
-        if (passed && check.kind === 'page') passed = contentType.includes('text/html');
-        if (passed && check.kind !== 'page') {
+        if (check.kind === 'auth-redirect') {
+            passed = response.status >= 300
+                && response.status < 400
+                && new URL(response.headers.get('location') || '', baseUrl).pathname === '/login';
+        } else if (check.kind === 'unauthenticated') {
+            passed = response.status === 401;
+        } else if (check.kind === 'page') {
+            passed &&= contentType.includes('text/html');
+        } else if (passed) {
             const body = await response.json();
             if (check.kind === 'liveness') {
                 passed = body.status === 'ok';
@@ -46,6 +53,9 @@ for (const check of checks) {
                 passed = body.status === 'ready';
             } else if (check.kind === 'health') {
                 passed = body.status === 'ok' && body.runnerAvailable === true;
+            } else if (check.kind === 'products') {
+                passed = Array.isArray(body.products)
+                    && typeof body.checkoutReady === 'boolean';
             } else if (check.kind === 'api') {
                 passed = body.success === true;
             } else if (check.kind === 'missions') {
