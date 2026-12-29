@@ -88,6 +88,7 @@ jobs:
           COPY --chown=node:node public /app/public
           COPY --chown=node:node src /app/src
           COPY --chown=node:node package.json package-lock.json /app/
+          RUN npm run build:agent
           USER node
           DOCKERFILE
           docker compose --project-directory /opt/agent-dashboard --env-file "$env_file" \
