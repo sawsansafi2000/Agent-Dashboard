@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { spawn, execFileSync } = require('node:child_process');
 const { createServer } = require('node:http');
 const { mkdtemp, rm, mkdir, readFile, writeFile } = require('node:fs/promises');
 const path = require('node:path');
@@ -187,6 +187,119 @@ test('dispatches and completes a dashboard mission through the real runner proce
         .trim().split('\n').map(line => JSON.parse(line));
     assert.ok(evidence.some(entry => entry.phase === 'check' && entry.status === 'ALLOWED'));
     assert.ok(evidence.some(entry => entry.phase === 'executed' && entry.status === 'ALLOWED'));
+});
+
+test('owner can approve or reject a waiting real runner call', async t => {
+    const root = await mkdtemp(path.join(tmpdir(), 'dashboard-firewall-approval-'));
+    await mkdir(path.join(root, 'data'));
+    const dashboardPort = await reservePort();
+    const taskApiPort = await reservePort();
+    const now = new Date().toISOString();
+    await writeFile(path.join(root, 'data', 'control-plane.json'), JSON.stringify({
+        version: 1, infrastructureReady: true, paused: false, activeProjectId: null,
+        apiBudgetCents: 5000, apiSpentCents: 0, apiStatus: 'healthy', apiBlockReason: null,
+        apiTokenLabel: 'OPENAI_API_KEY', lastApiCheckAt: now, nextApiCheckAt: null,
+        lastHeartbeatAt: null, lastCycleAt: null, consecutiveFailures: 0, updatedAt: now,
+    }));
+    let completions = 0;
+    const model = createServer((request, response) => {
+        response.setHeader('content-type', 'application/json');
+        if (request.url === '/sensitive-path/v1/models') return response.end(JSON.stringify({ object: 'list', data: [] }));
+        if (request.url === '/sensitive-path/v1/chat/completions') {
+            completions += 1;
+            return response.end(JSON.stringify(modelResponse('Approved local response.')));
+        }
+        response.writeHead(404).end();
+    });
+    await new Promise((resolve, reject) => {
+        model.once('error', reject);
+        model.listen(0, '127.0.0.1', resolve);
+    });
+    const evidenceLog = path.join(root, 'firewall', 'evidence.jsonl');
+    const env = {
+        ...process.env, NODE_ENV: 'test', PORT: String(dashboardPort),
+        DATABASE_PATH: path.join(root, 'dashboard.sqlite'),
+        INTERNAL_AGENT_API_PORT: String(taskApiPort), INTERNAL_AGENT_API_TOKEN: 'approval-test-token',
+        AGENT_WORKSPACE_ROOT: root, RUN_AGENT_WORKER: 'true', AGENT_EXECUTION_MODE: 'api',
+        AGENT_AUTOSTART: 'false', AGENT_API_BUDGET_CENTS: '0',
+        ADMIN_DEV_USERNAME: 'approval-admin', ADMIN_DEV_PASSWORD: 'approval-test-password',
+        OPENAI_API_KEY: 'test-key', OPENAI_BASE_URL: `http://127.0.0.1:${model.address().port}/sensitive-path/v1`,
+        OPENAI_MODEL: 'gpt-4o', OPENAI_MAX_COMPLETION_TOKENS: '128',
+        FIREWALL_ENABLED: 'true', KILL_SWITCH: 'false', FIREWALL_ALLOWED_URLS: '127.0.0.1',
+        FIREWALL_EVIDENCE_LOG: evidenceLog, FIREWALL_APPROVAL_THRESHOLD_EUR: '0',
+        MAX_SINGLE_ACTION_EUR: '1', MAX_DAILY_BUDGET_EUR: '5',
+        ALLOW_GIT_PUSH: 'false', SLEEP_TIME_MS: '1000', API_STATUS_CHECK_INTERVAL_MS: '60000',
+    };
+    const child = spawn(process.execPath, ['src/server.cjs'], { cwd: process.cwd(), env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let logs = '';
+    child.stdout.on('data', chunk => { logs += chunk; });
+    child.stderr.on('data', chunk => { logs += chunk; });
+    t.after(async () => {
+        if (child.exitCode === null) child.kill('SIGTERM');
+        await new Promise(resolve => child.exitCode !== null ? resolve() : child.once('exit', resolve));
+        await new Promise((resolve, reject) => model.close(error => error ? reject(error) : resolve()));
+        await removeTemporaryRoot(root);
+    });
+    const base = `http://127.0.0.1:${dashboardPort}`;
+    await waitForHealth(`${base}/health`, child, () => logs);
+    const login = await fetch(`${base}/api/admin-dev/login`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'approval-admin', password: 'approval-test-password' }),
+    });
+    assert.equal(login.status, 200, logs);
+    const cookie = login.headers.get('set-cookie').split(';', 1)[0];
+    async function waitForPending() {
+        const deadline = Date.now() + 30_000;
+        while (Date.now() < deadline) {
+            const response = await fetch(`${base}/api/admin-dev/firewall/approvals`, { headers: { cookie } });
+            assert.equal(response.status, 200);
+            const { approvals } = await response.json();
+            const approval = approvals.find(item => item.agent_id === 'master-orchestrator');
+            if (approval) return approval;
+            await new Promise(resolve => setTimeout(resolve, 200));
+        }
+        throw new Error(`No pending approval.\n${logs}`);
+    }
+    async function submit(message) {
+        const response = await fetch(`${base}/api/kernel`, {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ action: 'submit_mission', mission: message }),
+        });
+        assert.equal(response.status, 201);
+        return (await response.json()).mission.id;
+    }
+    const firstMission = await submit('Erstelle einen lokalen Testentwurf.');
+    const first = await waitForPending();
+    assert.equal(first.action_type, 'openai.chat.completions');
+    assert.equal(first.target_url, `http://127.0.0.1:${model.address().port}`);
+    assert.equal(completions, 0);
+    const approve = await fetch(`${base}/api/admin-dev/firewall/approvals/${first.action_id}/approve`, { method: 'POST', headers: { cookie } });
+    assert.equal(approve.status, 200);
+    const deadline = Date.now() + 30_000;
+    let completed = false;
+    while (Date.now() < deadline) {
+        const missions = await (await fetch(`${base}/api/missions`)).json();
+        if (missions.missions.find(mission => mission.id === firstMission)?.status === 'completed') {
+            completed = true;
+            break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 200));
+    }
+    assert.ok(completed, logs);
+    assert.equal(completions, 1);
+    await submit('Erstelle einen zweiten lokalen Testentwurf.');
+    const second = await waitForPending();
+    assert.notEqual(second.action_id, first.action_id);
+    const reject = await fetch(`${base}/api/admin-dev/firewall/approvals/${second.action_id}/reject`, { method: 'POST', headers: { cookie } });
+    assert.equal(reject.status, 200);
+    await new Promise(resolve => setTimeout(resolve, 3000));
+    assert.equal(completions, 1);
+    const evidence = JSON.parse(execFileSync('python3', ['-m', 'firewall.policy_engine', 'export', 'json'], { env, encoding: 'utf8' }));
+    assert.ok(!JSON.stringify(evidence).includes('sensitive-path'));
+    assert.ok(evidence.some(entry => entry.action_id === first.action_id && entry.status === 'APPROVED'));
+    assert.ok(evidence.some(entry => entry.action_id === first.action_id && entry.phase === 'executed'));
+    assert.ok(evidence.some(entry => entry.action_id === second.action_id && entry.status === 'REJECTED'));
+    assert.ok(evidence.some(entry => entry.action_id === second.action_id && entry.status === 'BLOCKED'));
 });
 
 test('keeps the runner API healthy and paused when no model key is configured', async t => {

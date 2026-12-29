@@ -6,10 +6,13 @@ und API-Wiederherstellungsprüfungen. Andere Provider, Portalaktionen, lokale
 Modelle, Zahlungen und Social-Media-Aufrufe werden damit **nicht** überwacht.
 
 Vor einem Aufruf werden Aktion, Zielhost und geschätzte Maximalkosten geprüft
-und die Entscheidung protokolliert. Eine Ablehnung oder erforderliche Freigabe
-bricht den Aufruf ab. Es gibt derzeit keine Oberfläche oder Schnittstelle,
-über die eine solche Freigabe erteilt und der Auftrag fortgesetzt werden kann.
-Fehler der Firewall oder des Logs verhindern ebenfalls den Aufruf.
+und die Entscheidung protokolliert. Bei erforderlicher Freigabe wartet der
+Runner auf eine Entscheidung im geschützten Owner-Bereich `/admin-dev`.
+Genehmigung gilt einmalig für den gebundenen Lauf; Budget, Allowlist und
+Kill-Switch werden vor der Ausführung erneut geprüft. Ablehnung blockiert
+diesen Lauf dauerhaft. Fehler der Firewall oder des Logs verhindern den Aufruf.
+Offene Entscheidungen und Entscheidungen selbst werden aus verketteten
+Evidence-Einträgen abgeleitet; eine zweite Datei ist nicht erforderlich.
 
 ## Konfiguration
 
@@ -32,6 +35,30 @@ Der Agent-Runner setzt das Arbeitsverzeichnis des Firewall-Prozesses auf das
 Projektverzeichnis. Im regulären Container liegt das Standard-Log daher unter
 `/app/data/firewall/evidence_log.jsonl` auf dem vorhandenen Daten-Volume.
 Bei isolierten Testinstanzen muss ein eigener Logpfad verwendet werden.
+App und Runner benötigen denselben Evidence-Pfad und dieselbe Firewall-Konfiguration.
+
+## Freigaben
+
+Nach der zusätzlichen Admin-Anmeldung zeigt die Karte **Offene Freigaben /
+Firewall** die wartenden Läufe. Die geschützten Endpunkte sind:
+
+- `GET /api/admin-dev/firewall/approvals`
+- `POST /api/admin-dev/firewall/approvals/:id/approve`
+- `POST /api/admin-dev/firewall/approvals/:id/reject`
+
+In einer Installation hinter `/agenten-intern` steht dieses Präfix vor den
+Endpunkten. Die Admin-Sitzung und die vorhandenen Gateway- und CSRF-Schutzregeln
+bleiben erforderlich. Bereits entschiedene oder unbekannte Anfragen liefern
+HTTP 409. Es werden nur neue, fortsetzbare Freigabeanfragen angezeigt.
+Zum Schutz möglicher Zugangsdaten im URL-Pfad zeigen Log und Karte nur das
+Ziel-Origin; die vollständige Provider-URL ist an die Aktions-ID gebunden.
+
+Zum lokalen Test eine isolierte App und einen Runner mit demselben eigenen
+`FIREWALL_EVIDENCE_LOG` starten, das Testziel in `FIREWALL_ALLOWED_URLS`
+erlauben und `FIREWALL_APPROVAL_THRESHOLD_EUR=0` setzen. Eine Agent-Aufgabe
+absenden, die Karte aktualisieren und sie genehmigen oder ablehnen. Mit dem
+JSON-Export unten die Entscheidung und Hashkette kontrollieren. Für einen
+vollständigen Test keinen echten kostenpflichtigen Anbieter verwenden.
 
 ## Export und Prüfung
 

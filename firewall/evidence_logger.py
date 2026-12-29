@@ -87,7 +87,7 @@ def export_log(path: Path, format_name: str) -> str:
         fields = [
             "timestamp_utc", "agent_id", "action_type", "estimated_cost_eur",
             "status", "reason", "phase", "action_id", "target_url",
-            "previous_hash", "hash",
+            "actor", "previous_hash", "hash",
         ]
         writer = csv.DictWriter(output, fieldnames=fields, extrasaction="ignore")
         writer.writeheader()

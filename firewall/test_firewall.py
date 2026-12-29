@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from .evidence_logger import append_entry, locked_log, read_entries, verify_chain
-from .policy_engine import evaluate_and_log
+from .policy_engine import decide_approval, evaluate_and_log, list_pending
 
 
 class FirewallTests(unittest.TestCase):
@@ -60,6 +60,53 @@ class FirewallTests(unittest.TestCase):
             decision = evaluate_and_log(self.action)
         self.assertFalse(decision["allowed"])
         self.assertIn("kill switch", decision["reason"])
+
+    def test_approval_is_single_use_and_rechecks_kill_switch(self):
+        action = {**self.action, "estimated_cost_eur": 0.75, "resumable": True}
+        self.assertEqual(evaluate_and_log(action)["status"], "APPROVAL_REQUIRED")
+        self.assertEqual(len(list_pending()), 1)
+        self.assertEqual(decide_approval(action["action_id"], "APPROVED", "admin")["status"], "APPROVED")
+        self.assertEqual(list_pending(), [])
+        with patch.dict(os.environ, {"KILL_SWITCH": "true"}):
+            self.assertEqual(evaluate_and_log(action)["status"], "BLOCKED")
+        with patch.dict(os.environ, {"MAX_DAILY_BUDGET_EUR": "0"}):
+            self.assertEqual(evaluate_and_log(action)["status"], "BLOCKED")
+        self.assertEqual(evaluate_and_log(action)["status"], "ALLOWED")
+        self.assertEqual(evaluate_and_log(action)["status"], "BLOCKED")
+        with locked_log(self.log_path) as log:
+            self.assertTrue(verify_chain(read_entries(log)))
+
+    def test_rejection_remains_blocked_and_cannot_be_changed(self):
+        action = {**self.action, "estimated_cost_eur": 0.75, "resumable": True}
+        self.assertEqual(evaluate_and_log(action)["status"], "APPROVAL_REQUIRED")
+        self.assertEqual(decide_approval(action["action_id"], "REJECTED", "admin")["status"], "REJECTED")
+        self.assertEqual(evaluate_and_log(action)["status"], "BLOCKED")
+        with self.assertRaises(ValueError):
+            decide_approval(action["action_id"], "APPROVED", "admin")
+        with locked_log(self.log_path) as log:
+            self.assertTrue(verify_chain(read_entries(log)))
+
+    def test_approved_action_must_match_original_request(self):
+        action = {**self.action, "estimated_cost_eur": 0.75, "resumable": True}
+        evaluate_and_log(action)
+        decide_approval(action["action_id"], "APPROVED", "admin")
+        self.assertEqual(evaluate_and_log({**action, "estimated_cost_eur": 0.76})["status"], "BLOCKED")
+
+    def test_waiting_request_is_removed_if_kill_switch_blocks_it(self):
+        action = {**self.action, "estimated_cost_eur": 0.75, "resumable": True}
+        evaluate_and_log(action)
+        with patch.dict(os.environ, {"KILL_SWITCH": "true"}):
+            self.assertEqual(evaluate_and_log(action)["status"], "BLOCKED")
+        self.assertEqual(list_pending(), [])
+        with self.assertRaises(ValueError):
+            decide_approval(action["action_id"], "APPROVED", "admin")
+
+    def test_pending_action_does_not_bypass_approval_when_threshold_changes(self):
+        action = {**self.action, "estimated_cost_eur": 0.75, "resumable": True}
+        self.assertEqual(evaluate_and_log(action)["status"], "APPROVAL_REQUIRED")
+        with patch.dict(os.environ, {"FIREWALL_APPROVAL_THRESHOLD_EUR": "1"}):
+            self.assertEqual(evaluate_and_log(action)["status"], "APPROVAL_REQUIRED")
+        self.assertEqual(len(list_pending()), 1)
 
     def test_evidence_hash_chain_links_entries(self):
         with locked_log(self.log_path) as log:
