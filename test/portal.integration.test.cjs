@@ -232,8 +232,12 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(legal.status, 200);
         const privacyText = await legal.text();
         assert.match(privacyText, /Datenschutzerklärung/);
+        assert.match(privacyText, /h1\{overflow-wrap:anywhere\}/);
         assert.match(privacyText, /Social-Media- und TikTok-Verknüpfung/);
         assert.match(privacyText, /Art\. 6 Abs\. 1 lit\. b DSGVO/);
+        const opportunitiesAccessibilityPage = await fetch(`${baseUrl}/opportunities`);
+        assert.equal(opportunitiesAccessibilityPage.status, 200);
+        assert.match(await opportunitiesAccessibilityPage.text(), /name="website" aria-label="Website – leer lassen" aria-hidden="true"/);
         for (const route of ['/datenschutz', '/legal/privacy', '/privacy-policy', '/impressum', '/legal/imprint', '/agb', '/nutzungsbedingungen', '/legal/terms', '/terms-of-service']) {
             assert.equal((await fetch(`${baseUrl}${route}`)).status, 200, route);
         }
