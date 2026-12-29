@@ -51,5 +51,8 @@ test('mutating root APIs have an application CSRF gate', async () => {
 
 test('production CI rebuilds the runner bundle from the deployed source', async () => {
     const workflow = await read('.github/workflows/ci.yml');
-    assert.match(workflow, /COPY --chown=node:node src \/app\/src\s+COPY --chown=node:node package\.json package-lock\.json \/app\/\s+RUN npm run build:agent\s+USER node/);
+    assert.match(workflow, /COPY --chown=node:node src \/app\/src\s+COPY --chown=node:node scripts \/app\/scripts\s+COPY --chown=node:node package\.json package-lock\.json \/app\/\s+RUN npm run build:agent\s+USER node/);
+    assert.match(workflow, /--force-recreate app portal portal-backup platform-backup/);
+    assert.match(workflow, /--profile offsite up -d --no-build --force-recreate portal-offsite-backup/);
+    assert.match(workflow, /node \/app\/scripts\/check-platform-backup\.cjs/);
 });
