@@ -28,7 +28,8 @@ test('production Compose and Caddy routes match the documented topology', async 
     assert.match(compose, /RCLONE_CONFIG_HETZNER_REGION: \$\{PORTAL_OFFSITE_REGION:-hel1\}/);
     assert.match(caddy, /handle \/agenten-intern\/admin-dev\*/);
     assert.match(caddy, /handle \/agenten-intern\/api\/admin-dev\*/);
-    assert.match(caddy, /handle \/agenten-intern\/ \{\s*redir \/owner 308/);
+    assert.match(caddy, /@legacy_dashboard path \/agenten-intern \/agenten-intern\/\*/);
+    assert.match(caddy, /handle @legacy_dashboard \{\s*redir https:\/\/naturvitale\.tech\/owner 308/);
     assert.match(entrypoint, /caddy reload --config \/etc\/caddy\/Caddyfile/);
     const server = await read('src/server.cjs');
     assert.match(server, /async function reloadCaddyGateway/);

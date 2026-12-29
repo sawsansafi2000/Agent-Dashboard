@@ -23,14 +23,6 @@
         reverse_proxy app:3000
     }
 
-    handle /agenten-intern {
-        redir /owner 308
-    }
-
-    handle /agenten-intern/ {
-        redir /owner 308
-    }
-
     handle /agenten-intern/admin-dev* {
         basic_auth {
             {$DASHBOARD_USERNAME} {$CADDY_PASSWORD_HASH}
@@ -71,8 +63,9 @@
         }
     }
 
-    handle /agenten-intern/* {
-        redir /owner 308
+    @legacy_dashboard path /agenten-intern /agenten-intern/*
+    handle @legacy_dashboard {
+        redir https://naturvitale.tech/owner 308
     }
 
     handle /api/* {
