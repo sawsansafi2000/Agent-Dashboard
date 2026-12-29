@@ -90,12 +90,27 @@ jobs:
           COPY --chown=node:node firewall /app/firewall
           COPY --chown=node:node public /app/public
           COPY --chown=node:node src /app/src
+          COPY --chown=node:node scripts /app/scripts
           COPY --chown=node:node package.json package-lock.json /app/
           RUN npm run build:agent
           USER node
           DOCKERFILE
           docker compose --project-directory /opt/agent-dashboard --env-file "$env_file" \
-            -f "$deploy_compose" up -d --no-build --force-recreate app portal portal-backup
+            -f "$deploy_compose" up -d --no-build --force-recreate app portal portal-backup platform-backup
+          if grep -q '^PORTAL_OFFSITE_BUCKET=.' "$env_file" \
+            && grep -q '^PORTAL_OFFSITE_ACCESS_KEY_ID=.' "$env_file" \
+            && grep -q '^PORTAL_OFFSITE_SECRET_ACCESS_KEY=.' "$env_file"; then
+            docker compose --project-directory /opt/agent-dashboard --env-file "$env_file" \
+              -f "$deploy_compose" --profile offsite up -d --no-build --force-recreate portal-offsite-backup
+          fi
+          for attempt in $(seq 1 30); do
+            if docker exec nv-agenten-platform-backup-1 \
+              node /app/scripts/check-platform-backup.cjs >/dev/null 2>&1; then
+              break
+            fi
+            [ "$attempt" -lt 30 ] || exit 1
+            sleep 2
+          done
           for attempt in $(seq 1 12); do
             if curl --fail --silent https://naturvitale.tech/live >/dev/null \
               && curl --fail --silent https://naturvitale.tech/ready >/dev/null; then
