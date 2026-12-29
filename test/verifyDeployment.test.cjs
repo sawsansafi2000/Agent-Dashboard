@@ -32,14 +32,14 @@ async function startFixture(runnerAvailable) {
             response.writeHead(401).end();
             return;
         }
-        if (request.url === '/' || request.url === '/agenten-intern/' || request.url === '/agenten-intern/admin-dev') {
+        if (request.url === '/' || request.url === '/dashboard' || request.url === '/owner' || request.url === '/status') {
             response.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html>');
             return;
         }
         const body = request.url === '/live'
             ? { status: 'ok' }
             : request.url === '/ready'
-                ? { status: 'ready' }
+                ? { status: runnerAvailable ? 'ready' : 'degraded' }
                 : request.url === '/agenten-intern/health'
                     ? { status: runnerAvailable ? 'ok' : 'degraded', runnerAvailable }
                     : request.url === '/agenten-intern/api/missions'
@@ -69,7 +69,7 @@ test('deployment verifier authenticates and checks the live root app and runner'
         DASHBOARD_PASSWORD: 'correct horse',
     });
     assert.equal(result.code, 0, result.output);
-    assert.match(result.output, /OK \/agenten-intern\/api\/missions: HTTP 200/);
+    assert.match(result.output, /OK \/dashboard: HTTP 200/);
 });
 
 test('deployment verifier fails when the runner is disconnected', async t => {
@@ -83,6 +83,5 @@ test('deployment verifier fails when the runner is disconnected', async t => {
         DASHBOARD_PASSWORD: 'correct horse',
     });
     assert.equal(result.code, 1, result.output);
-    assert.match(result.output, /FEHLER \/agenten-intern\/health: HTTP 200/);
-    assert.match(result.output, /FEHLER \/agenten-intern\/api\/missions: HTTP 200/);
+    assert.match(result.output, /FEHLER \/ready: HTTP 200/);
 });

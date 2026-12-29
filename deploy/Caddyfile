@@ -24,11 +24,31 @@
     }
 
     handle /agenten-intern {
-        redir /agenten-intern/admin-dev 308
+        redir /owner 308
     }
 
     handle /agenten-intern/ {
-        redir /agenten-intern/admin-dev 308
+        redir /owner 308
+    }
+
+    handle /agenten-intern/admin-dev* {
+        basic_auth {
+            {$DASHBOARD_USERNAME} {$CADDY_PASSWORD_HASH}
+        }
+        reverse_proxy app:3000 {
+            header_up X-Dashboard-Proxy-Auth {$DASHBOARD_PROXY_TOKEN}
+            header_up X-Dashboard-Actor {http.auth.user.id}
+        }
+    }
+
+    handle /agenten-intern/api/admin-dev* {
+        basic_auth {
+            {$DASHBOARD_USERNAME} {$CADDY_PASSWORD_HASH}
+        }
+        reverse_proxy app:3000 {
+            header_up X-Dashboard-Proxy-Auth {$DASHBOARD_PROXY_TOKEN}
+            header_up X-Dashboard-Actor {http.auth.user.id}
+        }
     }
 
     handle /agenten-intern/api/email-readiness {
@@ -51,14 +71,8 @@
         }
     }
 
-    handle_path /agenten-intern/* {
-        basic_auth {
-            {$DASHBOARD_USERNAME} {$CADDY_PASSWORD_HASH}
-        }
-        reverse_proxy app:3000 {
-            header_up X-Dashboard-Proxy-Auth {$DASHBOARD_PROXY_TOKEN}
-            header_up X-Dashboard-Actor {http.auth.user.id}
-        }
+    handle /agenten-intern/* {
+        redir /owner 308
     }
 
     handle /api/* {

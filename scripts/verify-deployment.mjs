@@ -14,12 +14,11 @@ const checks = [
     { path: '/', kind: 'page' },
     { path: '/live', kind: 'liveness' },
     { path: '/ready', kind: 'readiness' },
-    { path: '/agenten-intern/', kind: 'page' },
-    { path: '/agenten-intern/admin-dev', kind: 'page' },
-    { path: '/agenten-intern/health', kind: 'health' },
-    { path: '/agenten-intern/api/products', kind: 'api' },
-    { path: '/agenten-intern/api/dashboard-stats', kind: 'api' },
-    { path: '/agenten-intern/api/missions', kind: 'missions' },
+    { path: '/dashboard', kind: 'page' },
+    { path: '/owner', kind: 'page' },
+    { path: '/status', kind: 'page' },
+    { path: '/api/products', kind: 'api' },
+    { path: '/api/auth/me', kind: 'auth' },
 ];
 
 if (!dashboardUsername || !dashboardPassword) {

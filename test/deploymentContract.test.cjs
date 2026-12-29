@@ -26,8 +26,9 @@ test('production Compose and Caddy routes match the documented topology', async 
     assert.match(compose, /\/backups\/portal-\*\.sqlite\.enc \/backups\/platform-\*\.tgz\.enc/);
     assert.match(compose, /RCLONE_CONFIG_HETZNER_ENDPOINT: \$\{PORTAL_OFFSITE_ENDPOINT:-https:\/\/hel1\.your-objectstorage\.com\}/);
     assert.match(compose, /RCLONE_CONFIG_HETZNER_REGION: \$\{PORTAL_OFFSITE_REGION:-hel1\}/);
-    assert.match(caddy, /handle_path \/agenten-intern\/\*/);
-    assert.match(caddy, /handle \/agenten-intern\/ \{\s*redir \/agenten-intern\/admin-dev 308/);
+    assert.match(caddy, /handle \/agenten-intern\/admin-dev\*/);
+    assert.match(caddy, /handle \/agenten-intern\/api\/admin-dev\*/);
+    assert.match(caddy, /handle \/agenten-intern\/ \{\s*redir \/owner 308/);
     assert.match(entrypoint, /caddy reload --config \/etc\/caddy\/Caddyfile/);
     const server = await read('src/server.cjs');
     assert.match(server, /async function reloadCaddyGateway/);

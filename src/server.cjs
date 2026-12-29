@@ -430,6 +430,13 @@ function requireAdminDev(req, res, next) {
 }
 
 app.use((req, res, next) => {
+    if (req.path === '/agenten-intern' || req.path.startsWith('/agenten-intern/')) {
+        req.url = req.url.slice('/agenten-intern'.length) || '/';
+    }
+    next();
+});
+
+app.use((req, res, next) => {
     req.dashboardAuthenticated = false;
     if (!APP_BASIC_AUTH || req.path === '/health') return next();
 
