@@ -24,6 +24,8 @@ test('production Compose and Caddy routes match the documented topology', async 
     assert.match(compose, /CADDY_DATA_DIRECTORY: \/caddy-data\/caddy/);
     assert.match(compose, /platform-backup:[\s\S]*?user: root[\s\S]*?cap_add: \["DAC_OVERRIDE", "DAC_READ_SEARCH"\]/);
     assert.match(compose, /\/backups\/portal-\*\.sqlite\.enc \/backups\/platform-\*\.tgz\.enc/);
+    assert.match(compose, /\[ ! -r "\$\$backup" \]/);
+    assert.match(compose, /rclone copyto \/tmp\/offsite-health "hetzner:\$\$\{PORTAL_OFFSITE_BUCKET\}\/health\/offsite-backup"/);
     assert.match(compose, /RCLONE_CONFIG_HETZNER_ENDPOINT: \$\{PORTAL_OFFSITE_ENDPOINT:-https:\/\/hel1\.your-objectstorage\.com\}/);
     assert.match(compose, /RCLONE_CONFIG_HETZNER_REGION: \$\{PORTAL_OFFSITE_REGION:-hel1\}/);
     assert.match(caddy, /handle \/agenten-intern\/admin-dev\*/);
