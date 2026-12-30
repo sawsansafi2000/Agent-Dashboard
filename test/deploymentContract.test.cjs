@@ -46,6 +46,8 @@ test('production Compose and Caddy routes match the documented topology', async 
     assert.match(example, /^RUNPOD_VIDEO_ENDPOINT_ID=$/m);
     assert.match(compose, /api\.openai\.com/);
     assert.match(compose, /api\.runpod\.ai/);
+    assert.match(compose, /piper-tts:/);
+    assert.match(compose, /PIPER_TTS_TOKEN/);
 });
 
 test('mutating root APIs have an application CSRF gate', async () => {
@@ -58,7 +60,9 @@ test('mutating root APIs have an application CSRF gate', async () => {
 test('production CI rebuilds the runner bundle from the deployed source', async () => {
     const workflow = await read('.github/workflows/ci.yml');
     assert.match(workflow, /COPY --chown=node:node src \/app\/src\s+COPY --chown=node:node scripts \/app\/scripts\s+COPY --chown=node:node package\.json package-lock\.json \/app\/\s+RUN npm run build:agent\s+USER node/);
-    assert.match(workflow, /--force-recreate app portal portal-backup platform-backup/);
+    assert.match(workflow, /--force-recreate piper-tts app portal portal-backup platform-backup/);
+    assert.match(workflow, /PiperTTS\.Dockerfile/);
+    assert.match(workflow, /data\[:4\]==b'RIFF'/);
     assert.match(workflow, /--profile offsite up -d --no-build --force-recreate portal-offsite-backup/);
     assert.match(workflow, /node \/app\/scripts\/check-platform-backup\.cjs/);
     assert.match(workflow, /naturvitale\.tech\/ready[\s\S]*?docker builder prune --all --force[\s\S]*?docker image prune --all --force/);

@@ -78,7 +78,7 @@ function systemReadiness(env = process.env) {
                 ...statusFor([
                     { key: 'RUNPOD_API_KEY', configured: configured('RUNPOD_API_KEY') },
                     { key: 'RUNPOD_VIDEO_ENDPOINT_ID', configured: configured('RUNPOD_VIDEO_ENDPOINT_ID', value => /^[A-Za-z0-9._:-]{1,128}$/.test(value)) },
-                    { key: 'VIDEO_TTS_ENABLED + OPENAI_API_KEY', configured: String(process.env.VIDEO_TTS_ENABLED || 'false').toLowerCase() === 'true' && configured('OPENAI_API_KEY') },
+                    { key: 'VIDEO_TTS_PROVIDER', configured: String(process.env.VIDEO_TTS_PROVIDER || 'piper').toLowerCase() === 'piper' || configured('OPENAI_API_KEY') },
                 ]),
             },
             {
