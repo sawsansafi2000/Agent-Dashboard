@@ -48,6 +48,7 @@ test('production Compose and Caddy routes match the documented topology', async 
     assert.match(compose, /api\.runpod\.ai/);
     assert.match(compose, /piper-tts:/);
     assert.match(compose, /PIPER_TTS_TOKEN/);
+    assert.match(compose, /NO_PROXY: 127\.0\.0\.1,localhost,piper-tts/);
 });
 
 test('mutating root APIs have an application CSRF gate', async () => {

@@ -94,7 +94,7 @@ services:
       PORTAL_EGRESS_PROXY_URL: http://portal-egress-proxy:3128
       HTTPS_PROXY: http://portal-egress-proxy:3128
       HTTP_PROXY: http://portal-egress-proxy:3128
-      NO_PROXY: 127.0.0.1,localhost
+      NO_PROXY: 127.0.0.1,localhost,piper-tts
       NODE_OPTIONS: --use-env-proxy
     depends_on:
       portal-egress-proxy:
