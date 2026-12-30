@@ -72,6 +72,16 @@ function systemReadiness(env = process.env) {
                 ]),
             },
             {
+                id: 'video-generation',
+                title: 'KI-Video in 1080p',
+                automation: 'Runpod ComfyUI/FLUX skaliert auf null; Stimme wird erst nach ausdrücklicher TTS-Freigabe aktiviert.',
+                ...statusFor([
+                    { key: 'RUNPOD_API_KEY', configured: configured('RUNPOD_API_KEY') },
+                    { key: 'RUNPOD_VIDEO_ENDPOINT_ID', configured: configured('RUNPOD_VIDEO_ENDPOINT_ID', value => /^[A-Za-z0-9._:-]{1,128}$/.test(value)) },
+                    { key: 'VIDEO_TTS_ENABLED + OPENAI_API_KEY', configured: String(process.env.VIDEO_TTS_ENABLED || 'false').toLowerCase() === 'true' && configured('OPENAI_API_KEY') },
+                ]),
+            },
+            {
                 id: 'admin-dev',
                 title: 'Admin-Entwicklungsbereich',
                 automation: 'Login, Editor, Pfadgrenzen, Audit und freigegebene Validierungen implementiert.',

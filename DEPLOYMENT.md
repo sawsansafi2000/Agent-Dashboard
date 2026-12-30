@@ -158,6 +158,28 @@ Registriere `https://<deine-domain>/api/portal/stripe-webhook` im Stripe-Dashboa
 
 Die signaturgeprüfte Portal-Webhook-Route speichert Events idempotent und aktualisiert Bestellung, Rechnung, Abo und Zugangsberechtigung transaktional. Zahlungsausfall, Kündigung oder Refund widerrufen den Zugang; ein später erfolgreich bezahltes Abo kann wieder aktiviert werden. Der Checkout-Erfolgsredirect allein erteilt keinen Zugriff.
 
+### On-Demand-KI-Video mit Runpod
+
+Die Qualitätsstufe `cinematic` rendert 1024×1792 FLUX-Szenen auf Runpod und finalisiert die Folge lokal als 1080×1920-H.264-Video. Der Worker skaliert auf null, darf höchstens ein Worker verwenden und stoppt nach fünf Sekunden Leerlauf. Für den offiziellen ComfyUI-Worker 5.11.0 wird ein Runpod-API-Key benötigt, der ausschließlich für den erstellten Endpoint freigegeben ist.
+
+```dotenv
+RUNPOD_API_KEY=<endpoint-scoped-runpod-key>
+RUNPOD_VIDEO_ENDPOINT_ID=<endpoint-id>
+RUNPOD_API_BASE_URL=https://api.runpod.ai/v2
+RUNPOD_VIDEO_TIMEOUT_MS=720000
+RUNPOD_VIDEO_JOB_TIMEOUT_MS=600000
+RUNPOD_VIDEO_SEED=31337
+VIDEO_TTS_ENABLED=false
+VIDEO_TTS_MODEL=gpt-4o-mini-tts
+VIDEO_TTS_VOICE=alloy
+```
+
+Der Endpunkt muss auf dem Runpod-Hub-Worker `runpod-workers/worker-comfyui` 5.11.0 mit FLUX.1-dev-fp8 laufen. Im Endpoint-Editor bleiben `Max workers=1`, `Active workers=0`, `GPU count=1` und `Idle timeout=5` verbindlich. Für geringe Kosten können 16-GB- und 24-GB-GPUs ohne PRO-Klasse ausgewählt werden. Ein 1024×1792-Abnahmerender auf dem produktiven Endpoint wurde am 30. Dezember 2026 mit etwa 53 Sekunden GPU-Ausführung erfolgreich geprüft.
+
+`RUNPOD_API_KEY` und `RUNPOD_VIDEO_ENDPOINT_ID` gehören ausschließlich in die root-lesbare Server-`.env`. Sie dürfen weder committed noch im Dashboard angezeigt werden. Der Client sendet asynchron einen Job, begrenzt Payload, Laufzeit und Polling, redigiert Fehlermeldungen und speichert nur das Bildmaterial temporär; die fertigen Medien bleiben im bestehenden Portal-Medienvolume.
+
+Die natürliche Stimme wird erst mit `VIDEO_TTS_ENABLED=true` aktiviert. Vorher bleibt `cinematic` mit einem klaren 503-Fehler blockiert statt unbemerkt auf die einfache lokale Sprache zu wechseln. Vor Live-Freigabe müssen beim konfigurierten TTS-Anbieter ausreichende Credits und eine kurze tatsächliche Sprachausgabe geprüft werden. Ohne TTS-Aktivierung funktionieren lokale `draft`, `standard` und `high` weiterhin unverändert.
+
 ### Limits, Datenschutz und Fehlerübersicht
 
 Die persistenten DB-Limits sind konfigurierbar: `PORTAL_API_RATE_LIMIT` (Standard 240 API-Anfragen pro IP und 15 Minuten), `PORTAL_LLM_RATE_LIMIT` (Standard 8 Generierungsanfragen je Nutzer und 15 Minuten; IP-Limit ist dreifach), Loginversuche werden zusätzlich je gehashter E-Mail begrenzt. Lokale Vorlagen reservieren und verbrauchen keine Modell-Tokens; bestehende Nutzungsdaten und Limits bleiben für historische API-Antworten erhalten. Schreibvorgänge werden innerhalb der einzelnen Portal-Instanz serialisiert; für mehrere Instanzen ist ein anderes abgestimmtes Datenbank-/Limiter-Konzept erforderlich.

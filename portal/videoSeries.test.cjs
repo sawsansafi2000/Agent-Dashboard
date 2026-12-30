@@ -5,6 +5,27 @@ const test = require('node:test');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { planSeries, wrapText, resolveQualityPreset, QUALITY_PRESETS, parseFfmpegProbe, normalizeFfprobeResult, validateProbe, renderEpisode } = require('./videoSeries.cjs');
+const voiceRenderer = require('./voiceRenderer.cjs');
+const { execFile } = require('node:child_process');
+
+function testWav(seconds = 1) {
+    const sampleRate = 8000;
+    const dataBytes = sampleRate * 2 * seconds;
+    const wav = Buffer.alloc(44 + dataBytes);
+    wav.write('RIFF', 0);
+    wav.writeUInt32LE(36 + dataBytes, 4);
+    wav.write('WAVEfmt ', 8);
+    wav.writeUInt32LE(16, 16);
+    wav.writeUInt16LE(1, 20);
+    wav.writeUInt16LE(1, 22);
+    wav.writeUInt32LE(sampleRate, 24);
+    wav.writeUInt32LE(sampleRate * 2, 28);
+    wav.writeUInt16LE(2, 32);
+    wav.writeUInt16LE(16, 34);
+    wav.write('data', 36);
+    wav.writeUInt32LE(dataBytes, 40);
+    return wav;
+}
 
 test('video series plan creates bounded one-minute episodes', () => {
     const episodes = planSeries('KI-Automatisierung für kleine Teams', 3);
@@ -29,6 +50,8 @@ test('video series plan validates topic and limits count', () => {
 test('video quality presets, FFmpeg probe normalization and QA are explicit', () => {
     assert.equal(resolveQualityPreset('draft'), QUALITY_PRESETS.draft);
     assert.equal(resolveQualityPreset('high').crf, 20);
+    assert.equal(resolveQualityPreset('cinematic').width, 1080);
+    assert.equal(resolveQualityPreset('cinematic').height, 1920);
     assert.throws(() => resolveQualityPreset('cinema-8k'), /Videoqualität/);
     const parsed = parseFfmpegProbe('Duration: 00:01:02.50, start: 0.0\nStream #0:0: Video: h264, yuv420p, 720x1280\nStream #0:1: Audio: aac, 44100 Hz');
     assert.equal(parsed.durationSeconds, 62.5);
@@ -78,6 +101,36 @@ test('failed renders retry and remove incomplete media while preserving failure 
         assert.equal(manifest.status, 'failed');
         assert.equal(manifest.attempts.length, 2);
         assert.deepEqual(manifest.attempts.map(attempt => attempt.status), ['failed', 'failed']);
+    } finally {
+        await fs.rm(directory, { recursive: true, force: true });
+    }
+});
+
+test('cinematic render uses generated scene assets and 1080p FFmpeg output', async t => {
+    const directory = await fs.mkdtemp(path.join(__dirname, '.video-series-cinematic-test-'));
+    const outputPath = path.join(directory, 'cinematic.mp4');
+    const originalSynthesize = voiceRenderer.synthesize;
+    const ffmpegPath = require('ffmpeg-static');
+    voiceRenderer.synthesize = async () => testWav();
+    t.after(() => { voiceRenderer.synthesize = originalSynthesize; });
+    try {
+        const rendered = await renderEpisode({
+            episode: 1,
+            title: 'Cinematic Pipeline',
+            hook: 'Ein hochwertiges Bild.',
+            seriesBible: null,
+            scenes: [{ duration: 1, action: 'establishing', narration: 'Ein hochwertiger Test.', visual: 'cinematic', subtitle: 'Ein hochwertiger Test.' }],
+        }, outputPath, {
+            qualityPreset: 'cinematic',
+            maxRetries: 1,
+            sceneGenerator: async (_scene, _episode, _index, destination) => new Promise((resolve, reject) => {
+                execFile(ffmpegPath, ['-y', '-f', 'lavfi', '-i', 'color=c=0x183b2d:s=1024x1792', '-frames:v', '1', destination], error => error ? reject(error) : resolve());
+            }),
+        });
+        assert.equal(rendered.renderingMode, 'generative-scene-pipeline');
+        assert.equal(rendered.qa.width, 1080);
+        assert.equal(rendered.qa.height, 1920);
+        assert.equal(rendered.qa.hasAudio, true);
     } finally {
         await fs.rm(directory, { recursive: true, force: true });
     }
