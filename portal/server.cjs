@@ -8487,7 +8487,7 @@ app.get('/api/studio/local-gpu', requireUser, async (_req, res) => {
 });
 
 app.get('/api/studio/video-gpu', requireUser, async (_req, res) => {
-    res.json(await runpodVideoWorker.health());
+    res.json({ video: await runpodVideoWorker.health(), voice: voiceRenderer.config() });
 });
 
 app.post('/api/studio/local-gpu/render', requireUser, async (req, res, next) => {

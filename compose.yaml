@@ -71,10 +71,12 @@ services:
       RUNPOD_VIDEO_SEED: ${RUNPOD_VIDEO_SEED:-31337}
       RUNPOD_COMFYUI_WORKFLOW_PATH: ${RUNPOD_COMFYUI_WORKFLOW_PATH:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      VIDEO_TTS_ENABLED: ${VIDEO_TTS_ENABLED:-false}
+      VIDEO_TTS_ENABLED: ${VIDEO_TTS_ENABLED:-true}
+      VIDEO_TTS_PROVIDER: ${VIDEO_TTS_PROVIDER:-piper}
+      VIDEO_TTS_ENDPOINT: ${VIDEO_TTS_ENDPOINT:-http://piper-tts:5100/synthesize}
+      PIPER_TTS_TOKEN: ${INTERNAL_AGENT_API_TOKEN:-}
       VIDEO_TTS_MODEL: ${VIDEO_TTS_MODEL:-gpt-4o-mini-tts}
       VIDEO_TTS_VOICE: ${VIDEO_TTS_VOICE:-alloy}
-      VIDEO_TTS_ENDPOINT: ${VIDEO_TTS_ENDPOINT:-https://api.openai.com/v1/audio/speech}
       SOCIAL_PUBLISHING_ENABLED: ${SOCIAL_PUBLISHING_ENABLED:-true}
       INTERNAL_AGENT_API_TOKEN: ${INTERNAL_AGENT_API_TOKEN:-}
       SOCIAL_OAUTH_REDIRECT_BASE_URL: ${SOCIAL_OAUTH_REDIRECT_BASE_URL:-https://${DOMAIN:-naturvitale.tech}}
@@ -96,6 +98,8 @@ services:
       NODE_OPTIONS: --use-env-proxy
     depends_on:
       portal-egress-proxy:
+        condition: service_healthy
+      piper-tts:
         condition: service_healthy
     networks:
       - portal-internal
@@ -139,6 +143,31 @@ services:
       options:
         max-size: 5m
         max-file: "3"
+
+  piper-tts:
+    build:
+      context: .
+      dockerfile: deploy/PiperTTS.Dockerfile
+    image: nv-piper-tts:latest
+    restart: unless-stopped
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m
+    mem_limit: 512m
+    pids_limit: 80
+    environment:
+      PIPER_TTS_TOKEN: ${INTERNAL_AGENT_API_TOKEN:?INTERNAL_AGENT_API_TOKEN must be set}
+    networks:
+      - portal-internal
+    expose:
+      - "5100"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; r=urllib.request.urlopen('http://127.0.0.1:5100/health', timeout=5); assert r.status == 200"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
 
   coding-sandbox-image:
     profiles: ["coding"]

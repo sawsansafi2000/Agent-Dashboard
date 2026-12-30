@@ -39,9 +39,29 @@ jobs:
           CADDY_PASSWORD_HASH: $2y$05$validation.placeholder.hash
           DASHBOARD_USERNAME: validation
           PORTAL_BACKUP_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          INTERNAL_AGENT_API_TOKEN: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
         run: |
           touch .env
           docker compose config --quiet
+      - name: Build and verify local Piper TTS
+        env:
+          PIPER_TTS_TOKEN: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+        run: |
+          image="nv-piper-tts:pr-${GITHUB_RUN_ID}"
+          container="nv-piper-tts-pr-${GITHUB_RUN_ID}"
+          trap 'docker rm -f "$container" >/dev/null 2>&1 || true; docker image rm -f "$image" >/dev/null 2>&1 || true' EXIT
+          docker build -f deploy/PiperTTS.Dockerfile -t "$image" .
+          docker run -d --name "$container" --env PIPER_TTS_TOKEN \
+            --cap-drop ALL --read-only --tmpfs /tmp:rw,noexec,nosuid,size=128m "$image" >/dev/null
+          for attempt in $(seq 1 30); do
+            if docker exec "$container" python -c "import urllib.request; assert urllib.request.urlopen('http://127.0.0.1:5100/health', timeout=2).status == 200" >/dev/null 2>&1; then
+              break
+            fi
+            [ "$attempt" -lt 30 ] || exit 1
+            sleep 1
+          done
+          docker exec "$container" python -c \
+            "import json,urllib.request; req=urllib.request.Request('http://127.0.0.1:5100/synthesize',data=json.dumps({'text':'Natuerliche deutsche Sprachprobe fuer die Produktionspipeline.'}).encode(),headers={'Content-Type':'application/json','Authorization':'Bearer '+__import__('os').environ['PIPER_TTS_TOKEN']}); data=urllib.request.urlopen(req,timeout=120).read(); assert len(data)>1000 and data[:4]==b'RIFF' and data[8:12]==b'WAVE'; print('Piper TTS WAV bytes:',len(data))"
 
   deploy-production:
     name: production
@@ -95,8 +115,10 @@ jobs:
           RUN npm run build:agent
           USER node
           DOCKERFILE
+          docker build -f /opt/agent-dashboard/deploy/PiperTTS.Dockerfile \
+            -t nv-piper-tts:latest /opt/agent-dashboard
           docker compose --project-directory /opt/agent-dashboard --env-file "$env_file" \
-            -f "$deploy_compose" up -d --no-build --force-recreate app portal portal-backup platform-backup
+            -f "$deploy_compose" up -d --no-build --force-recreate piper-tts app portal portal-backup platform-backup
           if grep -q '^PORTAL_OFFSITE_BUCKET=.' "$env_file" \
             && grep -q '^PORTAL_OFFSITE_ACCESS_KEY_ID=.' "$env_file" \
             && grep -q '^PORTAL_OFFSITE_SECRET_ACCESS_KEY=.' "$env_file"; then
