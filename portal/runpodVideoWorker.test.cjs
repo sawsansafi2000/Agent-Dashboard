@@ -14,17 +14,17 @@ test('Runpod worker configuration, workflow materialization, and scene prompts a
         '__WIDTH__': 1080,
         '__SEED__': 42,
     });
-
-    test('default Runpod workflow targets the deployed FLUX worker model', async () => {
-        const workflow = await loadWorkflow(path.join(__dirname, 'video-workflows', 'flux-portrait.json'));
-        assert.equal(workflow['30'].inputs.ckpt_name, 'flux1-dev-fp8.safetensors');
-        assert.equal(workflow['31'].class_type, 'KSampler');
-        assert.equal(workflow['35'].class_type, 'FluxGuidance');
-    });
     assert.deepEqual(workflow, { text: 'cinematic product shot', width: 1080, seed: 42 });
     const prompt = scenePrompt({ visual: 'garden', narration: 'Eine ruhige Szene.' }, { title: 'Test' });
     assert.match(prompt, /no watermark/);
     assert.match(prompt, /9:16/);
+});
+
+test('default Runpod workflow targets the deployed FLUX worker model', async () => {
+    const workflow = await loadWorkflow(path.join(__dirname, 'video-workflows', 'flux-portrait.json'));
+    assert.equal(workflow['30'].inputs.ckpt_name, 'flux1-dev-fp8.safetensors');
+    assert.equal(workflow['31'].class_type, 'KSampler');
+    assert.equal(workflow['35'].class_type, 'FluxGuidance');
 });
 
 test('Runpod worker submits once and polls an asynchronous job', async t => {
