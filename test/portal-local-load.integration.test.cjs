@@ -69,6 +69,11 @@ test('100 parallel local portal generations never contact the configured model e
             OPENAI_BASE_URL: `http://127.0.0.1:${model.address().port}/v1`,
             PORTAL_MARKET_DATA_URL: '',
             PORTAL_TAX_PROFILES_JSON: '[]',
+            STRIPE_PRODUCT_CATALOG: JSON.stringify([{
+                id: 'premium',
+                name: 'Premium-Zugang',
+                unitAmountCents: 9900,
+            }]),
         },
         stdio: ['ignore', 'pipe', 'pipe'],
     });

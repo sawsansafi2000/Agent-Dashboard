@@ -7,8 +7,8 @@ const test = require('node:test');
 async function read(path) { return fs.readFile(path, 'utf8'); }
 
 test('production Compose and Caddy routes match the documented topology', async () => {
-    const [compose, caddy, dockerfile, example, entrypoint] = await Promise.all([
-        read('compose.yaml'), read('deploy/Caddyfile'), read('Dockerfile'), read('.env.example'), read('deploy/docker-entrypoint.sh'),
+    const [compose, caddy, dockerfile, example, entrypoint, portalServer] = await Promise.all([
+        read('compose.yaml'), read('deploy/Caddyfile'), read('Dockerfile'), read('.env.example'), read('deploy/docker-entrypoint.sh'), read('portal/server.cjs'),
     ]);
     for (const service of ['portal:', 'portal-egress-proxy:', 'portal-backup:', 'platform-backup:', 'portal-offsite-backup:', 'llama-coder:', 'app:', 'caddy:']) {
         assert.match(compose, new RegExp(`^  ${service.replace(':', '\\:')}`, 'm'));
@@ -52,9 +52,15 @@ test('production Compose and Caddy routes match the documented topology', async 
     assert.match(compose, /PORTAL_STRIPE_CONNECT_ENABLED: \$\{PORTAL_STRIPE_CONNECT_ENABLED:-false\}/);
     assert.match(compose, /PORTAL_STRIPE_CONNECT_MODE: \$\{PORTAL_STRIPE_CONNECT_MODE:-disabled\}/);
     assert.match(compose, /SOCIAL_PUBLISHING_ENABLED: \$\{SOCIAL_PUBLISHING_ENABLED:-false\}/);
+    assert.match(compose, /PORTAL_FIREWALL_MAX_ACTION_EUR: \$\{PORTAL_FIREWALL_MAX_ACTION_EUR:-100\}/);
+    assert.match(compose, /PORTAL_FIREWALL_APPROVAL_THRESHOLD_EUR: \$\{PORTAL_FIREWALL_APPROVAL_THRESHOLD_EUR:-10\}/);
     assert.match(example, /^PORTAL_STRIPE_CONNECT_ENABLED=false$/m);
     assert.match(example, /^PORTAL_STRIPE_CONNECT_MODE=disabled$/m);
     assert.match(example, /^SOCIAL_PUBLISHING_ENABLED=false$/m);
+    assert.match(portalServer, /\/products\/agent-firewall/);
+    assert.match(portalServer, /\/products\/evidence-layer/);
+    assert.match(portalServer, /\/api\/v1\/firewall\/decisions/);
+    assert.match(portalServer, /\/api\/v1\/evidence\/records/);
 });
 
 test('mutating root APIs have an application CSRF gate', async () => {

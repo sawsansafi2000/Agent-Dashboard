@@ -97,7 +97,8 @@ const PORTAL_DEMAND_RESERVATION_MIGRATION_VERSION = 32;
 const PORTAL_STRIPE_CONNECT_MIGRATION_VERSION = 33;
 const PORTAL_FUNNEL_EVENTS_MIGRATION_VERSION = 34;
 const PORTAL_SOCIAL_RELIABILITY_MIGRATION_VERSION = 35;
-const PORTAL_BUSINESS_SCHEMA_VERSION = PORTAL_SOCIAL_RELIABILITY_MIGRATION_VERSION;
+const PORTAL_PRODUCT_SEPARATION_MIGRATION_VERSION = 36;
+const PORTAL_BUSINESS_SCHEMA_VERSION = PORTAL_PRODUCT_SEPARATION_MIGRATION_VERSION;
 const SOCIAL_PUBLISH_MAX_ATTEMPTS = Math.max(1, Number(process.env.SOCIAL_PUBLISH_MAX_ATTEMPTS || 4));
 const SOCIAL_PUBLISH_RETRY_BASE_MS = Math.max(1_000, Number(process.env.SOCIAL_PUBLISH_RETRY_BASE_MS || 30_000));
 const SOCIAL_PUBLISH_RETRY_MAX_MS = Math.max(SOCIAL_PUBLISH_RETRY_BASE_MS, Number(process.env.SOCIAL_PUBLISH_RETRY_MAX_MS || 15 * 60_000));
@@ -428,19 +429,75 @@ function rateLimit(scope, limit, windowMs, keyForRequest) {
 }
 
 async function monthlyTokenLimitForUser(userId) {
-    const entitlement = await get(
-        `SELECT product_id FROM portal_access_grants WHERE user_id = ? AND revoked_at IS NULL
-         UNION ALL
-         SELECT product_id FROM portal_entitlements WHERE user_id = ?
-           AND NOT EXISTS (
-               SELECT 1 FROM portal_access_grants
-               WHERE user_id = portal_entitlements.user_id
-                 AND product_id = portal_entitlements.product_id
-           )
-         LIMIT 1`,
+    return await userHasProductScope(userId, 'portal:workflow')
+        ? premiumMonthlyTokenLimit
+        : monthlyTokenLimit;
+}
+
+async function activeProductRowsForUser(userId) {
+    return all(
+        `SELECT product_id AS productId FROM portal_access_grants WHERE user_id = ? AND revoked_at IS NULL
+         UNION
+         SELECT product_id AS productId FROM portal_entitlements
+         WHERE user_id = ? AND NOT EXISTS (
+             SELECT 1 FROM portal_access_grants
+             WHERE user_id = portal_entitlements.user_id
+               AND product_id = portal_entitlements.product_id
+         )`,
         userId, userId,
     );
-    return entitlement ? premiumMonthlyTokenLimit : monthlyTokenLimit;
+}
+
+async function activeCatalogProductsForUser(userId) {
+    const activeIds = new Set((await activeProductRowsForUser(userId)).map(row => row.productId));
+    return getStripeProducts().filter(product => activeIds.has(product.id));
+}
+
+async function userHasProductScope(userId, scope) {
+    const products = await activeCatalogProductsForUser(userId);
+    return products.some(product => product.scopes.includes(scope));
+}
+
+function requireProductScope(scope) {
+    return async (req, res, next) => {
+        try {
+            const products = await activeCatalogProductsForUser(req.portalUser.id);
+            const product = products.find(item => item.scopes.includes(scope));
+            if (!product) {
+                res.status(403).json({
+                    error: `Der API-Scope "${scope}" ist für dieses Konto nicht freigeschaltet.`,
+                    code: 'PRODUCT_SCOPE_REQUIRED',
+                    requiredScope: scope,
+                });
+                return;
+            }
+            req.productAuthorization = { product, scope };
+            next();
+        } catch (error) {
+            next(error);
+        }
+    };
+}
+
+async function recordProductUsage(userId, product, meter, quantity = 1, tx = null) {
+    if (!product || !product.usageMeters.includes(meter) || !Number.isSafeInteger(quantity) || quantity < 1) {
+        throw new Error('Ungültiger Produkt-Usage-Zähler.');
+    }
+    const monthKey = new Date().toISOString().slice(0, 7);
+    const productDomain = meter.startsWith('firewall.')
+        ? 'agent_firewall'
+        : meter.startsWith('evidence.') || meter.startsWith('dispute.')
+            ? 'evidence_layer'
+            : product.productDomain;
+    const execute = tx ? tx.run.bind(tx) : run;
+    await execute(
+        `INSERT INTO portal_product_usage(user_id, product_domain, meter_key, period_key, quantity, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id, product_domain, meter_key, period_key) DO UPDATE SET
+            quantity = portal_product_usage.quantity + excluded.quantity,
+            updated_at = excluded.updated_at`,
+        userId, productDomain, meter, monthKey, quantity, Date.now(),
+    );
 }
 
 function getPublicBaseUrl() {
@@ -4009,7 +4066,11 @@ async function processStripeEvent(event) {
             const recurring = Boolean(product?.recurringInterval);
             const expectedMode = recurring ? 'subscription' : 'payment';
             const amountValid = object.amount_total === product?.unitAmountCents;
-            if (!product || object.mode !== expectedMode || object.currency !== product.currency || !amountValid) {
+            const stripeIdsValid = !product?.stripePriceId || (
+                object.metadata?.stripeProductId === product.stripeProductId
+                && object.metadata?.stripePriceId === product.stripePriceId
+            );
+            if (!product || object.mode !== expectedMode || object.currency !== product.currency || !amountValid || !stripeIdsValid) {
                 throw new Error('Die bezahlte Sitzung stimmt nicht mit dem Produkt oder Betrag überein.');
             }
             const accountAssignmentValid = Number.isSafeInteger(userId) && userId > 0
@@ -4553,6 +4614,40 @@ app.get('/starter', async (req, res, next) => {
     } catch (error) { next(error); }
 });
 
+for (const route of [
+    ['/products/agent-firewall', 'agent-firewall.html'],
+    ['/products/evidence-layer', 'evidence-layer.html'],
+    ['/products/trust-suite', 'trust-suite.html'],
+]) {
+    const [url, file] = route;
+    app.get(url, (_req, res, next) => {
+        try {
+            res.set('Cache-Control', 'no-store');
+            res.sendFile(path.join(__dirname, 'products', file));
+        } catch (error) { next(error); }
+    });
+}
+
+for (const route of [
+    ['/docs/agent-firewall', 'agent-firewall.md', 'Agent-Firewall'],
+    ['/docs/evidence-layer', 'evidence-layer.md', 'Evidence & Dispute Layer'],
+    ['/docs/trust-suite', 'trust-suite.md', 'Trust Suite'],
+]) {
+    const [url, file, title] = route;
+    app.get(url, async (_req, res, next) => {
+        try {
+            const markdown = await fs.promises.readFile(path.join(__dirname, 'docs', file), 'utf8');
+            const html = markdown
+                .replaceAll('&', '&amp;')
+                .replaceAll('<', '&lt;')
+                .replaceAll('>', '&gt;');
+            res.set('Cache-Control', 'no-store').type('html').send(
+                `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} Docs</title><style>body{margin:0;background:#09130e;color:#eaf5ed;font:16px/1.7 system-ui,sans-serif}.wrap{max-width:900px;margin:auto;padding:30px 20px}pre{white-space:pre-wrap}a{color:#9ee8b5}h1,h2{line-height:1.2}</style></head><body><main class="wrap"><nav><a href="/products/agent-firewall">Produkte</a> · <a href="/">Portal</a></nav><pre>${html}</pre></main></body></html>`,
+            );
+        } catch (error) { next(error); }
+    });
+}
+
 app.get('/go/starter/cta', async (req, res, next) => {
     try {
         const context = campaignContext(req);
@@ -4568,7 +4663,11 @@ app.get('/robots.txt', (_req, res) => {
 });
 app.get('/sitemap.xml', (_req, res) => {
     const baseUrl = getPublicBaseUrl();
-    const paths = ['/', '/status', '/support', '/imprint', '/privacy', '/terms'];
+    const paths = [
+        '/', '/status', '/support', '/imprint', '/privacy', '/terms',
+        '/products/agent-firewall', '/products/evidence-layer', '/products/trust-suite',
+        '/docs/agent-firewall', '/docs/evidence-layer', '/docs/trust-suite',
+    ];
     const entries = paths.map(pathname => `<url><loc>${baseUrl}${pathname}</loc><changefreq>${pathname === '/' ? 'daily' : 'monthly'}</changefreq></url>`).join('');
     res.type('application/xml').send(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${entries}</urlset>`);
 });
@@ -7865,20 +7964,11 @@ app.delete('/api/workflows/:workflowId', requireUser, async (req, res, next) => 
 
 async function requirePremiumUser(req, res, next) {
     try {
-        const entitlement = await get(
-            `SELECT product_id FROM portal_access_grants WHERE user_id = ? AND revoked_at IS NULL
-             UNION ALL
-             SELECT product_id FROM portal_entitlements WHERE user_id = ?
-               AND NOT EXISTS (
-                   SELECT 1 FROM portal_access_grants
-                   WHERE user_id = portal_entitlements.user_id
-                     AND product_id = portal_entitlements.product_id
-               )
-             LIMIT 1`,
-            req.portalUser.id, req.portalUser.id,
-        );
-        if (!entitlement) {
-            res.status(403).json({ error: 'Der Workflow-Generator wird nach einem Premium-Kauf freigeschaltet.' });
+        if (!await userHasProductScope(req.portalUser.id, 'portal:workflow')) {
+            res.status(403).json({
+                error: 'Der Workflow-Generator benötigt den separaten Portal-Premium-Entitlement.',
+                code: 'PORTAL_PREMIUM_REQUIRED',
+            });
             return;
         }
         next();
@@ -7959,8 +8049,12 @@ app.get('/api/products', (_req, res, next) => {
         const configuration = getPortalStripeConfiguration();
         res.json({
             checkoutReady: configuration.checkoutReady,
-            products: configuration.products.map(({ id, name, description, unitAmountCents, currency, recurringInterval }) => ({
+            products: configuration.products.map(({
                 id, name, description, unitAmountCents, currency, recurringInterval,
+                productDomain, stripeProductId, stripePriceId, entitlements, scopes, usageMeters,
+            }) => ({
+                id, name, description, unitAmountCents, currency, recurringInterval,
+                productDomain, stripeProductId, stripePriceId, entitlements, scopes, usageMeters,
             })),
         });
     } catch (error) {
@@ -7992,10 +8086,26 @@ app.post('/api/create-checkout-session', requireUser, async (req, res, next) => 
         return;
     }
     try {
+        if (product.stripePriceId) {
+            const remotePrice = await stripe.prices.retrieve(product.stripePriceId);
+            const recurringIntervalMatches = remotePrice.recurring?.interval === product.recurringInterval;
+            const remoteProductId = stripeObjectId(remotePrice.product);
+            if (!remotePrice.active
+                || remoteProductId !== product.stripeProductId
+                || remotePrice.currency !== product.currency
+                || remotePrice.unit_amount !== product.unitAmountCents
+                || !recurringIntervalMatches) {
+                res.status(503).json({
+                    error: 'Die konfigurierte Stripe-Price-ID stimmt nicht mit Produkt, Betrag oder Abrechnungsintervall überein.',
+                    code: 'STRIPE_PRICE_CONFIGURATION_MISMATCH',
+                });
+                return;
+            }
+        }
         const session = await stripe.checkout.sessions.create({
             payment_method_types: ['card'],
             line_items: [{
-                price_data: {
+                ...(product.stripePriceId ? { price: product.stripePriceId } : { price_data: {
                     currency: product.currency,
                     product_data: {
                         name: product.name,
@@ -8003,7 +8113,7 @@ app.post('/api/create-checkout-session', requireUser, async (req, res, next) => 
                     },
                     unit_amount: product.unitAmountCents,
                     ...(product.recurringInterval ? { recurring: { interval: product.recurringInterval } } : {}),
-                },
+                } }),
                 quantity: 1,
             }],
             mode: product.recurringInterval ? 'subscription' : 'payment',
@@ -8011,9 +8121,21 @@ app.post('/api/create-checkout-session', requireUser, async (req, res, next) => 
             client_reference_id: String(req.portalUser.id),
             success_url: `${baseUrl}/dashboard?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
             cancel_url: `${baseUrl}/dashboard?checkout=cancelled`,
-            metadata: { productId: product.id, portalUserId: String(req.portalUser.id) },
+            metadata: {
+                productId: product.id,
+                portalUserId: String(req.portalUser.id),
+                ...(product.stripeProductId ? { stripeProductId: product.stripeProductId } : {}),
+                ...(product.stripePriceId ? { stripePriceId: product.stripePriceId } : {}),
+            },
             ...(product.recurringInterval ? {
-                subscription_data: { metadata: { productId: product.id, portalUserId: String(req.portalUser.id) } },
+                subscription_data: {
+                    metadata: {
+                        productId: product.id,
+                        portalUserId: String(req.portalUser.id),
+                        ...(product.stripeProductId ? { stripeProductId: product.stripeProductId } : {}),
+                        ...(product.stripePriceId ? { stripePriceId: product.stripePriceId } : {}),
+                    },
+                },
             } : {}),
         });
         if (!session.url) {
@@ -8061,9 +8183,272 @@ app.get('/api/billing/entitlements', requireUser, async (req, res, next) => {
                 productId: row.productId,
                 name: products.find(product => product.id === row.productId)?.name || row.productId,
                 activatedAt: row.activatedAt,
+                productDomain: products.find(product => product.id === row.productId)?.productDomain || 'unclassified',
+                entitlements: products.find(product => product.id === row.productId)?.entitlements || [],
+                scopes: products.find(product => product.id === row.productId)?.scopes || [],
             })),
-            premiumEnabled: rows.length > 0,
+            premiumEnabled: rows.some(row =>
+                products.find(product => product.id === row.productId)?.scopes.includes('portal:workflow')
+            ),
         });
+    } catch (error) {
+        next(error);
+    }
+});
+
+const PRODUCT_API_CONTRACTS = Object.freeze({
+    agent_firewall: {
+        apiVersion: '2026-01',
+        scopes: ['firewall:decide', 'firewall:history.read'],
+        webhookEvents: ['firewall.decision.allowed', 'firewall.decision.blocked', 'firewall.approval.required'],
+        exportFormats: ['json'],
+        usageMeters: ['firewall.decisions'],
+        externalEffects: false,
+    },
+    evidence_layer: {
+        apiVersion: '2026-01',
+        scopes: ['evidence:record.write', 'evidence:record.read', 'evidence:export', 'dispute:package.create'],
+        webhookEvents: ['evidence.record.created', 'dispute.package.created', 'evidence.chain.invalid'],
+        exportFormats: ['json', 'csv'],
+        usageMeters: ['evidence.records', 'evidence.exports', 'dispute.packages'],
+        externalEffects: false,
+    },
+});
+
+app.get('/api/product-contracts', (_req, res) => {
+    res.json({
+        contracts: PRODUCT_API_CONTRACTS,
+        bundle: {
+            id: 'trust_suite',
+            grants: ['agent_firewall', 'evidence_layer'],
+            note: 'Trust Suite ist ein separates optionales Bundle und ersetzt die Einzel-SKUs nicht.',
+        },
+    });
+});
+
+app.post('/api/v1/firewall/decisions', requireUser, requireProductScope('firewall:decide'), async (req, res, next) => {
+    try {
+        const actionType = String(req.body?.actionType || '').trim();
+        const targetUrl = String(req.body?.targetUrl || '').trim();
+        const estimatedCostEur = Number(req.body?.estimatedCostEur || 0);
+        const risk = String(req.body?.risk || 'medium').toLowerCase();
+        if (!/^[a-z][a-z0-9_.:-]{2,80}$/i.test(actionType)
+            || !Number.isFinite(estimatedCostEur) || estimatedCostEur < 0
+            || !['low', 'medium', 'high', 'critical'].includes(risk)) {
+            res.status(400).json({ error: 'Ungültige Firewall-Entscheidungsanfrage.' });
+            return;
+        }
+        let targetHost = '';
+        try {
+            const parsed = new URL(targetUrl);
+            if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.hash) throw new Error();
+            targetHost = parsed.hostname.toLowerCase();
+        } catch {
+            res.status(400).json({ error: 'targetUrl muss eine öffentliche HTTPS-URL ohne Zugangsdaten sein.' });
+            return;
+        }
+        const maxActionEur = Number(process.env.PORTAL_FIREWALL_MAX_ACTION_EUR || 100);
+        let outcome = 'allowed';
+        let reason = 'Policy-vorbereitet; keine externe Aktion wurde ausgeführt.';
+        if (estimatedCostEur > maxActionEur) {
+            outcome = 'blocked';
+            reason = 'Das konfigurierte Kostenlimit wurde überschritten.';
+        } else if (risk === 'critical' || estimatedCostEur > Number(process.env.PORTAL_FIREWALL_APPROVAL_THRESHOLD_EUR || 10)) {
+            outcome = 'approval_required';
+            reason = 'Menschliche Freigabe ist vor einer externen Ausführung erforderlich.';
+        }
+        const result = await transaction(async tx => {
+            const inserted = await tx.run(
+                `INSERT INTO portal_firewall_decisions(
+                user_id, action_type, target_host, estimated_cost_minor, risk, outcome, reason, created_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+                req.portalUser.id, actionType, targetHost, Math.round(estimatedCostEur * 100), risk, outcome, reason, Date.now(),
+            );
+            await recordProductUsage(
+                req.portalUser.id,
+                req.productAuthorization.product,
+                'firewall.decisions',
+                1,
+                tx,
+            );
+            return inserted;
+        });
+        res.status(201).json({
+            decision: { id: result.lastID, outcome, reason, risk, externalActionExecuted: false },
+            productDomain: 'agent_firewall',
+            webhookEvent: outcome === 'approval_required'
+                ? 'firewall.approval.required'
+                : `firewall.decision.${outcome}`,
+        });
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.get('/api/v1/firewall/decisions', requireUser, requireProductScope('firewall:history.read'), async (req, res, next) => {
+    try {
+        const decisions = await all(
+            `SELECT id, action_type AS actionType, target_host AS targetHost, estimated_cost_minor AS estimatedCostMinor,
+                    risk, outcome, reason, created_at AS createdAt
+             FROM portal_firewall_decisions WHERE user_id = ? ORDER BY id DESC LIMIT 100`,
+            req.portalUser.id,
+        );
+        res.json({ decisions, externalActionExecuted: false });
+    } catch (error) {
+        next(error);
+    }
+});
+
+async function verifyEvidenceChainForUser(userId) {
+    const records = await all(
+        `SELECT id, record_type AS recordType, summary, payload_json AS payloadJson,
+                previous_hash AS previousHash, record_hash AS recordHash, created_at AS createdAt
+         FROM portal_evidence_records WHERE user_id = ? ORDER BY id`,
+        userId,
+    );
+    let previousHash = '0'.repeat(64);
+    const valid = records.every(record => {
+        const canonical = JSON.stringify({
+            payload: JSON.parse(record.payloadJson),
+            createdAt: record.createdAt,
+            previousHash,
+            recordType: record.recordType,
+            summary: record.summary,
+            userId,
+        });
+        const expectedHash = crypto.createHash('sha256').update(canonical).digest('hex');
+        const currentValid = record.previousHash === previousHash && record.recordHash === expectedHash;
+        previousHash = record.recordHash;
+        return currentValid;
+    });
+    return { records, valid };
+}
+
+function evidenceCsvCell(value) {
+    const text = String(value ?? '');
+    const safeText = /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+    return `"${safeText.replaceAll('"', '""')}"`;
+}
+
+app.post('/api/v1/evidence/records', requireUser, requireProductScope('evidence:record.write'), async (req, res, next) => {
+    try {
+        const recordType = String(req.body?.recordType || '').trim();
+        const summary = String(req.body?.summary || '').trim();
+        const payload = req.body?.payload;
+        const payloadJson = JSON.stringify(payload ?? {});
+        if (!/^[a-z][a-z0-9_.:-]{2,60}$/i.test(recordType)
+            || !summary || summary.length > 500
+            || Buffer.byteLength(payloadJson) > 16_384) {
+            res.status(400).json({ error: 'Evidenztyp, Zusammenfassung oder Payload sind ungültig.' });
+            return;
+        }
+        const created = await transaction(async tx => {
+            const last = await tx.get(
+                'SELECT record_hash AS recordHash FROM portal_evidence_records WHERE user_id = ? ORDER BY id DESC LIMIT 1',
+                req.portalUser.id,
+            );
+            const previousHash = last?.recordHash || '0'.repeat(64);
+            const now = Date.now();
+            const canonical = JSON.stringify({
+                payload: payload ?? {},
+                createdAt: now,
+                previousHash,
+                recordType,
+                summary,
+                userId: req.portalUser.id,
+            });
+            const recordHash = crypto.createHash('sha256').update(canonical).digest('hex');
+            const inserted = await tx.run(
+                `INSERT INTO portal_evidence_records(
+                    user_id, record_type, summary, payload_json, previous_hash, record_hash, created_at
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+                req.portalUser.id, recordType, summary, payloadJson, previousHash, recordHash, now,
+            );
+            await recordProductUsage(
+                req.portalUser.id,
+                req.productAuthorization.product,
+                'evidence.records',
+                1,
+                tx,
+            );
+            return { id: inserted.lastID, previousHash, recordHash, createdAt: now };
+        });
+        res.status(201).json({
+            record: { ...created, recordType, summary },
+            webhookEvent: 'evidence.record.created',
+            externalActionExecuted: false,
+        });
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.get('/api/v1/evidence/records', requireUser, requireProductScope('evidence:record.read'), async (req, res, next) => {
+    try {
+        const { records, valid } = await verifyEvidenceChainForUser(req.portalUser.id);
+        res.json({ records, chainValid: valid, webhookEvent: valid ? null : 'evidence.chain.invalid' });
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.get('/api/v1/evidence/export', requireUser, requireProductScope('evidence:export'), async (req, res, next) => {
+    try {
+        const format = String(req.query?.format || 'json').toLowerCase();
+        if (!['json', 'csv'].includes(format)) return res.status(400).json({ error: 'Exportformat muss json oder csv sein.' });
+        const { records, valid } = await verifyEvidenceChainForUser(req.portalUser.id);
+        if (!valid) return res.status(409).json({ error: 'Die Evidenzkette ist ungültig; Export abgebrochen.' });
+        await recordProductUsage(req.portalUser.id, req.productAuthorization.product, 'evidence.exports');
+        if (format === 'csv') {
+            res.attachment('evidence-audit-export.csv').type('text/csv').send([
+                'id,recordType,summary,createdAt,previousHash,recordHash',
+                ...records.map(record => [
+                    evidenceCsvCell(record.id),
+                    evidenceCsvCell(record.recordType),
+                    evidenceCsvCell(record.summary),
+                    evidenceCsvCell(record.createdAt),
+                    evidenceCsvCell(record.previousHash),
+                    evidenceCsvCell(record.recordHash),
+                ].join(',')),
+            ].join('\n'));
+            return;
+        }
+        res.json({ contract: 'evidence.audit.export.v1', chainValid: true, records });
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.post('/api/v1/dispute/packages', requireUser, requireProductScope('dispute:package.create'), async (req, res, next) => {
+    try {
+        const { records, valid } = await verifyEvidenceChainForUser(req.portalUser.id);
+        if (!valid) return res.status(409).json({ error: 'Die Evidenzkette ist ungültig; Dispute-Paket wurde nicht erstellt.' });
+        await recordProductUsage(req.portalUser.id, req.productAuthorization.product, 'dispute.packages');
+        res.status(201).json({
+            package: {
+                contract: 'evidence.dispute-package.v1',
+                generatedAt: Date.now(),
+                chainValid: true,
+                recordCount: records.length,
+                records,
+            },
+            webhookEvent: 'dispute.package.created',
+            externalActionExecuted: false,
+        });
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.get('/api/billing/product-usage', requireUser, async (req, res, next) => {
+    try {
+        const periodKey = new Date().toISOString().slice(0, 7);
+        const usage = await all(
+            `SELECT product_domain AS productDomain, meter_key AS meterKey, quantity, period_key AS periodKey
+             FROM portal_product_usage WHERE user_id = ? AND period_key = ? ORDER BY product_domain, meter_key`,
+            req.portalUser.id, periodKey,
+        );
+        res.json({ periodKey, usage });
     } catch (error) {
         next(error);
     }
@@ -8344,11 +8729,7 @@ app.get('/api/code-agent/tasks', requireUser, async (req, res, next) => {
             'SELECT COUNT(*) AS count FROM portal_code_tasks WHERE user_id = ? AND created_at >= ?',
             req.portalUser.id, monthStart,
         );
-        const entitlement = await get(
-            `SELECT 1 FROM portal_access_grants WHERE user_id = ? AND revoked_at IS NULL
-             UNION ALL SELECT 1 FROM portal_entitlements WHERE user_id = ? LIMIT 1`,
-            req.portalUser.id, req.portalUser.id,
-        );
+        const entitlement = await userHasProductScope(req.portalUser.id, 'portal:workflow');
         res.json({
             tasks,
             plan: entitlement ? 'premium' : 'free',
@@ -8367,11 +8748,7 @@ app.post('/api/code-agent/tasks', requireUser,
         try {
             const completed = executeCodeTask(req.body);
             const monthStart = Date.parse(`${new Date().toISOString().slice(0, 7)}-01T00:00:00.000Z`);
-            const entitlement = await get(
-                `SELECT 1 FROM portal_access_grants WHERE user_id = ? AND revoked_at IS NULL
-                 UNION ALL SELECT 1 FROM portal_entitlements WHERE user_id = ? LIMIT 1`,
-                req.portalUser.id, req.portalUser.id,
-            );
+            const entitlement = await userHasProductScope(req.portalUser.id, 'portal:workflow');
             const limit = entitlement ? codeAgentPremiumMonthlyLimit : codeAgentFreeMonthlyLimit;
             const task = await transaction(async tx => {
                 const usage = await tx.get(
@@ -10446,6 +10823,38 @@ const schema = `
         acknowledged_at INTEGER
     );
     CREATE INDEX IF NOT EXISTS portal_business_playbook_alerts_scope ON portal_business_playbook_alerts(user_id, tenant_id, business_user_id, status, created_at DESC);
+    CREATE TABLE IF NOT EXISTS portal_product_usage (
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        product_domain TEXT NOT NULL CHECK(product_domain IN ('agent_firewall', 'evidence_layer', 'portal')),
+        meter_key TEXT NOT NULL,
+        period_key TEXT NOT NULL,
+        quantity INTEGER NOT NULL DEFAULT 0 CHECK(quantity >= 0),
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (user_id, product_domain, meter_key, period_key)
+    );
+    CREATE TABLE IF NOT EXISTS portal_firewall_decisions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        action_type TEXT NOT NULL,
+        target_host TEXT NOT NULL,
+        estimated_cost_minor INTEGER NOT NULL CHECK(estimated_cost_minor >= 0),
+        risk TEXT NOT NULL CHECK(risk IN ('low', 'medium', 'high', 'critical')),
+        outcome TEXT NOT NULL CHECK(outcome IN ('allowed', 'blocked', 'approval_required')),
+        reason TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS portal_firewall_decisions_owner ON portal_firewall_decisions(user_id, id DESC);
+    CREATE TABLE IF NOT EXISTS portal_evidence_records (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
+        record_type TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        previous_hash TEXT NOT NULL,
+        record_hash TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS portal_evidence_records_owner ON portal_evidence_records(user_id, id DESC);
     CREATE TABLE IF NOT EXISTS portal_schema_migrations (
         version INTEGER PRIMARY KEY,
         applied_at INTEGER NOT NULL
@@ -11137,6 +11546,9 @@ db.exec(schema, error => {
             if (!versions.has(PORTAL_SOCIAL_RELIABILITY_MIGRATION_VERSION)) {
                 await tx.run(`CREATE UNIQUE INDEX IF NOT EXISTS portal_social_posts_idempotency ON portal_social_posts(user_id, idempotency_key) WHERE idempotency_key IS NOT NULL`);
                 await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', PORTAL_SOCIAL_RELIABILITY_MIGRATION_VERSION, Date.now());
+            }
+            if (!versions.has(PORTAL_PRODUCT_SEPARATION_MIGRATION_VERSION)) {
+                await tx.run('INSERT INTO portal_schema_migrations(version, applied_at) VALUES (?, ?)', PORTAL_PRODUCT_SEPARATION_MIGRATION_VERSION, Date.now());
             }
         });
         await cleanupExpiredData();
