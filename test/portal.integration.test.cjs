@@ -189,6 +189,22 @@ test('public portal generates local templates and fulfills paid workflow access 
                 description: 'Monatlicher Workflow-Zugang',
                 unitAmountCents: 9900,
                 recurringInterval: 'month',
+            }, {
+                id: 'agent_firewall_monthly',
+                name: 'Agent-Firewall',
+                unitAmountCents: 2900,
+                recurringInterval: 'month',
+                productDomain: 'agent_firewall',
+                stripeProductId: 'prod_firewall',
+                stripePriceId: 'price_firewall',
+            }, {
+                id: 'evidence_layer_monthly',
+                name: 'Evidence Layer',
+                unitAmountCents: 4900,
+                recurringInterval: 'month',
+                productDomain: 'evidence_layer',
+                stripeProductId: 'prod_evidence',
+                stripePriceId: 'price_evidence',
             }]),
             BREVO_API_KEY: 'test-brevo-key',
             SENDER_EMAIL: 'test@example.com',
@@ -216,7 +232,7 @@ test('public portal generates local templates and fulfills paid workflow access 
     try {
         await waitForHealth();
         const migration = await getDatabaseRow(databasePath, 'SELECT MAX(version) AS version FROM portal_schema_migrations');
-        assert.equal(migration.version, 35);
+        assert.equal(migration.version, 36);
         const home = await fetch(baseUrl);
         assert.equal(home.status, 200);
         const homeText = await home.text();
@@ -251,7 +267,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal(publicStatus.status, 200);
         const publicStatusData = await publicStatus.json();
         assert.equal(publicStatusData.status, 'operational');
-        assert.equal(publicStatusData.schemaVersion, 35);
+        assert.equal(publicStatusData.schemaVersion, 36);
         assert.equal(publicStatusData.capabilities.portal, true);
         const support = await fetch(`${baseUrl}/api/support`, {
             method: 'POST',
@@ -283,6 +299,17 @@ test('public portal generates local templates and fulfills paid workflow access 
         const sitemap = await fetch(`${baseUrl}/sitemap.xml`);
         assert.equal(sitemap.status, 200);
         assert.match(await sitemap.text(), /<loc>http:\/\/127\.0\.0\.1:\d+\/<\/loc>/);
+        const firewallProductPage = await fetch(`${baseUrl}/products/agent-firewall`);
+        const evidenceProductPage = await fetch(`${baseUrl}/products/evidence-layer`);
+        assert.equal(firewallProductPage.status, 200);
+        assert.match(await firewallProductPage.text(), /eigenständig abonnierbar/);
+        assert.equal(evidenceProductPage.status, 200);
+        assert.match(await evidenceProductPage.text(), /Evidence & Dispute Layer/);
+        assert.match(await (await fetch(`${baseUrl}/docs/agent-firewall`)).text(), /firewall:decide/);
+        assert.match(await (await fetch(`${baseUrl}/docs/evidence-layer`)).text(), /evidence:record.write/);
+        const contracts = await (await fetch(`${baseUrl}/api/product-contracts`)).json();
+        assert.ok(!contracts.contracts.agent_firewall.scopes.includes('evidence:export'));
+        assert.ok(!contracts.contracts.evidence_layer.scopes.includes('firewall:decide'));
         const starterClick = await fetch(`${baseUrl}/go/starter?source=test&medium=organic&campaign=launch&variant=outcome`, { redirect: 'manual' });
         assert.equal(starterClick.status, 302);
         assert.ok(starterClick.headers.get('location').startsWith(`${baseUrl}/starter`));
@@ -1088,7 +1115,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         );
         assert.equal(integrationHealth.status, 200);
         const integrationHealthPayload = await integrationHealth.json();
-        assert.equal(integrationHealthPayload.schemaMigrationVersion, 35);
+        assert.equal(integrationHealthPayload.schemaMigrationVersion, 36);
         assert.equal(integrationHealthPayload.conversions.verifiedOutcomeCount >= 1, true);
         assert.equal(integrationHealthPayload.events7d.some(item => item.status === 'duplicate'), true);
         const outboundWithoutConsent = await fetch(
@@ -1246,7 +1273,7 @@ test('public portal generates local templates and fulfills paid workflow access 
         );
         assert.equal(playbookAnalytics.status, 200);
         const playbookAnalyticsPayload = await playbookAnalytics.json();
-        assert.equal(playbookAnalyticsPayload.schemaMigrationVersion, 35);
+        assert.equal(playbookAnalyticsPayload.schemaMigrationVersion, 36);
         assert.equal(playbookAnalyticsPayload.summary.totalRuns >= 2, true);
         const inboundOutcomePayload = {
             tenantId: businessTenantId,
@@ -1476,6 +1503,68 @@ test('public portal generates local templates and fulfills paid workflow access 
         assert.equal((await fulfillment.json()).fulfillmentStatus, 'fulfilled');
         const duplicateFulfillment = await sendWebhook();
         assert.equal((await duplicateFulfillment.json()).duplicate, true);
+
+        const firewallLocked = await fetch(`${baseUrl}/api/v1/firewall/decisions`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({
+                actionType: 'agent.test',
+                targetUrl: 'https://example.com/action',
+                estimatedCostEur: 0.2,
+                risk: 'medium',
+            }),
+        });
+        assert.equal(firewallLocked.status, 403);
+        const evidenceLocked = await fetch(`${baseUrl}/api/v1/evidence/records`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({ recordType: 'mandate.approved', summary: 'Freigabe', payload: { id: 1 } }),
+        });
+        assert.equal(evidenceLocked.status, 403);
+
+        await runDatabase(databasePath, `INSERT INTO portal_access_grants(
+            user_id, product_id, source_type, source_id, activated_at, revoked_at
+        ) VALUES (1, 'agent_firewall_monthly', 'test', 'firewall-test-grant', ?, NULL)`, [Date.now()]);
+
+        const firewallDecision = await fetch(`${baseUrl}/api/v1/firewall/decisions`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({
+                actionType: 'agent.test',
+                targetUrl: 'https://example.com/action',
+                estimatedCostEur: 0.2,
+                risk: 'medium',
+            }),
+        });
+        assert.equal(firewallDecision.status, 201);
+        assert.equal((await firewallDecision.json()).decision.externalActionExecuted, false);
+        assert.equal((await fetch(`${baseUrl}/api/v1/evidence/records`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({ recordType: 'mandate.approved', summary: 'Freigabe', payload: { id: 1 } }),
+        })).status, 403);
+
+        await runDatabase(databasePath, `INSERT INTO portal_access_grants(
+            user_id, product_id, source_type, source_id, activated_at, revoked_at
+        ) VALUES (1, 'evidence_layer_monthly', 'test', 'evidence-test-grant', ?, NULL)`, [Date.now()]);
+        const evidenceRecord = await fetch(`${baseUrl}/api/v1/evidence/records`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({ recordType: 'mandate.approved', summary: 'Freigabe', payload: { mandateId: 7 } }),
+        });
+        assert.equal(evidenceRecord.status, 201);
+        const evidenceExport = await fetch(`${baseUrl}/api/v1/evidence/export?format=json`, { headers: { cookie: firstCookie } });
+        assert.equal(evidenceExport.status, 200);
+        assert.equal((await evidenceExport.json()).chainValid, true);
+        const separateUsage = await (await fetch(`${baseUrl}/api/billing/product-usage`, { headers: { cookie: firstCookie } })).json();
+        assert.equal(separateUsage.usage.find(item => item.meterKey === 'firewall.decisions')?.productDomain, 'agent_firewall');
+        assert.equal(separateUsage.usage.find(item => item.meterKey === 'evidence.records')?.productDomain, 'evidence_layer');
+        assert.equal(separateUsage.usage.some(item => item.productDomain === 'agent_firewall' && item.meterKey.startsWith('evidence.')), false);
+        const csvExport = await fetch(`${baseUrl}/api/v1/evidence/export?format=csv`, { headers: { cookie: firstCookie } });
+        assert.equal(csvExport.status, 200);
+        assert.match(csvExport.headers.get('content-type'), /text\/csv/);
+        await runDatabase(databasePath, `UPDATE portal_evidence_records SET summary = 'manipuliert' WHERE user_id = 1`);
+        assert.equal((await fetch(`${baseUrl}/api/v1/evidence/export?format=json`, { headers: { cookie: firstCookie } })).status, 409);
 
         const reservationSessionId = 'cs_test_demand_reservation_1';
         const reservationToken = 'reservation_test_token_1';

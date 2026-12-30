@@ -8,6 +8,15 @@
 
 **Frühere Gesamteinschätzung:** Die historische Schätzung von **77 %** bezeichnet den damaligen begrenzten Portal-/Admin-Produktumfang. Sie ist kein technisches Abnahmeergebnis des aktuellen, enger und verbindlich abgegrenzten Scopes.
 
+## Produktentkopplung: Agent-Firewall und Evidence Layer
+
+- **Agent-Firewall (#4)** besitzt die separate Produktdomäne `agent_firewall`, eigene Stripe-Produkt-/Price-IDs, die Entitlement `agent_firewall`, Scopes `firewall:decide`/`firewall:history.read`, den Meter `firewall.decisions` sowie eigene Produktseite, Docs und Quickstart.
+- **Evidence & Dispute Layer (#3)** besitzt die separate Produktdomäne `evidence_layer`, eigene Stripe-Produkt-/Price-IDs, die Entitlement `evidence_layer`, Evidenz-/Export-/Dispute-Scopes, getrennte Meter sowie eigene Produktseite, Docs und Quickstart.
+- **Trust Suite** ist nur eine dritte optionale Bundle-SKU mit eigener Stripe-Produkt-/Price-ID. Sie gewährt beide Entitlements ausdrücklich; die Einzel-SKUs und ihre Verträge bleiben bestehen.
+- Portal-Premium, Agent-Firewall und Evidence Layer werden nicht mehr pauschal als beliebiges „Premium“ behandelt. API-Aufrufe prüfen den konkreten Scope. Firewall-Entscheidungen können keine Evidence-API aufrufen und umgekehrt.
+- Usage wird nach `agent_firewall` und `evidence_layer` sowie Meter/Monat getrennt persistiert. Evidenzexporte prüfen die tenantbezogene Hash-Kette und stoppen bei Manipulation; CSV wird gegen Spreadsheet-Formel-Injection gesichert.
+- Alle neuen Produkt-APIs sind entscheidungs- beziehungsweise nachweiserzeugend, aber **führen keine externe Aktion aus**. Stripe-Livekonfiguration, Zahlung, Refund, Social, DNS und Routing bleiben ausdrücklich außerhalb dieser Implementierung.
+
 ## Kurzfazit
 
 Das öffentliche Portal enthält E-Mail-Verifizierung, Passwort-Reset/-wechsel, Sitzungswiderruf, persistente IP-/Nutzer-/E-Mail-Ratenbegrenzung, Datenexport/-löschung sowie Bearbeiten/Löschen eigener Entwürfe. Die bisher modellbasierten Ideen-, Social- und Workflow-Generatoren wurden durch regelbasierte Vorlagen ersetzt; Prüfungsgrenzen stehen in Abschnitt 11. Geschäftsideen nutzen Branchenprofile; nach ausdrücklicher Einwilligung kann ein konfigurierter Marktdatenanbieter nur Land und Branche erhalten. Herkunft, Aktualität und Kennzahlen werden validiert und nutzergebunden gespeichert. Steuerprofile sind ausdrücklich unverbindliche Referenzen und fließen nicht in Berechnungen ein. Gespeicherte Social- und Werbetexte sind private Entwürfe; es gibt im Portal weder Nutzer-OAuth noch Veröffentlichung. Stripe-Einmalkäufe und Abos sind mit idempotenter Fulfillment-, Rechnungs-, Refund- und Ausfallverarbeitung verbunden; Stripe Connect bleibt deaktiviert. Ein täglicher AES-256-GCM-Portal-Backupdienst mit Rotation und Healthcheck sowie versionierte Datenbankmigrationen und eine geschützte Fehlerübersicht sind vorbereitet.
@@ -164,7 +173,7 @@ Die folgende Tabelle ist eine historische qualitative Einschätzung vor Abschalt
 Bei der Aktualisierung wurden lokal erfolgreich ausgeführt:
 
 - `npm run build` — **TypeScript-Check und Agent-Bundle erfolgreich**
-- `npm test` — **142 Tests erfolgreich** in 42 automatisch erkannten aktiven Testdateien (48 TypeScript-/Subsystemtests, 82 Root-/Portal-Integrationstests, 2 isolierte Lasttests sowie 10 Firewall-Tests). Neue Testdateien unter `test/` oder `portal/` werden durch [scripts/run-tests.cjs](./scripts/run-tests.cjs) ohne manuelle Paketlisten erfasst.
+- `npm test` — **144 Tests erfolgreich** in 42 automatisch erkannten aktiven Testdateien (48 TypeScript-/Subsystemtests, 84 Root-/Portal-Integrationstests, 2 isolierte Lasttests sowie 10 Firewall-Tests). Neue Testdateien unter `test/` oder `portal/` werden durch [scripts/run-tests.cjs](./scripts/run-tests.cjs) ohne manuelle Paketlisten erfasst.
 - `npm run verify:technical` — Root-Build, vollständige Tests, separater Agent-Dashboard-Build und `git diff --check` erfolgreich.
 - `npm run verify:deployment -- https://naturvitale.tech` — öffentliche Seite, Liveness, Readiness, Login-Redirect, Owner-/Statusseiten, Produkt-API und unauthentifizierter Auth-Schutz erfolgreich.
 - Produktive Lastprobe am 29. Dezember 2026 — **500/500 Antworten erfolgreich**, 25 parallele Requests, durchschnittlich 141 ms, Maximum 634 ms.

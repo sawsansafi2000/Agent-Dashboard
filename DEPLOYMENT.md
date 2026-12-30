@@ -33,6 +33,12 @@ Der technische Abnahmelauf findet alle aktiven Tests unter `test/` und `portal/`
 npm run verify:deployment -- https://naturvitale.tech
 ```
 
+### Separate Produkt-SKUs
+
+Agent-Firewall, Evidence Layer und die optionale Trust Suite benötigen jeweils eigene Stripe-Produkt- und Price-IDs in `STRIPE_PRODUCT_CATALOG`. Die Felder `productDomain=agent_firewall|evidence_layer|trust_suite` aktivieren die abweichungsfesten Entitlements, Scopes und Usage-Meter. Fehlende oder domänenübergreifend geteilte IDs lassen den Portalstart mit einem Konfigurationsfehler abbrechen. Nie die Price-ID eines Einzelprodukts für das andere verwenden.
+
+Vor Erstellung einer Checkout-Sitzung liest das Portal den konfigurierten Stripe-Preis schreibfrei und vergleicht Produkt-ID, Währung, Betrag, Aktivstatus und Intervall mit dem Serverkatalog. Erwartete Stripe-Produkt-/Price-IDs werden zusätzlich in den Checkout-Metadaten validiert. Die Katalogänderung führt selbst keine Stripe-Produkterstellung, echte Zahlung, Refund, DNS- oder Routing-Änderung aus. Vor einer Live-Aktivierung müssen die eigenen Test- und Live-IDs, Steuer-/Rechtsangaben und die Leistungsbeschreibung separat bestätigt werden. Detailverträge stehen unter [portal/docs/agent-firewall.md](./portal/docs/agent-firewall.md), [portal/docs/evidence-layer.md](./portal/docs/evidence-layer.md) und [portal/docs/trust-suite.md](./portal/docs/trust-suite.md).
+
 Falls dieses Verzeichnis noch kein Git-Repository ist:
 
 ```powershell

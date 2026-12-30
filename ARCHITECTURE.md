@@ -32,6 +32,16 @@ Der unterstützte Produktivpfad ist ausschließlich `compose.yaml` mit Caddy. De
 
 Der aktive Guardrail `INFRASTRUCTURE_READY` sperrt Runner-Ausführung zentral, solange er nicht `true` ist. `ALLOW_GIT_PUSH` bleibt `false`; Admin-Dev kann Dateien im geschützten Workspace ändern, führt aber weder Git-Push noch freie Shellbefehle aus.
 
+## Produktgrenze: Agent-Firewall und Evidence Layer
+
+Die Produkte #4 und #3 teilen keine öffentliche Berechtigungs- oder Abrechnungsidentität:
+
+- `agent_firewall`: eigene Stripe-Produkt-/Price-ID, Entitlement und Scopes für Policy-Entscheidungen und Firewall-Verlauf; Meter `firewall.decisions`.
+- `evidence_layer`: eigene Stripe-Produkt-/Price-ID, Entitlement und Scopes für Evidenz, Export und Dispute; Meter `evidence.records`, `evidence.exports`, `dispute.packages`.
+- `trust_suite`: eigenständiger optionaler Bundle-SKU, der beide Entitlements ausdrücklich enthält.
+
+`src/stripeCatalog.cjs` ist die kanonische Vertragsdefinition. Ein Legacy-Portal-Abo gewährt nur `portal:workflow`; es kann nicht über ein fremdes Entitlement Premium-API-Zugriff erhalten. `portal/server.cjs` prüft konkrete Produkt-Scopes pro Route und persistiert Nutzung getrennt nach fachlicher Produktdomäne und Monat. Evidence- und Firewall-Verträge besitzen unterschiedliche Meter und Webhook-Ereignisnamen. Die Produkt-APIs führen keine Zahlung, Veröffentlichung, DNS- oder Routing-Änderung aus.
+
 ## Realistische Betriebsgrenzen
 
 - Umsatz und Bestellungen bleiben bei `0` und Quelle `not-connected`, bis ein reales Shop-, Payment- oder CRM-System angebunden ist.
