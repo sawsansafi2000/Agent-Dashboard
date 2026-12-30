@@ -63,6 +63,18 @@ services:
       NV_GPU_WORKER_TOKEN: ${NV_GPU_WORKER_TOKEN:-}
       NV_GPU_AVATAR_MODEL: ${NV_GPU_AVATAR_MODEL:-}
       NV_GPU_WORKER_TIMEOUT_MS: ${NV_GPU_WORKER_TIMEOUT_MS:-30000}
+      RUNPOD_API_KEY: ${RUNPOD_API_KEY:-}
+      RUNPOD_VIDEO_ENDPOINT_ID: ${RUNPOD_VIDEO_ENDPOINT_ID:-}
+      RUNPOD_API_BASE_URL: ${RUNPOD_API_BASE_URL:-https://api.runpod.ai/v2}
+      RUNPOD_VIDEO_TIMEOUT_MS: ${RUNPOD_VIDEO_TIMEOUT_MS:-720000}
+      RUNPOD_VIDEO_JOB_TIMEOUT_MS: ${RUNPOD_VIDEO_JOB_TIMEOUT_MS:-600000}
+      RUNPOD_VIDEO_SEED: ${RUNPOD_VIDEO_SEED:-31337}
+      RUNPOD_COMFYUI_WORKFLOW_PATH: ${RUNPOD_COMFYUI_WORKFLOW_PATH:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      VIDEO_TTS_ENABLED: ${VIDEO_TTS_ENABLED:-false}
+      VIDEO_TTS_MODEL: ${VIDEO_TTS_MODEL:-gpt-4o-mini-tts}
+      VIDEO_TTS_VOICE: ${VIDEO_TTS_VOICE:-alloy}
+      VIDEO_TTS_ENDPOINT: ${VIDEO_TTS_ENDPOINT:-https://api.openai.com/v1/audio/speech}
       SOCIAL_PUBLISHING_ENABLED: ${SOCIAL_PUBLISHING_ENABLED:-true}
       INTERNAL_AGENT_API_TOKEN: ${INTERNAL_AGENT_API_TOKEN:-}
       SOCIAL_OAUTH_REDIRECT_BASE_URL: ${SOCIAL_OAUTH_REDIRECT_BASE_URL:-https://${DOMAIN:-naturvitale.tech}}
@@ -116,7 +128,7 @@ services:
     security_opt: ["no-new-privileges:true"]
     environment:
       EGRESS_PROXY_PORT: "3128"
-      EGRESS_PROXY_ALLOWED_HOSTS: api.stripe.com,api.brevo.com,graph.facebook.com,www.facebook.com,open.tiktokapis.com,www.tiktok.com,oauth2.googleapis.com,accounts.google.com,www.googleapis.com,api.twitter.com,twitter.com,upload.twitter.com
+      EGRESS_PROXY_ALLOWED_HOSTS: api.stripe.com,api.brevo.com,api.openai.com,api.runpod.ai,graph.facebook.com,www.facebook.com,open.tiktokapis.com,www.tiktok.com,oauth2.googleapis.com,accounts.google.com,www.googleapis.com,api.twitter.com,twitter.com,upload.twitter.com
     networks:
       - portal-egress
       - portal-internal

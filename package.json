@@ -39,6 +39,7 @@
     "sqlite3@6.0.1": true
   },
   "overrides": {
-    "tar": "^8.0.2"
+    "tar": "^8.2.3",
+    "semver": "^7.8.6"
   }
 }

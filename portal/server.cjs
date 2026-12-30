@@ -11,6 +11,8 @@ const { executeCodeTask } = require('./codeAgent.cjs');
 const { normalizeVenture, normalizeRevenue, calculateShare, nextStage } = require('./ventureOperator.cjs');
 const { agentCatalog, agentGroups } = require('./agentCatalog.cjs');
 const localGpuWorker = require('./localGpuWorker.cjs');
+const runpodVideoWorker = require('./runpodVideoWorker.cjs');
+const voiceRenderer = require('./voiceRenderer.cjs');
 const Stripe = require('stripe');
 const { getStripeProducts } = require('../src/stripeCatalog.cjs');
 const socialAutomation = require('./socialAutomation.cjs');
@@ -4302,6 +4304,10 @@ async function renderVideoSeriesProduction(productionId) {
         const userDirectory = path.join(socialMediaRoot, String(userId), 'series');
         const created = Array.isArray(job.episodes) ? job.episodes.slice(0, plan.length) : [];
         const qualityPreset = videoSeries.resolveQualityPreset(job.qualityPreset).id;
+        const cinematic = qualityPreset === 'cinematic';
+        const sceneGenerator = cinematic
+            ? (scene, episode, sceneIndex, destination) => runpodVideoWorker.generateSceneImage(scene, episode, sceneIndex, destination)
+            : null;
         for (const episode of plan.slice(created.length)) {
             const mediaId = crypto.randomUUID();
             const clipId = crypto.randomUUID();
@@ -4312,6 +4318,7 @@ async function renderVideoSeriesProduction(productionId) {
                 rendered = await videoSeries.renderEpisode(episode, filePath, {
                     qualityPreset,
                     maxRetries: job.maxRenderRetries,
+                    ...(sceneGenerator ? { sceneGenerator } : {}),
                     onStatus: async render => {
                         await run(`UPDATE portal_studio_productions SET output_json = ?, updated_at = ? WHERE id = ?`, JSON.stringify({
                             ...job, qualityPreset, completed: created.length, episodes: created,
@@ -4414,6 +4421,12 @@ app.post('/api/social/series', requireUser, express.json({ limit: '16kb' }), rat
         const topic = String(req.body?.topic || '').trim();
         const count = Math.max(1, Math.min(3, Number.parseInt(req.body?.count, 10) || 3));
         const qualityPreset = videoSeries.resolveQualityPreset(req.body?.qualityPreset || req.body?.quality).id;
+        if (qualityPreset === 'cinematic' && !runpodVideoWorker.publicConfig().configured) {
+            return res.status(503).json({ error: 'GPU-Videoqualität ist noch nicht konfiguriert. Bitte Runpod-Endpoint und API-Schlüssel bereitstellen.' });
+        }
+        if (qualityPreset === 'cinematic' && !voiceRenderer.config().configured) {
+            return res.status(503).json({ error: 'Die natürliche KI-Stimme ist noch nicht konfiguriert.' });
+        }
         const accountId = Number(req.body?.accountId) || null;
         const account = accountId ? await get(`SELECT id, platform FROM portal_social_accounts WHERE id = ? AND user_id = ? AND status = 'active'`, accountId, req.portalUser.id) : null;
         if (accountId && !account) return res.status(400).json({ error: 'Das gewählte aktive Social-Konto wurde nicht gefunden.' });
@@ -4451,6 +4464,12 @@ app.post('/api/social/series/:jobId/retry', requireUser, express.json({ limit: '
         if (row.status !== 'failed') return res.status(409).json({ error: 'Nur fehlgeschlagene Serienaufträge können erneut gestartet werden.' });
         const output = JSON.parse(row.outputJson || '{}');
         const qualityPreset = videoSeries.resolveQualityPreset(req.body?.qualityPreset || output.qualityPreset).id;
+        if (qualityPreset === 'cinematic' && !runpodVideoWorker.publicConfig().configured) {
+            return res.status(503).json({ error: 'GPU-Videoqualität ist noch nicht konfiguriert.' });
+        }
+        if (qualityPreset === 'cinematic' && !voiceRenderer.config().configured) {
+            return res.status(503).json({ error: 'Die natürliche KI-Stimme ist noch nicht konfiguriert.' });
+        }
         const retries = Number(output.retryCount || 0) + 1;
         const retryOutput = { ...output, qualityPreset, retryCount: retries, status: 'producing', error: null, render: { status: 'queued', retryCount: retries } };
         await run(`UPDATE portal_studio_productions SET status = 'producing', output_json = ?, updated_at = ? WHERE id = ?`, JSON.stringify(retryOutput), Date.now(), jobId);
@@ -8465,6 +8484,10 @@ app.get('/api/studio', requireUser, async (req, res, next) => {
 
 app.get('/api/studio/local-gpu', requireUser, async (_req, res) => {
     res.json(await localGpuWorker.health());
+});
+
+app.get('/api/studio/video-gpu', requireUser, async (_req, res) => {
+    res.json(await runpodVideoWorker.health());
 });
 
 app.post('/api/studio/local-gpu/render', requireUser, async (req, res, next) => {

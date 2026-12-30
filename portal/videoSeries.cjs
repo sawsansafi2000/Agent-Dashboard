@@ -4,6 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const meSpeak = require('./vendor/mespeak/src/index.js');
+const voiceRenderer = require('./voiceRenderer.cjs');
 let pureImage = null;
 let overlayFont = null;
 try {
@@ -24,6 +25,7 @@ const QUALITY_PRESETS = Object.freeze({
     draft: Object.freeze({ id: 'draft', width: 720, height: 1280, fps: 24, preset: 'veryfast', crf: 29, videoBitrate: '1200k', audioBitrate: '80k' }),
     standard: Object.freeze({ id: 'standard', width: 720, height: 1280, fps: 30, preset: 'veryfast', crf: 25, videoBitrate: '1800k', audioBitrate: '96k' }),
     high: Object.freeze({ id: 'high', width: 720, height: 1280, fps: 30, preset: 'slow', crf: 20, videoBitrate: '3500k', audioBitrate: '128k' }),
+    cinematic: Object.freeze({ id: 'cinematic', width: 1080, height: 1920, fps: 30, preset: 'slow', crf: 18, videoBitrate: '6500k', audioBitrate: '192k' }),
 });
 
 function resolveQualityPreset(value = process.env.VIDEO_QUALITY_PRESET || 'standard') {
@@ -417,7 +419,16 @@ function wavDuration(buffer) {
     return sampleRate && byteRate ? (buffer.length - 44) / byteRate : 0;
 }
 
-async function writeNarration(text, directory, index, speaker = '') {
+async function writeNarration(text, directory, index, speaker = '', options = {}) {
+    if (options.cinematic) {
+        const data = await voiceRenderer.synthesize(cleanText(text, 500));
+        const audioPath = path.join(directory, `scene-${String(index).padStart(2, '0')}.mp3`);
+        await fs.writeFile(audioPath, data, { mode: 0o600 });
+        const probe = await runProcess(options.ffmpegCommand || ffmpegPath, ['-hide_banner', '-i', audioPath, '-f', 'null', '-'], [0, 1]);
+        const match = probe.stderr.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
+        const duration = match ? Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]) : 0;
+        return { path: audioPath, duration };
+    }
     const pitch = /milo/i.test(speaker) ? 64 : /luma/i.test(speaker) ? 72 : /rudi/i.test(speaker) ? 42 : 52;
     const data = Buffer.from(meSpeak.speak(cleanText(text, 500), { rawdata: true, speed: 146, pitch, amplitude: 90 }));
     const wavPath = path.join(directory, `scene-${String(index).padStart(2, '0')}.wav`);
@@ -425,16 +436,22 @@ async function writeNarration(text, directory, index, speaker = '') {
     return { path: wavPath, duration: wavDuration(data) };
 }
 
-async function renderScene(scene, episode, sceneIndex, directory, sprites, preset, ffmpegCommand) {
+async function renderScene(scene, episode, sceneIndex, directory, sprites, preset, ffmpegCommand, generatedBackgroundPath = null) {
     const palette = visualPalette(scene.visual, episode.seriesBible?.palette);
     const overlayPath = await createSceneOverlay(scene, episode, sceneIndex, directory);
-    const narration = await writeNarration(scene.narration, directory, sceneIndex, scene.speaker);
+    const narration = await writeNarration(scene.narration, directory, sceneIndex, scene.speaker, {
+        cinematic: preset.id === 'cinematic',
+        ffmpegCommand,
+    });
     const outputPath = path.join(directory, `scene-${String(sceneIndex).padStart(2, '0')}.mp4`);
     const duration = Number(scene.duration || SCENE_SECONDS);
     const audioTempo = Math.max(1, narration.duration ? narration.duration / Math.max(1, duration - 0.45) : 1);
     const movement = (sceneIndex % 2 ? 1 : -1) * (5 + sceneIndex % 3);
     const usePngLayers = Boolean(overlayPath);
-    const args = ['-y', '-f', 'lavfi', '-i', `color=c=${palette[0].replace('#', '0x')}:s=720x1280:r=${preset.fps}:d=${duration}`, '-i', narration.path];
+    const args = ['-y', '-f', 'lavfi', '-i', `color=c=${palette[0].replace('#', '0x')}:s=${preset.width}x${preset.height}:r=${preset.fps}:d=${duration}`, '-i', narration.path];
+    if (generatedBackgroundPath) {
+        args.push('-loop', '1', '-i', generatedBackgroundPath);
+    }
     if (usePngLayers) {
         args.push('-loop', '1', '-i', overlayPath);
         for (const sprite of sprites) args.push('-loop', '1', '-i', sprite.path);
@@ -442,18 +459,30 @@ async function renderScene(scene, episode, sceneIndex, directory, sprites, prese
     const backgroundFilters = `drawbox=x=0:y=0:w=iw:h=ih:color=${palette[0]}@1:t=fill,drawbox=x=0:y=0:w=iw:h=560:color=${palette[1]}@0.35:t=fill,drawbox=x='-30+${movement}*sin(t*.7)':y=0:w=210:h=1280:color=${palette[2]}@0.11:t=fill,drawbox=x='530-${movement}*sin(t*.9)':y=0:w=180:h=1280:color=${palette[2]}@0.08:t=fill,fade=t=in:st=0:d=0.22,fade=t=out:st=${Math.max(0, duration - 0.25)}:d=0.25`;
     let filters;
     let last;
-    if (usePngLayers) {
-        filters = [`[0:v]${backgroundFilters}[bg]`, `[bg][2:v]overlay=0:0:shortest=1[tmp0]`];
+    if (usePngLayers && generatedBackgroundPath) {
+        filters = [
+            `[2:v]scale=${preset.width}:${preset.height}:force_original_aspect_ratio=increase,crop=${preset.width}:${preset.height},setsar=1,zoompan=z='min(zoom+0.0002,1.06)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${preset.width}x${preset.height}:fps=${preset.fps},fade=t=in:st=0:d=0.22,fade=t=out:st=${Math.max(0, duration - 0.25)}:d=0.25[generated]`,
+            `[3:v]scale=${preset.width}:${preset.height}[overlay]`,
+            '[generated][overlay]overlay=0:0:shortest=1[tmp0]',
+        ];
         last = 'tmp0';
+    } else if (usePngLayers) {
+        filters = [`[0:v]${backgroundFilters}[bg]`, `[2:v]scale=${preset.width}:${preset.height}[overlay]`, '[bg][overlay]overlay=0:0:shortest=1[tmp0]'];
+        last = 'tmp0';
+    }
+    if (usePngLayers && !generatedBackgroundPath) {
         sprites.forEach((sprite, index) => {
-            const x = [76, 285, 494][index] || 76;
+            const x = Math.round([76, 285, 494][index] || 76);
+            const y = 690;
+            const scale = preset.height / 1280;
             const amplitude = scene.action === 'teamwork' || scene.action === 'characters-enter' ? 24 : 10;
             const phase = index * 1.7 + sceneIndex * 0.65;
             const next = `tmp${index + 1}`;
-            filters.push(`[${last}][${index + 3}:v]overlay=x='${x}+${amplitude}*sin(t*1.25+${phase})':y='690+${amplitude / 2}*cos(t*1.7+${phase})':shortest=1[${next}]`);
+            filters.push(`[${last}][${index + 3}:v]overlay=x='${Math.round(x * scale)}+${Math.round(amplitude * scale)}*sin(t*1.25+${phase})':y='${Math.round(y * scale)}+${Math.round((amplitude / 2) * scale)}*cos(t*1.7+${phase})':shortest=1[${next}]`);
             last = next;
         });
-    } else {
+    }
+    if (!usePngLayers) {
         const subtitle = wrapText(scene.subtitle || scene.narration, 31, 4).replace(/\n/g, '\\n');
         const title = wrapText(episode.title, 28, 2).replace(/\n/g, '\\n');
         const visualFilters = [
@@ -547,7 +576,12 @@ async function renderEpisode(episode, outputPath, options = {}) {
             const scenePaths = [];
             for (let index = 0; index < scenes.length; index += 1) {
                 await updateManifest('rendering', { completedScenes: index, sceneCount: scenes.length });
-                scenePaths.push(await renderScene(scenes[index], episode, index, directory, sprites, preset, ffmpegCommand));
+                let generatedBackgroundPath = null;
+                if (typeof options.sceneGenerator === 'function') {
+                    generatedBackgroundPath = path.join(directory, `generated-${String(index).padStart(2, '0')}.png`);
+                    await options.sceneGenerator(scenes[index], episode, index, generatedBackgroundPath);
+                }
+                scenePaths.push(await renderScene(scenes[index], episode, index, directory, sprites, preset, ffmpegCommand, generatedBackgroundPath));
             }
             const concatPath = path.join(directory, 'concat.txt');
             await fs.writeFile(concatPath, scenePaths.map(scenePath => `file '${scenePath.replace(/'/g, "'\\''")}'`).join('\n'));
@@ -574,7 +608,7 @@ async function renderEpisode(episode, outputPath, options = {}) {
                 sceneCount: scenes.length,
                 durationSeconds: qa.durationSeconds || expectedDuration,
                 hasNarration: true,
-                renderingMode: 'animated-scene-pipeline',
+                renderingMode: options.sceneGenerator ? 'generative-scene-pipeline' : 'animated-scene-pipeline',
                 characterRegistry: episode.seriesBible?.characters || [],
                 qualityPreset: preset.id,
                 thumbnailPath,

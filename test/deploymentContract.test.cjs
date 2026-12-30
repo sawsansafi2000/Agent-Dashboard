@@ -42,6 +42,10 @@ test('production Compose and Caddy routes match the documented topology', async 
     for (const variable of ['INFRASTRUCTURE_READY', 'ADMIN_DEV_WRITE_ENABLED', 'PORTAL_OFFSITE_BUCKET', 'PORTAL_OFFSITE_REGION']) {
         assert.match(example, new RegExp(`^${variable}=`, 'm'));
     }
+    assert.match(example, /^RUNPOD_API_KEY=$/m);
+    assert.match(example, /^RUNPOD_VIDEO_ENDPOINT_ID=$/m);
+    assert.match(compose, /api\.openai\.com/);
+    assert.match(compose, /api\.runpod\.ai/);
 });
 
 test('mutating root APIs have an application CSRF gate', async () => {

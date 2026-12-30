@@ -25,6 +25,7 @@ test('system readiness reports configuration without exposing secret values', ()
     assert.equal(stripe.ready, true);
     assert.equal(email.ready, false);
     assert.equal(report.checks.find(check => check.id === 'admin-dev').ready, true);
+    assert.equal(report.checks.find(check => check.id === 'video-generation').ready, false);
     const serialized = JSON.stringify(report);
     assert.doesNotMatch(serialized, /sk_test_example|whsec_example|long separate password/);
     assert.ok(report.summary.externalApprovalRequired.length >= 5);
