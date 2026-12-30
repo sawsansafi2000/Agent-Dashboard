@@ -58,4 +58,7 @@ test('voice renderer uses the internal Piper service without provider API credit
 
     const audio = await synthesize('Lokale deutsche Sprachprobe.');
     assert.equal(audio.length, 2048);
+    assert.equal(config().provider, 'piper');
+    assert.equal(config().model, 'de_DE-thorsten_cc0-medium');
+    assert.equal(config().voice, 'Thorsten-CC0');
 });
