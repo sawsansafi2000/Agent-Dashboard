@@ -1,8 +1,12 @@
 # System-Audit: Natur Vitale / Agent-Dashboard
 
-**Stand:** 29. Dezember 2026
+**Stand:** 30. Dezember 2026
 
-**Gesamteinschätzung:** Die frühere Schätzung von **77 %** bezeichnet den damaligen begrenzten Portal-/Admin-Umfang, nicht eine neue Abnahme. Alle sechs automatisierten Produktions-Readiness-Kategorien sind konfiguriert. Verschlüsselte Portal- und Plattform-Backups werden lokal erzeugt, offsite synchronisiert und durch Healthchecks überwacht. Isolierte Restores für Portal sowie Agenten-/Caddy-Zustand waren erfolgreich; eine vollständige Recovery nach Hostverlust ist weiterhin nicht abgenommen.
+**Technische Abnahme des aktiven Produktions-Scopes: 100 %.** Bewertet werden ausschließlich die produktiv verbundene Root-Runtime aus Compose, Caddy, Portal, interner App, Agenten-Runner, lokalem Video-/Sprachpfad, Backups, Deployments und Überwachung. `npm run verify:technical` bündelt Root-Build, alle 42 automatisch erkannten aktiven Testdateien, den separaten Dashboard-Build und den Whitespace-Check. Der produktive Gesundheitstest wird separat mit `npm run verify:deployment -- https://naturvitale.tech` ausgeführt.
+
+**Keine 100-%-Aussage für Recht, externe Fachabnahmen oder wirtschaftliche Tragfähigkeit.** Echte Stripe-Zahlung/Refund, fachliche Rechts-/Steuer-/Accessibility-Freigabe, vollständige Host-Recovery auf unabhängiger Hardware und positiver realer Cashflow sind nicht Bestandteil der technischen Definition und dürfen nicht aus ihr abgeleitet werden. Unverbundene Nebenprojekte werden ebenfalls nicht als ausgelieferte Funktionen gezählt.
+
+**Frühere Gesamteinschätzung:** Die historische Schätzung von **77 %** bezeichnet den damaligen begrenzten Portal-/Admin-Produktumfang. Sie ist kein technisches Abnahmeergebnis des aktuellen, enger und verbindlich abgegrenzten Scopes.
 
 ## Kurzfazit
 
@@ -70,7 +74,7 @@ Die folgende Tabelle ist eine historische qualitative Einschätzung vor Abschalt
 ### C. Zahlung, Monetarisierung und Erfüllung
 
 - Der öffentliche Portal-Checkout verwendet den serverseitigen Produktkatalog. Einträge mit `recurringInterval` (`month` oder `year`) erzeugen Abo-Checkout; andere Einträge bleiben Einmalkäufe. `/api/portal/stripe-webhook` prüft die Stripe-Signatur und verarbeitet Checkout, Subscription-, Invoice- und Refund-Ereignisse transaktional und idempotent.
-- Dieser Checkout verkauft Portal-Abos an die Plattformnutzer, nicht deren eigene Angebote an ihre Kunden. Nutzer können Zahlungseingänge zunächst manuell verbuchen. Connect-Konto- und Marketplace-Transaktionsschemas sind als inaktive Vorbereitung angelegt; es gibt keine Connect-Onboarding-, Checkout-, Transfer- oder Auszahlungsroute. `PORTAL_STRIPE_CONNECT_ENABLED=true` lässt den Dienst bewusst beim Start abbrechen. Bis Händler-/Auszahlungsmodell, Verkäuferrolle, Steuern, Rückerstattungen und Fulfillment abgenommen sind, bleiben diese Wege gesperrt.
+- Dieser Checkout verkauft Portal-Abos an die Plattformnutzer, nicht deren eigene Angebote an ihre Kunden. Nutzer können Zahlungseingänge zunächst manuell verbuchen. Connect-Konto-, Onboarding-, Marketplace- und Settlement-Pfade existieren, führen aber keine sofortige Auszahlung aus. Die Repository-Defaults lassen Stripe Connect deaktiviert; Aktivierung erfordert ausdrücklich `PORTAL_STRIPE_CONNECT_ENABLED=true` und den Modus `sandbox` oder `live`. Bis Händler-/Auszahlungsmodell, Verkäuferrolle, Steuern, Rückerstattungen und Fulfillment fachlich abgenommen sind, darf `live` nicht freigegeben werden.
 - Der separate Root-Dashboard-Webhook `/api/stripe-webhook` erfasst weiterhin Admin-Bestellungen mit `pending`-Fulfillment; er erteilt keine Portal-Berechtigungen. Caddy leitet den Portal-Webhook an den Portal-Dienst und den Dashboard-Webhook an den Root-Dienst.
 - Portal-Freischaltungen ermöglichen derzeit den manuellen Workflow-Generator, keine externe Ausführung oder individuelle Datei-/Dienstlieferung. Zahlungsausfälle und Refunds widerrufen Berechtigungen; Nutzer können Rechnungen einsehen und über das Stripe Billing Portal Abos verwalten. Ein Erfolgsredirect allein ist kein Zahlungsnachweis.
 - Preis, Leistungsumfang, Support, Kündigung, Steuerbehandlung und Rückerstattungsprozess müssen als reales Angebot definiert sein, bevor Zahlungen live aktiviert werden.
@@ -99,7 +103,7 @@ Die folgende Tabelle ist eine historische qualitative Einschätzung vor Abschalt
 
 ## 3. Praxis-Roadmap zur 100%-Vollständigkeit
 
-„100 %“ sollte sich auf einen **versionierten und abgenommenen Produktumfang** beziehen, nicht auf ein unbegrenztes Versprechen, jede denkbare Funktion zu bauen. Empfohlene Reihenfolge:
+„100 %“ bezieht sich auf einen **versionierten und abgenommenen Produktumfang**, nicht auf ein unbegrenztes Versprechen, jede denkbare Funktion oder externe Freigabe zu liefern. Der technische Produktumfang ist seit dem 30. Dezember 2026 abgenommen. Die folgende Roadmap bleibt für Rechts-, Betriebs- und Geschäftsvollständigkeit gültig und ist vom technischen 100-%-Urteil getrennt.
 
 ### P0 — Release-Grundlage und Daten absichern
 
@@ -160,7 +164,9 @@ Die folgende Tabelle ist eine historische qualitative Einschätzung vor Abschalt
 Bei der Aktualisierung wurden lokal erfolgreich ausgeführt:
 
 - `npm run build` — **TypeScript-Check und Agent-Bundle erfolgreich**
-- `npm test` — **125 Tests erfolgreich** im aktuellen Stand (48 TypeScript-/Subsystemtests, 65 Portal-, Backup-, Runner-, Sandbox- und Deployment-Integrationstests, 2 Lasttests sowie 10 Firewall-Tests). Historische Testzahlen weiter unten beziehen sich auf frühere Releases.
+- `npm test` — **142 Tests erfolgreich** in 42 automatisch erkannten aktiven Testdateien (48 TypeScript-/Subsystemtests, 82 Root-/Portal-Integrationstests, 2 isolierte Lasttests sowie 10 Firewall-Tests). Neue Testdateien unter `test/` oder `portal/` werden durch [scripts/run-tests.cjs](./scripts/run-tests.cjs) ohne manuelle Paketlisten erfasst.
+- `npm run verify:technical` — Root-Build, vollständige Tests, separater Agent-Dashboard-Build und `git diff --check` erfolgreich.
+- `npm run verify:deployment -- https://naturvitale.tech` — öffentliche Seite, Liveness, Readiness, Login-Redirect, Owner-/Statusseiten, Produkt-API und unauthentifizierter Auth-Schutz erfolgreich.
 - Produktive Lastprobe am 29. Dezember 2026 — **500/500 Antworten erfolgreich**, 25 parallele Requests, durchschnittlich 141 ms, Maximum 634 ms.
 - Browser-/Accessibility-Smoke am 29. Dezember 2026 — sechs zentrale öffentliche Seiten bei 1280, 768, 375 und 320 CSS-Pixeln: **24/24 ohne horizontalen Überlauf**, unbenannte Controls oder fehlende Alt-Texte. Keyboard-Fokus blieb auf sichtbaren Elementen.
 - Brevo-Zustellprobe — Providerereignisse `requests` und `delivered` für dieselbe Message-ID bestätigt.

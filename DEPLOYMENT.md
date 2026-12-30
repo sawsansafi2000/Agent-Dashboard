@@ -22,9 +22,15 @@ Die echte `.env` darf niemals committed oder in ein Container-Image kopiert werd
 
 Vor dem Upload lokal ausführen:
 
-```powershell
+```bash
 npm ci
-npm run test:mission-bridge
+npm run verify:technical
+```
+
+Der technische Abnahmelauf findet alle aktiven Tests unter `test/` und `portal/` automatisch. `Stripe Connect` sowie automatische Social-Veröffentlichung sind in `compose.yaml` und `.env.example` standardmäßig deaktiviert und dürfen nur durch explizite Produktionskonfiguration aktiviert werden. Ein vollständiger Deployment-Smoke-Test gegen die reale Instanz folgt mit:
+
+```bash
+npm run verify:deployment -- https://naturvitale.tech
 ```
 
 Falls dieses Verzeichnis noch kein Git-Repository ist:
@@ -623,7 +629,7 @@ Anschließend Status und Health Check prüfen. Den Zustand nicht gleichzeitig lo
 - [ ] **Modus konsistent machen:** In Stripe Dashboard und `/opt/agent-dashboard/.env` bestätigen, dass Secret-, Publishable-, Portal-Webhook- und Root-Webhook-Werte zum selben Stripe-Account und Modus gehören. Im geprüften `./.env` ist der Secret Key vom Live-/Restricted-Typ, während der Publishable Key vom Test-Typ ist; für Live einen passenden `pk_live_…`-Wert setzen oder bewusst bestätigen, dass keine Browser-Komponente ihn benötigt.
 - [ ] **Endpunkte registrieren:** Im Stripe-Dashboard für die Portal-Domain `https://<domain>/api/portal/stripe-webhook` mit Checkout-, Subscription-, Invoice-, Payment-Failure- und `charge.refunded`-Events sowie separat `https://<domain>/api/stripe-webhook` für den Root-Checkout einrichten. `STRIPE_PORTAL_WEBHOOK_SECRET` bzw. `STRIPE_WEBHOOK_SECRET` müssen die Secrets genau dieser Endpunkte sein.
 - [ ] **Live-Abnahme:** Einen kleinen echten Kauf nur mit ausdrücklich freigegebenem Zahlungsmittel und Konto durchführen. Betrag, Währung, Rechnung, genau einmalige Freischaltung, Webhook-Wiederholung, Kündigung, Zahlungsausfall und echten Refund einschließlich Entzug der Portal-Berechtigung prüfen. Die Integrationssuite ersetzt diese Anbieterprüfung nicht.
-- [ ] **Angebot und Connect freigeben:** Preis/Leistung des aktuellen Katalogs (`enterprise_os`: 99 EUR einmalig; `starter_monthly`: 4,99 EUR/Monat), Support, Kündigung, Widerruf, Refund und Rechnungslogik schriftlich genehmigen. Das geprüfte `./.env` setzt `PORTAL_STRIPE_CONNECT_ENABLED=true` und `PORTAL_STRIPE_CONNECT_MODE=live`; Marketplace-/Auszahlungsfunktionen nicht öffnen, bevor KYC, Verkäufermodell, 30/70-Settlement, Steuern und `CONNECT_SETTLEMENT_ADMIN_APPROVAL` fachlich freigegeben sind; andernfalls `PORTAL_STRIPE_CONNECT_ENABLED=false` in `/opt/agent-dashboard/.env` setzen.
+- [ ] **Angebot und Connect freigeben:** Preis/Leistung des aktuellen Katalogs (`enterprise_os`: 99 EUR einmalig; `starter_monthly`: 4,99 EUR/Monat), Support, Kündigung, Widerruf, Refund und Rechnungslogik schriftlich genehmigen. Repository-Defaults halten `PORTAL_STRIPE_CONNECT_ENABLED=false` und `PORTAL_STRIPE_CONNECT_MODE=disabled`. Marketplace-/Auszahlungsfunktionen nicht öffnen, bevor KYC, Verkäufermodell, 30/70-Settlement, Steuern und `CONNECT_SETTLEMENT_ADMIN_APPROVAL` fachlich freigegeben sind.
 
 #### Recht, Datenschutz, Steuer und Rechnungen
 

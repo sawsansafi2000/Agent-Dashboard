@@ -49,6 +49,12 @@ test('production Compose and Caddy routes match the documented topology', async 
     assert.match(compose, /piper-tts:/);
     assert.match(compose, /PIPER_TTS_TOKEN/);
     assert.match(compose, /NO_PROXY: 127\.0\.0\.1,localhost,piper-tts/);
+    assert.match(compose, /PORTAL_STRIPE_CONNECT_ENABLED: \$\{PORTAL_STRIPE_CONNECT_ENABLED:-false\}/);
+    assert.match(compose, /PORTAL_STRIPE_CONNECT_MODE: \$\{PORTAL_STRIPE_CONNECT_MODE:-disabled\}/);
+    assert.match(compose, /SOCIAL_PUBLISHING_ENABLED: \$\{SOCIAL_PUBLISHING_ENABLED:-false\}/);
+    assert.match(example, /^PORTAL_STRIPE_CONNECT_ENABLED=false$/m);
+    assert.match(example, /^PORTAL_STRIPE_CONNECT_MODE=disabled$/m);
+    assert.match(example, /^SOCIAL_PUBLISHING_ENABLED=false$/m);
 });
 
 test('mutating root APIs have an application CSRF gate', async () => {
