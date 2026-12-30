@@ -46,7 +46,7 @@ function config(env = process.env) {
         configured: resolved.configured,
         enabled: resolved.enabled,
         provider: resolved.provider,
-        apiKeyConfigured: resolved.apiKeyConfigured,
+        apiKeyConfigured: resolved.provider === 'piper' ? Boolean(resolved.piperToken) : resolved.apiKeyConfigured,
         endpoint: resolved.provider === 'piper' ? resolved.piperEndpoint : resolved.endpoint,
         model: resolved.provider === 'piper' ? 'de_DE-thorsten_cc0-medium' : resolved.model,
         voice: resolved.provider === 'piper' ? 'Thorsten-CC0' : resolved.voice,

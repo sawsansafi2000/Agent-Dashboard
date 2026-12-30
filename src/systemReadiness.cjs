@@ -74,7 +74,7 @@ function systemReadiness(env = process.env) {
             {
                 id: 'video-generation',
                 title: 'KI-Video in 1080p',
-                automation: 'Runpod ComfyUI/FLUX skaliert auf null; Stimme wird erst nach ausdrücklicher TTS-Freigabe aktiviert.',
+                automation: 'Runpod ComfyUI/FLUX skaliert auf null; Piper Thorsten CC0 erzeugt die Stimme lokal ohne API-Kosten.',
                 ...statusFor([
                     { key: 'RUNPOD_API_KEY', configured: configured('RUNPOD_API_KEY') },
                     { key: 'RUNPOD_VIDEO_ENDPOINT_ID', configured: configured('RUNPOD_VIDEO_ENDPOINT_ID', value => /^[A-Za-z0-9._:-]{1,128}$/.test(value)) },
