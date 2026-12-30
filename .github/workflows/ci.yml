@@ -39,6 +39,7 @@ jobs:
           CADDY_PASSWORD_HASH: $2y$05$validation.placeholder.hash
           DASHBOARD_USERNAME: validation
           PORTAL_BACKUP_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          INTERNAL_AGENT_API_TOKEN: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
         run: |
           touch .env
           docker compose config --quiet
