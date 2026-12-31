@@ -7797,6 +7797,50 @@ app.post('/api/first-income/blueprint', requireUser, async (req, res, next) => {
     }
 });
 
+async function storeGeneratedIdea(userId, input, idea) {
+    const storedInput = {
+        topic: input.topic,
+        audience: input.audience,
+        strengths: input.strengths,
+        marketCountry: input.marketCountry,
+        currency: input.currency,
+        industry: input.industry,
+        unitPrice: fromMinorUnits(input.unitPriceMinor, getCurrencyScale(input.currency)),
+        expectedMonthlySales: input.expectedMonthlySales,
+        variableCostPerSale: fromMinorUnits(input.variableCostPerSaleMinor, getCurrencyScale(input.currency)),
+        monthlyFixedCosts: fromMinorUnits(input.monthlyFixedCostsMinor, getCurrencyScale(input.currency)),
+    };
+    const createdAt = Date.now();
+    const result = await transaction(async tx => {
+        const inserted = await tx.run(
+            'INSERT INTO portal_ideas(user_id, input_json, idea_json, created_at) VALUES (?, ?, ?, ?)',
+            userId, JSON.stringify(storedInput), JSON.stringify(idea), createdAt,
+        );
+        await ensureIdeaValidationActions(tx, inserted.lastID, userId, idea);
+        const validationActions = await tx.all(
+            `SELECT id, action_text AS actionText, position, status, due_date AS dueDate,
+                    result_note AS resultNote, created_at AS createdAt, updated_at AS updatedAt
+             FROM portal_idea_actions WHERE idea_id = ? AND user_id = ? ORDER BY position`,
+            inserted.lastID, userId,
+        );
+        return { id: inserted.lastID, validationActions };
+    });
+    await Promise.all([
+        rememberUserValue(userId, 'form', 'topic', storedInput.topic, 1),
+        rememberUserValue(userId, 'form', 'audience', storedInput.audience, 1),
+        rememberUserValue(userId, 'form', 'marketCountry', storedInput.marketCountry, 1),
+        rememberUserValue(userId, 'form', 'industry', storedInput.industry, 1),
+    ]);
+    return {
+        id: result.id,
+        input: storedInput,
+        idea,
+        createdAt,
+        salesSummary: { count: 0, revenue: 0, currency: input.currency },
+        validationActions: result.validationActions,
+    };
+}
+
 app.post(
     '/api/ideas/generate',
     requireUser,
@@ -7834,49 +7878,8 @@ app.post(
         return;
     }
     try {
-        const storedInput = {
-            topic: input.topic,
-            audience: input.audience,
-            strengths: input.strengths,
-            marketCountry: input.marketCountry,
-            currency: input.currency,
-            industry: input.industry,
-            unitPrice: fromMinorUnits(input.unitPriceMinor, getCurrencyScale(input.currency)),
-            expectedMonthlySales: input.expectedMonthlySales,
-            variableCostPerSale: fromMinorUnits(input.variableCostPerSaleMinor, getCurrencyScale(input.currency)),
-            monthlyFixedCosts: fromMinorUnits(input.monthlyFixedCostsMinor, getCurrencyScale(input.currency)),
-        };
-        const createdAt = Date.now();
-        const result = await transaction(async tx => {
-            const inserted = await tx.run(
-                'INSERT INTO portal_ideas(user_id, input_json, idea_json, created_at) VALUES (?, ?, ?, ?)',
-                req.portalUser.id, JSON.stringify(storedInput), JSON.stringify(idea), createdAt,
-            );
-            await ensureIdeaValidationActions(tx, inserted.lastID, req.portalUser.id, idea);
-            const validationActions = await tx.all(
-                `SELECT id, action_text AS actionText, position, status, due_date AS dueDate,
-                        result_note AS resultNote, created_at AS createdAt, updated_at AS updatedAt
-                 FROM portal_idea_actions WHERE idea_id = ? AND user_id = ? ORDER BY position`,
-                inserted.lastID, req.portalUser.id,
-            );
-            return { id: inserted.lastID, validationActions };
-        });
-        await Promise.all([
-            rememberUserValue(req.portalUser.id, 'form', 'topic', storedInput.topic, 1),
-            rememberUserValue(req.portalUser.id, 'form', 'audience', storedInput.audience, 1),
-            rememberUserValue(req.portalUser.id, 'form', 'marketCountry', storedInput.marketCountry, 1),
-            rememberUserValue(req.portalUser.id, 'form', 'industry', storedInput.industry, 1),
-        ]);
-        res.status(201).json({
-            idea: {
-                id: result.id,
-                input: storedInput,
-                idea,
-                createdAt,
-                salesSummary: { count: 0, revenue: 0, currency: input.currency },
-                validationActions: result.validationActions,
-            },
-        });
+        const savedIdea = await storeGeneratedIdea(req.portalUser.id, input, idea);
+        res.status(201).json({ idea: savedIdea });
     } catch (error) {
         next(error);
     }
@@ -9788,7 +9791,13 @@ app.post('/api/universal-agent/tasks', requireUser, rateLimit('universal-agent-p
     } catch (error) { next(error); }
 });
 
-app.post('/api/universal-agent/tasks/:taskId/execute', requireUser, rateLimit('universal-agent-execute-v1', 60, 60 * 60 * 1000, req => String(req.portalUser.id)), async (req, res, next) => {
+app.post('/api/universal-agent/tasks/:taskId/execute', requireUser, rateLimit('universal-agent-execute-v1', 60, 60 * 60 * 1000, req => String(req.portalUser.id)), (req, res, next) => {
+    if (req.body?.actionId !== 'create-idea') return next();
+    return rateLimit('llm-user', llmRateLimit, 15 * 60 * 1000, req => String(req.portalUser.id))(req, res, next);
+}, (req, res, next) => {
+    if (req.body?.actionId !== 'create-idea') return next();
+    return rateLimit('llm-ip', llmRateLimit * 3, 15 * 60 * 1000, clientIp)(req, res, next);
+}, async (req, res, next) => {
     try {
         const taskId = Number(req.params.taskId);
         const actionId = String(req.body?.actionId || '');
@@ -9823,9 +9832,30 @@ app.post('/api/universal-agent/tasks/:taskId/execute', requireUser, rateLimit('u
             await fs.promises.mkdir(root, { recursive: true, mode: 0o700 });
             await userWorkspace.write(root, 'README.md', `# ${name}\n\n${description}\n\n## Sicherer Arbeitsplan\n\n1. Ziel und Abnahmekriterium bestätigen.\n2. Ein kleines, prüfbares Ergebnis erstellen.\n3. Gefahren, Kosten, Rechte und externe Freigaben prüfen.\n4. Erst nach Nutzerfreigabe veröffentlichen oder verbinden.\n`);
             result = { projectId, name, status: 'ready' };
+        } else if (action.type === 'idea') {
+            const input = normalizeIdeaInput(action.input);
+            if (!input) return res.status(400).json({ error: 'Der Ideentwurf enthält ungültige Startwerte.' });
+            let idea;
+            try {
+                idea = await generateLocalOutput(input, generateIdea);
+            } catch (error) {
+                logPortalError(error, req, req.portalUser.id);
+                console.error('[Portal] Agent-Ideengenerierung fehlgeschlagen:', {
+                    status: error.status || null,
+                    code: error.code || null,
+                    message: error.message,
+                });
+                throw error;
+            }
+            result = await storeGeneratedIdea(req.portalUser.id, input, idea);
         } else if (action.type === 'browser') {
+            const isWeb = action.platform === 'web';
+            const target = isWeb ? universalAgent.parseUserTargetUrl(action.url) : null;
+            if (isWeb && (!target || target.url !== action.url)) {
+                return res.status(400).json({ error: 'Die Website-Adresse ist ungültig oder nicht freigegeben.' });
+            }
             const steps = [
-                { key: 'open', label: `${action.platform}-Offiziellseite im Nutzerbrowser öffnen`, status: 'waiting_user' },
+                { key: 'open', label: isWeb ? 'Angegebene Website im Nutzerbrowser öffnen' : `${action.platform}-Offiziellseite im Nutzerbrowser öffnen`, status: 'waiting_user', ...(target ? { url: target.url, hostname: target.hostname } : {}) },
                 { key: 'login', label: 'Anmeldung, MFA und CAPTCHA durch Nutzer', status: 'waiting_user' },
                 { key: 'consent', label: 'Berechtigungen ausdrücklich prüfen und bestätigen', status: 'waiting_user' },
                 { key: 'verify', label: 'Verbindung im NaturVitale-Dashboard prüfen', status: 'waiting_user' },
@@ -9849,16 +9879,26 @@ app.post('/api/universal-agent/tasks/:taskId/execute', requireUser, rateLimit('u
 app.get('/api/workspace/browser/tasks', requireUser, async (req, res, next) => { try { const tasks = await all(`SELECT id, platform, goal, current_step AS currentStep, status, steps_json AS stepsJson, created_at AS createdAt, updated_at AS updatedAt FROM portal_user_browser_tasks WHERE user_id = ? ORDER BY updated_at DESC LIMIT 50`, req.portalUser.id); res.json({ tasks: tasks.map(task => ({ ...task, steps: JSON.parse(task.stepsJson || '[]'), stepsJson: undefined })) }); } catch (error) { next(error); } });
 app.post('/api/workspace/browser/tasks', requireUser, async (req, res, next) => {
     try {
-        const platform = String(req.body?.platform || ''); if (!socialAutomation.platforms.has(platform)) return res.status(400).json({ error: 'Unbekannte Plattform.' });
-        const goal = String(req.body?.goal || '').trim(); if (goal.length < 5 || goal.length > 500) return res.status(400).json({ error: 'Ziel muss 5 bis 500 Zeichen lang sein.' });
+        const platform = String(req.body?.platform || '');
+        let goal = String(req.body?.goal || '').trim();
+        if (goal.length < 5 || goal.length > 500) return res.status(400).json({ error: 'Ziel muss 5 bis 500 Zeichen lang sein.' });
+        let target = null;
+        if (platform === 'web') {
+            target = universalAgent.parseUserTargetUrl(goal);
+            if (!target) return res.status(400).json({ error: 'Bitte gib eine öffentliche HTTPS-Website an.' });
+            goal = goal.replace(target.raw, target.url);
+        } else if (!socialAutomation.platforms.has(platform)) {
+            return res.status(400).json({ error: 'Unbekannte Plattform.' });
+        }
         const steps = [
-            { key: 'login', label: `${platform}-Seite im Nutzerbrowser öffnen`, status: 'waiting_user' },
+            { key: platform === 'web' ? 'open' : 'login', label: target ? 'Angegebene Website im Nutzerbrowser öffnen' : `${platform}-Seite im Nutzerbrowser öffnen`, status: 'waiting_user', ...(target ? { url: target.url, hostname: target.hostname } : {}) },
             { key: 'consent', label: 'Anmeldung, MFA, CAPTCHA und Einwilligung durch Nutzer', status: 'waiting_user' },
             { key: 'oauth', label: 'Offiziellen NaturVitale-OAuth-Ablauf ausführen', status: 'waiting_user' },
             { key: 'verify', label: 'Verbundene API im Dashboard prüfen', status: 'waiting_user' },
         ];
-        const id = crypto.randomUUID(); const now = Date.now(); await run(`INSERT INTO portal_user_browser_tasks(id,user_id,platform,goal,current_step,status,steps_json,created_at,updated_at) VALUES (?,?,?,?,'login','waiting_user',?,?,?)`, id, req.portalUser.id, platform, goal, JSON.stringify(steps), now, now);
-        res.status(201).json({ task: { id, platform, goal, status: 'waiting_user', currentStep: 'login', steps } });
+        const firstStep = steps[0].key;
+        const id = crypto.randomUUID(); const now = Date.now(); await run(`INSERT INTO portal_user_browser_tasks(id,user_id,platform,goal,current_step,status,steps_json,created_at,updated_at) VALUES (?,?,?,?,?,'waiting_user',?,?,?)`, id, req.portalUser.id, platform, goal, firstStep, JSON.stringify(steps), now, now);
+        res.status(201).json({ task: { id, platform, goal, status: 'waiting_user', currentStep: firstStep, steps } });
     } catch (error) { next(error); }
 });
 app.post('/api/workspace/browser/tasks/:taskId/observe', requireUser, async (req, res, next) => {
@@ -9866,15 +9906,18 @@ app.post('/api/workspace/browser/tasks/:taskId/observe', requireUser, async (req
         const task = await get(`SELECT * FROM portal_user_browser_tasks WHERE id = ? AND user_id = ?`, req.params.taskId, req.portalUser.id);
         if (!task) return res.status(404).json({ error: 'Aufgabe nicht gefunden.' });
         const hostname = String(req.body?.hostname || '').toLowerCase().slice(0, 120);
-        const allowed = {
+        const allowedSocial = {
             youtube: /(^|\.)youtube\.com$/.test(hostname),
             tiktok: /(^|\.)tiktok\.com$/.test(hostname),
             instagram: /(^|\.)instagram\.com$/.test(hostname),
             facebook: /(^|\.)facebook\.com$/.test(hostname),
             x: /(^|\.)(x\.com|twitter\.com)$/.test(hostname),
         }[task.platform];
+        const savedSteps = JSON.parse(task.steps_json || '[]');
+        const webTarget = task.platform === 'web' ? savedSteps.find(item => item.url && item.hostname) : null;
+        const allowed = task.platform === 'web' ? hostname === webTarget?.hostname : allowedSocial;
         if (!allowed) return res.status(403).json({ error: 'Nur Beobachtungen offizieller Plattform-Domains sind zulässig.' });
-        const steps = JSON.parse(task.steps_json || '[]');
+        const steps = savedSteps;
         const current = steps.find(item => item.key === task.current_step);
         if (current) current.observation = { hostname, visible: req.body?.visible === true, observedAt: Date.now() };
         await run(`UPDATE portal_user_browser_tasks SET steps_json = ?, updated_at = ? WHERE id = ?`, JSON.stringify(steps), Date.now(), task.id);
@@ -9925,7 +9968,7 @@ function privacyContent() {
     <h2>3. Zwecke und Rechtsgrundlagen</h2><table><thead><tr><th>Zweck</th><th>Beispiele</th><th>Rechtsgrundlage</th></tr></thead><tbody><tr><td>Kontobetrieb und Vertrag</td><td>Anmeldung, Kontosicherheit, Funktionen und Support</td><td>Art. 6 Abs. 1 lit. b DSGVO</td></tr><tr><td>Einwilligungsbasierte Verbindungen</td><td>Verknüpfung und Veröffentlichung über TikTok, Meta, YouTube oder X</td><td>Art. 6 Abs. 1 lit. a DSGVO</td></tr><tr><td>Sicherheit und Missbrauchsschutz</td><td>Rate-Limits, Sitzungsprüfung, Fehlerdiagnose, Sicherheitsprotokolle</td><td>Art. 6 Abs. 1 lit. f DSGVO</td></tr><tr><td>Gesetzliche Pflichten</td><td>Abrechnung und Aufbewahrung erforderlicher Nachweise</td><td>Art. 6 Abs. 1 lit. c DSGVO</td></tr></tbody></table>
     <h2>4. Social-Media- und TikTok-Verknüpfung</h2><p>Eine Plattform wird erst nach Einwilligung und dem offiziellen OAuth-Verfahren verbunden. Für TikTok können Open ID, grundlegende Profildaten, Videoupload- oder Veröffentlichungsberechtigungen verarbeitet werden, soweit sie bei der Verbindung angezeigt und durch den Nutzer freigegeben wurden. Upload, Planung oder Veröffentlichung kann durch eine zusätzliche aktive Freigabe im Portal erforderlich sein. Tokens werden verschlüsselt gespeichert und können durch Trennen des Kontos, Löschen des Nutzerkontos oder über die jeweilige Drittplattform entzogen werden.</p><p>Datensendungen und Datenverarbeitung bei einer Drittplattform erfolgen dann zusätzlich nach deren eigener Datenschutzinformation. Nutzer können Berechtigungen jederzeit im Drittanbieterkonto widerrufen. OAuth-Anmeldung und externe Inhalte werden nicht dazu benutzt, Drittanbieter-Zugangsdaten auszulesen.</p>
     <h2>5. Empfänger und Auftragsverarbeiter</h2><p>Je nach tatsächlicher Nutzung können Hosting- und Infrastrukturbetreiber, E-Mail-Zustelldienste, Zahlungsdienstleister, verbundene Social-Media-Plattformen und autorisierte Supportpersonen Daten verarbeiten. Eine Weitergabe zu Werbezwecken findet nicht statt. Anbieter werden nur eingesetzt, soweit erforderlich und vertraglich oder organisatorisch abgesichert. Bei Anbietern außerhalb des Europäischen Wirtschaftsraums kann eine Übermittlung auf Grundlage gesetzlicher Zulässigkeit, Angemessenheit oder Standardvertragsklauseln erfolgen.</p>
-    <h2>6. Cookies, lokaler Speicher und technische Reichweite</h2><p>Das Portal verwendet technisch notwendige, sichere Cookies für Sitzung und CSRF-Schutz. Der lokale Browserbegleiter speichert ausschließlich Auftragsfortschritt im lokalen Erweiterungsspeicher. Er liest keine Passwörter, Cookies, Zugangstoken, CAPTCHA-Lösungen oder Formularinhalte aus Plattformseiten. Es werden ohne zusätzliche Einwilligung keine Werbe- oder Analyse-Cookies gesetzt.</p>
+    <h2>6. Cookies, lokaler Speicher und Browser-Begleiter</h2><p>Das Portal verwendet technisch notwendige, sichere Cookies für Sitzung und CSRF-Schutz. Für weitere Websites erhält der Browser-Begleiter keine dauerhafte Berechtigung. Nach einem Klick auf das Erweiterungssymbol und Eingabe einer vom Nutzer angegebenen HTTPS-Adresse kann er für den exakt passenden aktiven Website-Origin höchstens 6.000 Zeichen sichtbaren Text lesen. Formularfelder, Schaltflächen, versteckte Inhalte und bearbeitbare Felder werden ausgelassen. Nach einer zusätzlichen Nutzeraktion kann der Text kurzzeitig sitzungsgebunden im Erweiterungsspeicher für das Dashboard bereitgestellt werden. Er ist zehn Minuten nutzbar und wird beim nächsten Dashboard-Aufruf oder spätestens mit Ende der Browser-Sitzung verworfen. Er wird nicht automatisch übertragen; erst nach Prüfung und Absenden eines Agenten-Auftrags wird er an NaturVitale gesendet und wie ein normaler Nutzerauftrag verarbeitet. Passwörter, Cookies, Zugangstoken, CAPTCHA-Lösungen und Sitzungsdaten werden nicht gelesen. Für bisherige Social-Setup-Aufträge bleiben feste Content-Scripts auf NaturVitale und offiziellen Plattformdomains beschränkt; Fortschrittsdaten können lokal zwischengespeichert und nach Anmeldung an das Portal übermittelt werden. Es werden ohne zusätzliche Einwilligung keine Werbe- oder Analyse-Cookies gesetzt.</p>
     <h2>7. Speicherdauer</h2><p>Kontodaten werden bis zur Löschung des Kontos gespeichert. Sitzungen enden mit Ablauf oder Widerruf. Fehlerereignisse werden standardmäßig bis zu 90 Tage und verschlüsselte Sicherungen bis zu 30 Tage rotiert. Social-Media-Dateien und Clips werden standardmäßig nach 30 Tagen bereinigt, sofern nicht früher gelöscht. Gesetzlich aufzubewahrende Buchungs- oder Abrechnungsdaten bleiben für die erforderliche Frist gespeichert; danach werden sie gelöscht oder gesperrt.</p>
     <h2>8. Bereitstellung und Minderjährige</h2><p>Konto- und Vertragsdaten sind für die jeweilige Leistung erforderlich. Daten für nicht aktivierte optionale Verbindungen müssen nicht bereitgestellt werden. Das Portal richtet sich an geschäftsfähige Nutzer ab 18 Jahren; bei jüngeren Nutzern ist die Zustimmung der Erziehungsberechtigten und die Einhaltung der Regeln der jeweiligen Plattform erforderlich.</p>
     <h2>9. Rechte</h2><p>Nutzer haben nach Maßgabe der DSGVO Rechte auf Bestätigung, Auskunft, Berichtigung, Löschung, Einschränkung, Datenübertragbarkeit und Widerspruch. Erteilte Einwilligungen können für die Zukunft widerrufen werden. Das Konto bietet Export- und Löschfunktionen; darüber hinausgehende Anfragen können über Support gestellt werden. Es besteht ein Beschwerderecht bei einer Datenschutzaufsichtsbehörde, insbesondere am gewöhnlichen Aufenthaltsort, Arbeitsplatz oder Ort des möglichen Verstoßes.</p>
