@@ -42,6 +42,12 @@ Die Produkte #4 und #3 teilen keine öffentliche Berechtigungs- oder Abrechnungs
 
 `src/stripeCatalog.cjs` ist die kanonische Vertragsdefinition. Ein Legacy-Portal-Abo gewährt nur `portal:workflow`; es kann nicht über ein fremdes Entitlement Premium-API-Zugriff erhalten. `portal/server.cjs` prüft konkrete Produkt-Scopes pro Route und persistiert Nutzung getrennt nach fachlicher Produktdomäne und Monat. Evidence- und Firewall-Verträge besitzen unterschiedliche Meter und Webhook-Ereignisnamen. Die Produkt-APIs führen keine Zahlung, Veröffentlichung, DNS- oder Routing-Änderung aus.
 
+## Vereinfachte öffentliche Oberflächen
+
+Die öffentliche Anwendung zeigt nur fünf verständliche Bereiche: Start, Idee, Belege, Produkte und Konto. Komplexe Agenten-, Autonomie-, Integrations-, Video- und Sandbox-Funktionen bleiben als geschützte Backend-APIs erhalten, werden aber nicht mehr gemeinsam als Standard-Dashboard dargestellt. Sie benötigen eine separate fachliche Oberfläche und dürfen die Kernnavigation nicht wieder mit technischen Untermenüs überlagern.
+
+Die Seiten verwenden kurze Sätze, sichtbare Fokuszustände, große Schaltflächen und mobile Einspalten-Layouts. Produktseiten erklären zunächst Nutzen und Grenze, danach Preis und technischen Quickstart. Rechtstexte bleiben vollständig, erhalten aber denselben einfachen Seitenrahmen und einen kurzen Einstieg.
+
 ## Realistische Betriebsgrenzen
 
 - Umsatz und Bestellungen bleiben bei `0` und Quelle `not-connected`, bis ein reales Shop-, Payment- oder CRM-System angebunden ist.
