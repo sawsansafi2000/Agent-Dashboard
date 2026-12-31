@@ -8,6 +8,13 @@
 
 **Frühere Gesamteinschätzung:** Die historische Schätzung von **77 %** bezeichnet den damaligen begrenzten Portal-/Admin-Produktumfang. Sie ist kein technisches Abnahmeergebnis des aktuellen, enger und verbindlich abgegrenzten Scopes.
 
+## Vereinfachte Nutzeroberfläche
+
+- Die frühere mehr als zehn Module umfassende Studio-Oberfläche wurde durch fünf Kernbereiche ersetzt: Start, Idee, Belege, Produkte und Konto.
+- Öffentliche Start-, Starter-, Agent-Firewall-, Evidence-Layer- und Trust-Suite-Seiten verwenden dieselbe einfache Sprache und mobile Struktur.
+- Geschützte fortgeschrittene APIs bleiben erhalten, sind aber bewusst nicht mehr Teil der Standardnavigation. Dadurch bleiben Kernnutzung und komplexe Betriebsfunktionen getrennt.
+- Mobile Prüfung bei 375 CSS-Pixeln bestätigte keinen horizontalen Überlauf; öffentliche Authentifizierung und der angemeldete Arbeitsbereich wurden separat geprüft.
+
 ## Produktentkopplung: Agent-Firewall und Evidence Layer
 
 - **Agent-Firewall (#4)** besitzt die separate Produktdomäne `agent_firewall`, eigene Stripe-Produkt-/Price-IDs, die Entitlement `agent_firewall`, Scopes `firewall:decide`/`firewall:history.read`, den Meter `firewall.decisions` sowie eigene Produktseite, Docs und Quickstart.
