@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>NaturVitale Browser-Begleiter</title>
+  <style>
+    body { width: 340px; margin: 0; padding: 16px; color: #173124; font: 14px/1.5 system-ui, sans-serif; }
+    input { width: 100%; padding: 9px; box-sizing: border-box; border: 1px solid #b9cbc0; border-radius: 8px; font: inherit; }
+    h1 { margin: 0 0 8px; font-size: 18px; }
+    p { margin: 8px 0; }
+    button { width: 100%; margin-top: 12px; padding: 10px; border: 0; border-radius: 8px; background: #176b43; color: white; font: inherit; font-weight: 700; cursor: pointer; }
+    button:disabled { opacity: .55; cursor: not-allowed; }
+    #page-text { max-height: 220px; overflow: auto; margin-top: 12px; padding: 10px; border: 1px solid #d4e2d8; border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .muted { color: #587064; }
+    .error { color: #a33b32; }
+  </style>
+</head>
+<body>
+  <h1>Browser-Begleiter</h1>
+  <p id="domain" class="muted">Prüfe die aktive Seite …</p>
+  <label for="approved-url">Deine freigegebene Website-Adresse</label>
+  <input id="approved-url" type="url" autocomplete="off" placeholder="https://beispiel.de">
+  <p>Die aktive Domain muss zu deiner Adresse passen. Nur wenn du unten klickst, liest die Erweiterung sichtbaren Text. Inhalte bleiben lokal und werden nicht an NaturVitale gesendet.</p>
+  <button id="read-page" type="button" disabled>Sichtbaren Text lesen</button>
+  <button id="use-context" type="button" hidden>In Agenten-Auftrag übernehmen</button>
+  <p id="message" role="status" aria-live="polite"></p>
+  <div id="page-text" hidden></div>
+  <script src="popup.js"></script>
+</body>
+</html>

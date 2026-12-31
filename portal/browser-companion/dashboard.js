@@ -1,6 +1,7 @@
 const NV_TASKS_KEY = 'nvBrowserTasks';
 const NV_PENDING_KEY = 'nvPendingBrowserSteps';
 const NV_OBSERVATIONS_KEY = 'nvPendingBrowserObservations';
+const NV_PAGE_CONTEXT_KEY = 'nvPendingPageContext';
 
 async function getStorage(key, fallback) {
   const result = await chrome.storage.local.get(key);
@@ -9,6 +10,21 @@ async function getStorage(key, fallback) {
 
 async function syncTaskState() {
   try {
+    const context = (await chrome.storage.session.get(NV_PAGE_CONTEXT_KEY))[NV_PAGE_CONTEXT_KEY];
+    if (context) {
+      await chrome.storage.session.remove(NV_PAGE_CONTEXT_KEY);
+      if (Number.isFinite(context.preparedAt)
+        && Date.now() >= context.preparedAt
+        && Date.now() - context.preparedAt < 10 * 60 * 1000
+        && /^[a-z0-9.-]{1,253}$/i.test(context.hostname)
+        && typeof context.text === 'string'
+        && context.text.length <= 6000) {
+        window.dispatchEvent(new CustomEvent('naturvitale-page-context', {
+          detail: JSON.stringify({ hostname: context.hostname, text: context.text })
+        }));
+      }
+    }
+
     const csrf = document.cookie.split('; ').find(value => value.startsWith('nv_portal_csrf='))?.slice(15) || '';
     const response = await fetch('/api/workspace/browser/tasks', { credentials: 'include', cache: 'no-store' });
     if (!response.ok) return;
@@ -47,6 +63,7 @@ async function syncTaskState() {
       await chrome.storage.local.set({ [NV_OBSERVATIONS_KEY]: observations.filter(item => !observed.includes(item)) });
       window.dispatchEvent(new CustomEvent('naturvitale-browser-observation', { detail: { observed: observed.length } }));
     }
+    document.documentElement.dataset.nvBrowserCompanion = 'ready';
   } catch (_) {
     document.documentElement.dataset.nvBrowserCompanion = 'error';
   }

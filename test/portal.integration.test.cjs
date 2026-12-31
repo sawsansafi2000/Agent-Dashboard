@@ -572,6 +572,33 @@ test('public portal generates local templates and fulfills paid workflow access 
             body: JSON.stringify({ hostname: 'example.test', visible: true }),
         });
         assert.equal(rejectUniversalObservation.status, 403);
+        const webAgentTaskResponse = await fetch(`${baseUrl}/api/universal-agent/tasks`, {
+            method: 'POST', headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({ prompt: 'Bitte prüfe https://example.com/angebot?token=private#konto' }),
+        });
+        assert.equal(webAgentTaskResponse.status, 201);
+        const webAgentTask = (await webAgentTaskResponse.json()).task;
+        const webAction = webAgentTask.output.actions.find(action => action.type === 'browser');
+        assert.equal(webAction.platform, 'web');
+        assert.equal(webAction.url, 'https://example.com/angebot');
+        assert.doesNotMatch(JSON.stringify(webAgentTask), /private|token=/);
+        const executeWebAgentTask = await fetch(`${baseUrl}/api/universal-agent/tasks/${webAgentTask.id}/execute`, {
+            method: 'POST', headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({ actionId: webAction.id }),
+        });
+        assert.equal(executeWebAgentTask.status, 200);
+        const webBrowserTask = (await executeWebAgentTask.json()).result;
+        assert.equal(webBrowserTask.url, 'https://example.com/angebot');
+        const observeRequestedDomain = await fetch(`${baseUrl}/api/workspace/browser/tasks/${webBrowserTask.browserTaskId}/observe`, {
+            method: 'POST', headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({ hostname: 'example.com', visible: true }),
+        });
+        assert.equal(observeRequestedDomain.status, 200);
+        const rejectOtherDomain = await fetch(`${baseUrl}/api/workspace/browser/tasks/${webBrowserTask.browserTaskId}/observe`, {
+            method: 'POST', headers: { 'content-type': 'application/json', cookie: firstCookie, origin: baseUrl },
+            body: JSON.stringify({ hostname: 'other.example.com', visible: true }),
+        });
+        assert.equal(rejectOtherDomain.status, 403);
         const bootstrapAgents = await fetch(`${baseUrl}/api/studio/agents/bootstrap`, { method: 'POST', headers: { cookie: firstCookie, origin: baseUrl } });
         assert.equal(bootstrapAgents.status, 201);
         const bootstrapData = await bootstrapAgents.json();
@@ -2001,6 +2028,21 @@ test('public portal generates local templates and fulfills paid workflow access 
             body: JSON.stringify({ topic: 'Weiteres Budget testen', ...businessAssumptions }),
         });
         assert.equal(exhaustedFreeBudget.status, 201);
+        const agentIdeaTaskResponse = await fetch(`${baseUrl}/api/universal-agent/tasks`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: secondCookie, origin: baseUrl },
+            body: JSON.stringify({ prompt: 'Entwickle eine Geschäftsidee für Nachbarschaftshilfe im Alltag.' }),
+        });
+        assert.equal(agentIdeaTaskResponse.status, 201);
+        const agentIdeaTask = (await agentIdeaTaskResponse.json()).task;
+        const agentIdeaAction = agentIdeaTask.output.actions.find(action => action.type === 'idea');
+        const agentIdeaExecution = await fetch(`${baseUrl}/api/universal-agent/tasks/${agentIdeaTask.id}/execute`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: secondCookie, origin: baseUrl },
+            body: JSON.stringify({ actionId: agentIdeaAction.id }),
+        });
+        assert.equal(agentIdeaExecution.status, 200);
+        assert.ok((await agentIdeaExecution.json()).result.id);
         const freeUsage = await fetch(`${baseUrl}/api/billing/usage`, { headers: { cookie: secondCookie } });
         assert.equal((await freeUsage.json()).monthlyLimit, 1300);
         assert.equal(llmRequests, 0, 'Portal generation must not contact the configured model endpoint');
